@@ -87,12 +87,14 @@ pub struct SuiteFile {
     pub suites: Vec<SuiteEntry>,
 }
 
-/// Parses a suite file from disk.
-pub fn load(path: &Path) -> Result<SuiteFile> {
-    let raw = std::fs::read_to_string(path)
-        .map_err(|e| Error::Config(format!("reading suite file {}: {e}", path.display())))?;
+/// Parses and validates a suite definition from TOML text.
+pub fn parse(raw: &str) -> Result<SuiteFile> {
     let file: SuiteFile =
-        toml::from_str(&raw).map_err(|e| Error::Config(format!("parsing suite file: {e}")))?;
+        toml::from_str(raw).map_err(|e| Error::Config(format!("parsing suite file: {e}")))?;
+    validate(file)
+}
+
+fn validate(file: SuiteFile) -> Result<SuiteFile> {
     if file.suites.is_empty() {
         return Err(Error::Config("suite file has no [[suite]] entries".into()));
     }
@@ -103,7 +105,7 @@ pub fn load(path: &Path) -> Result<SuiteFile> {
                 entry.name
             )));
         }
-        if entry.warmup.checked_add(entry.runs).is_none() {
+        if entry.warmup.checked_add(entry.runs.max(1)).is_none() {
             return Err(Error::Config(format!(
                 "suite '{}': warmup + runs overflows",
                 entry.name
@@ -111,6 +113,13 @@ pub fn load(path: &Path) -> Result<SuiteFile> {
         }
     }
     Ok(file)
+}
+
+/// Parses a suite file from disk.
+pub fn load(path: &Path) -> Result<SuiteFile> {
+    let raw = std::fs::read_to_string(path)
+        .map_err(|e| Error::Config(format!("reading suite file {}: {e}", path.display())))?;
+    parse(&raw)
 }
 
 /// The result of running one suite entry.
@@ -188,7 +197,60 @@ mod tests {
     use crate::bench::LaneSummary;
 
     #[test]
-    fn load_rejects_zero_max_tokens_and_warmup_runs_overflow() {
+    fn parse_validates_entries() {
+        let empty = parse("").expect_err("empty suite should fail");
+        assert!(
+            empty.to_string().contains("no [[suite]] entries"),
+            "{empty}"
+        );
+
+        let zero = parse("[[suite]]\nname = \"bad\"\nmax_tokens = 0\n")
+            .expect_err("zero max_tokens should fail");
+        assert!(
+            zero.to_string()
+                .contains("max_tokens must be greater than 0"),
+            "{zero}"
+        );
+
+        let ok = parse("[[suite]]\nname = \"ok\"\nmax_tokens = 16\nruns = 2\nwarmup = 1\n")
+            .expect("valid suite should parse");
+        assert_eq!(ok.suites.len(), 1);
+        assert_eq!(ok.suites[0].name, "ok");
+    }
+
+    #[test]
+    fn parse_rejects_runs_zero_warmup_max_overflow() {
+        // Via TOML text (rejected either by TOML integer bounds on 64-bit or by validate).
+        let raw = format!(
+            "[[suite]]\nname = \"overflow\"\nruns = 0\nwarmup = {}\n",
+            usize::MAX
+        );
+        assert!(parse(&raw).is_err());
+
+        // Exercise the checked_add(runs.max(1)) guard directly for runs = 0, warmup = usize::MAX.
+        let file = SuiteFile {
+            suites: vec![SuiteEntry {
+                name: "overflow".into(),
+                description: String::new(),
+                providers: Vec::new(),
+                runs: 0,
+                warmup: usize::MAX,
+                concurrency: 1,
+                max_tokens: 16,
+                prompt: None,
+                prompt_file: None,
+                workload: None,
+                sweep: None,
+                tools: false,
+                tool_task: None,
+            }],
+        };
+        let err = validate(file).expect_err("runs = 0 with warmup = usize::MAX must overflow");
+        assert!(err.to_string().contains("warmup + runs overflows"), "{err}");
+    }
+
+    #[test]
+    fn load_rejects_zero_max_tokens_and_accepts_valid_file() {
         let dir = std::env::temp_dir().join(format!("llmrace-suite-test-{}", std::process::id()));
         let _ = std::fs::create_dir_all(&dir);
 
@@ -196,17 +258,13 @@ mod tests {
         std::fs::write(&zero_path, "[[suite]]\nname = \"bad\"\nmax_tokens = 0\n").expect("write");
         assert!(load(&zero_path).is_err());
 
-        let overflow_path = dir.join("overflow.toml");
-        // i64::MAX fits TOML integer and when both warmup and runs are huge,
-        // checked_add overflows usize on 64-bit platforms if sum > usize::MAX.
-        // Note: usize::MAX = 2^64 - 1, i64::MAX = 2^63 - 1, so 2 * i64::MAX < usize::MAX;
-        // verify max_tokens > 0 passes and checked_add logic directly.
+        let ok_path = dir.join("ok.toml");
         std::fs::write(
-            &overflow_path,
+            &ok_path,
             "[[suite]]\nname = \"ok\"\nmax_tokens = 16\nruns = 2\nwarmup = 1\n",
         )
         .expect("write");
-        assert!(load(&overflow_path).is_ok());
+        assert!(load(&ok_path).is_ok());
 
         let _ = std::fs::remove_dir_all(&dir);
     }
