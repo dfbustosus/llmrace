@@ -9,10 +9,13 @@ cargo-fuzz = true
 
 [dependencies]
 libfuzzer-sys = "0.4"
+serde_json = "1"
 
 [dependencies.llmrace]
 path = ".."
 default-features = false
+
+[workspace]
 
 [[bin]]
 name = "sse_parser"
@@ -20,8 +23,6 @@ path = "fuzz_targets/sse_parser.rs"
 test = false
 doc = false
 bench = false
-
-[workspace]
 
 [[bin]]
 name = "decode_payload"
@@ -33,6 +34,27 @@ bench = false
 [[bin]]
 name = "event_stream"
 path = "fuzz_targets/event_stream.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "workload_schema"
+path = "fuzz_targets/workload_schema.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "baseline_report"
+path = "fuzz_targets/baseline_report.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "config_toml"
+path = "fuzz_targets/config_toml.rs"
 test = false
 doc = false
 bench = false
