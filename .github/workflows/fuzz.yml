@@ -19,7 +19,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        target: [sse_parser, decode_payload, event_stream]
+        target: [sse_parser, decode_payload, event_stream, workload_schema, baseline_report, config_toml]
     steps:
       - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@nightly
@@ -29,9 +29,11 @@ jobs:
       - name: Verify fuzz tooling
         run: cargo fuzz --version
       - name: Short fuzz burst
+        env:
+          FUZZ_TARGET: ${{ matrix.target }}
         # The prebuilt cargo-fuzz binary may embed a musl default target;
         # AddressSanitizer needs the installed, dynamically linked GNU target.
-        run: cargo fuzz run ${{ matrix.target }} --target x86_64-unknown-linux-gnu -- -max_total_time=120 -rss_limit_mb=2048
+        run: cargo fuzz run "$FUZZ_TARGET" --target x86_64-unknown-linux-gnu -- -max_total_time=120 -rss_limit_mb=2048 -timeout=15 -max_len=16384
       - name: Upload crash artifacts
         if: failure()
         uses: actions/upload-artifact@v7
