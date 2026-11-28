@@ -1,8 +1,17 @@
 use llmrace::bench::{spawn_lane, BenchConfig};
 use llmrace::provider::{decode_payload, ProviderSpec, Wire};
 use llmrace::tools::{tool_task_prompt, validate_args, weather_tool};
+use std::time::Duration;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
+
+fn test_client() -> reqwest::Client {
+    reqwest::Client::builder()
+        .no_proxy()
+        .timeout(Duration::from_secs(5))
+        .build()
+        .unwrap()
+}
 
 #[test]
 fn tool_schemas_per_wire() {
@@ -106,7 +115,10 @@ async fn e2e_tool_call_round_tracks_validity() {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
     let server = tokio::spawn(async move {
-        let (mut socket, _) = listener.accept().await.unwrap();
+        let (mut socket, _) = tokio::time::timeout(Duration::from_secs(5), listener.accept())
+            .await
+            .expect("timed out waiting for test client connection")
+            .unwrap();
         let mut buf = Vec::new();
         let mut tmp = [0u8; 2048];
         loop {
@@ -157,7 +169,7 @@ async fn e2e_tool_call_round_tracks_validity() {
     let _ = spec;
 
     let (handle, _progress) = spawn_lane(
-        reqwest::Client::new(),
+        test_client(),
         ProviderSpec::custom(
             "toolup",
             &format!("http://{addr}/v1/chat/completions"),
@@ -189,12 +201,7 @@ async fn plain_runs_have_no_tool_validity() {
         tools: false,
         ..BenchConfig::default()
     };
-    let (handle, _p) = spawn_lane(
-        reqwest::Client::new(),
-        ProviderSpec::mock(),
-        "mock-1".into(),
-        config,
-    );
+    let (handle, _p) = spawn_lane(test_client(), ProviderSpec::mock(), "mock-1".into(), config);
     let summary = handle.await.unwrap();
     assert_eq!(summary.tool_validity(), None);
 }
