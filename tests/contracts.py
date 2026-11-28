@@ -38,9 +38,10 @@ class ConsumerContracts(unittest.TestCase):
                         XDG_DATA_HOME=str(self.root / "data"), NO_PROXY="127.0.0.1,localhost",
                         PYTHONUTF8="1", PYTHONIOENCODING="utf-8")
 
-    def cli(self, *args, expected=0):
-        result = subprocess.run([str(BINARY), *map(str, args)], cwd=self.root, env=self.env,
-                                text=True, encoding="utf-8", capture_output=True, timeout=15)
+    def cli(self, *args, expected=0, timeout=15, extra_env=None):
+        env = self.env if extra_env is None else {**self.env, **extra_env}
+        result = subprocess.run([str(BINARY), *map(str, args)], cwd=self.root, env=env,
+                                text=True, encoding="utf-8", capture_output=True, timeout=timeout)
         self.assertEqual(result.returncode, expected, result.stderr + result.stdout)
         return result
 
@@ -132,14 +133,179 @@ class ConsumerContracts(unittest.TestCase):
                 child.kill()
                 child.communicate()
 
+    def test_mcp_stdio_contract_and_schema_parity(self):
+        baseline_json = self.root / "baseline.json"
+        self.cli("mock", "--no-tui", "-n", "1", "--warmup", "0", "--out", baseline_json)
+        strict_baseline = self.root / "strict_baseline.json"
+        strict_baseline.write_text(json.dumps({"providers": [{"provider": "mock", "model": "mock-1",
+            "mean_total_ms": 10000, "p95_total_ms": 1, "mean_ttfb_ms": 10000,
+            "mean_tokens_per_sec": 0.001}]}), encoding="utf-8")
+
+        frames = [
+            json.dumps({"jsonrpc": "2.0", "id": 1, "method": "initialize",
+                        "params": {"protocolVersion": "2024-11-05", "capabilities": {},
+                                   "clientInfo": {"name": "contracts", "version": "1.0"}}}),
+            json.dumps({"jsonrpc": "2.0", "method": "notifications/initialized"}),
+            json.dumps({"jsonrpc": "2.0", "id": 2, "method": "tools/list"}),
+            json.dumps({"jsonrpc": "2.0", "id": 3, "method": "tools/call",
+                        "params": {"name": "llmrace_list", "arguments": {}}}),
+            json.dumps({"jsonrpc": "2.0", "id": 4, "method": "tools/call",
+                        "params": {"name": "llmrace_race", "arguments": {
+                            "providers": ["mock"], "runs": 1, "warmup": 0,
+                            "reproducible": True, "warmup_mode": "probe",
+                            "response_schema": {"type": "object", "required": ["city"]},
+                        }}}),
+            json.dumps({"jsonrpc": "2.0", "id": 5, "method": "tools/call",
+                        "params": {"name": "llmrace_gate", "arguments": {
+                            "providers": ["mock"], "baseline": str(baseline_json),
+                            "runs": 1, "warmup": 0, "max_regression": 5000,
+                            "require_significance": True, "fail_on_inconclusive": False,
+                        }}}),
+            json.dumps({"jsonrpc": "2.0", "id": 6, "method": "tools/call",
+                        "params": {"name": "llmrace_gate", "arguments": {
+                            "providers": ["mock"], "baseline": str(strict_baseline),
+                            "runs": 1, "warmup": 0,
+                            "require_significance": True, "fail_on_inconclusive": True,
+                        }}}),
+            json.dumps({"jsonrpc": "2.0", "id": 7, "method": "tools/call",
+                        "params": {"name": "llmrace_race", "arguments": {
+                            "providers": ["mock"], "response_schema": "/etc/passwd",
+                        }}}),
+            "{not json",
+            json.dumps({"jsonrpc": "2.0", "id": 8, "method": "no_such/method"}),
+            "x" * (1024 * 1024 + 64),
+            json.dumps({"jsonrpc": "2.0", "id": 9, "method": "tools/list"}),
+        ]
+        proc = subprocess.run([str(BINARY), "--mcp"], input="\n".join(frames) + "\n",
+                              cwd=self.root, env=self.env, text=True, encoding="utf-8",
+                              capture_output=True, timeout=15)
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        responses = [json.loads(line) for line in proc.stdout.splitlines() if line.strip()]
+        self.assertEqual(len(responses), 11, proc.stdout)
+
+        # 1. initialize
+        self.assertEqual(responses[0]["id"], 1)
+        self.assertIn("protocolVersion", responses[0]["result"])
+        self.assertEqual(responses[0]["result"]["serverInfo"]["name"], "llmrace")
+
+        # 2. notifications/initialized produced no response; 3. tools/list
+        self.assertEqual(responses[1]["id"], 2)
+        tools = responses[1]["result"]["tools"]
+        self.assertEqual({tool["name"] for tool in tools},
+                         {"llmrace_race", "llmrace_gate", "llmrace_doctor", "llmrace_list"})
+        for tool in tools:
+            Draft202012Validator.check_schema(tool["inputSchema"])
+
+        # 4. llmrace_list
+        self.assertEqual(responses[2]["id"], 3)
+        self.assertFalse(responses[2]["result"]["isError"])
+        listed = json.loads(responses[2]["result"]["content"][0]["text"])
+        self.assertTrue(any(entry["id"] == "mock" for entry in listed))
+
+        # 5. llmrace_race with reproducible, warmup_mode=probe, inline response_schema
+        self.assertEqual(responses[3]["id"], 4)
+        self.assertFalse(responses[3]["result"]["isError"])
+        report_md = responses[3]["result"]["content"][0]["text"]
+        self.assertIn("- **Sampling**:", report_md)
+        self.assertIn("json schema", report_md)
+
+        # 6a. llmrace_gate passing against baseline.json
+        self.assertEqual(responses[4]["id"], 5)
+        self.assertFalse(responses[4]["result"]["isError"])
+        pass_body, _ = json.JSONDecoder().raw_decode(responses[4]["result"]["content"][0]["text"])
+        self.assertTrue(pass_body["ok"])
+        self.assertEqual(pass_body["verdict"]["status"], "pass")
+
+        # 6b. llmrace_gate failing strictly against strict_baseline.json
+        self.assertEqual(responses[5]["id"], 6)
+        self.assertTrue(responses[5]["result"]["isError"])
+        fail_body, _ = json.JSONDecoder().raw_decode(responses[5]["result"]["content"][0]["text"])
+        self.assertFalse(fail_body["ok"])
+        self.assertEqual(fail_body["verdict"]["status"], "inconclusive")
+
+        # 7. Invalid param rejection (non-object response_schema)
+        self.assertEqual(responses[6]["id"], 7)
+        self.assertTrue(responses[6]["result"]["isError"])
+
+        # 8. Malformed JSON (-32700), unknown method (-32601), oversized >1 MiB (-32600), recovery
+        self.assertEqual(responses[7]["error"]["code"], -32700)
+        self.assertEqual(responses[8]["id"], 8)
+        self.assertEqual(responses[8]["error"]["code"], -32601)
+        self.assertEqual(responses[9]["error"]["code"], -32600)
+        self.assertEqual(responses[10]["id"], 9)
+        self.assertEqual(len(responses[10]["result"]["tools"]), 4)
+
+        # Secret hygiene: llmrace_doctor reports availability without echoing key values
+        sentinel = "llmrace-sentinel-value"
+        doctor_frames = "\n".join([
+            json.dumps({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {}}),
+            json.dumps({"jsonrpc": "2.0", "id": 2, "method": "tools/call",
+                        "params": {"name": "llmrace_doctor", "arguments": {}}}),
+        ]) + "\n"
+        doc_proc = subprocess.run([str(BINARY), "--mcp"], input=doctor_frames, cwd=self.root,
+                                  env={**self.env, "OPENAI_API_KEY": sentinel},
+                                  text=True, encoding="utf-8", capture_output=True, timeout=15)
+        self.assertEqual(doc_proc.returncode, 0, doc_proc.stderr)
+        self.assertNotIn(sentinel, doc_proc.stdout)
+        self.assertNotIn(sentinel, doc_proc.stderr)
+        doc_resps = [json.loads(line) for line in doc_proc.stdout.splitlines() if line.strip()]
+        self.assertEqual(len(doc_resps), 2)
+        self.assertFalse(doc_resps[1]["result"]["isError"])
+        providers = json.loads(doc_resps[1]["result"]["content"][0]["text"])
+        openai_entry = next(entry for entry in providers if entry["id"] == "openai")
+        self.assertTrue(openai_entry["available"])
+
+    def test_storage_sqlite_and_doctor_contract(self):
+        version_info = json.loads(self.cli("--version-json").stdout)
+        sqlite_enabled = version_info["sqlite_enabled"]
+        self.assertIsInstance(sqlite_enabled, bool)
+        expect_sqlite = os.environ.get("LLMRACE_EXPECT_SQLITE")
+        if expect_sqlite is not None:
+            self.assertIn(expect_sqlite, {"0", "1"})
+            self.assertEqual(sqlite_enabled, expect_sqlite == "1")
+
+        doctor_env = {"HTTP_PROXY": "http://127.0.0.1:1", "HTTPS_PROXY": "http://127.0.0.1:1"}
+        sqlite_path = self.root / "data" / "llmrace" / "history.sqlite3"
+        jsonl_path = self.root / "data" / "llmrace" / "history.jsonl"
+
+        if sqlite_enabled:
+            for _ in range(2):
+                self.cli("mock", "--no-tui", "-n", "1", "--warmup", "0",
+                         "--storage", "sqlite", "--record", "--out", "report.md")
+            self.assertTrue(sqlite_path.exists())
+            self.assertFalse(jsonl_path.exists())
+
+            checks = json.loads(self.cli("--doctor", "--json", timeout=25, extra_env=doctor_env).stdout)
+            history_check = next(check for check in checks if check["name"] == "history")
+            self.assertEqual(history_check["status"], "pass")
+            self.assertIn("2 record(s)", history_check["detail"])
+
+            recommend = json.loads(self.cli("--recommend", "--storage", "sqlite", "--json").stdout)
+            self.assertTrue(any(p["provider"] == "mock" for p in recommend["providers"]), recommend)
+            self.cli("--trend", "--storage", "sqlite")
+        else:
+            failed = self.cli("mock", "--no-tui", "-n", "1", "--warmup", "0",
+                              "--record", "--storage", "sqlite", "--out", "report.md", expected=1)
+            self.assertIn("--features sqlite", failed.stderr)
+
+            sqlite_path.parent.mkdir(parents=True, exist_ok=True)
+            sqlite_path.write_bytes(b"placeholder")
+            checks = json.loads(self.cli("--doctor", "--json", timeout=25, extra_env=doctor_env).stdout)
+            history_check = next(check for check in checks if check["name"] == "history")
+            self.assertEqual(history_check["status"], "warn")
+            self.assertIn("--features sqlite", history_check["detail"])
+
     def test_wheel_installs_runs_and_verifies_integrity(self):
         spec = importlib.util.spec_from_file_location("make_wheel", ROOT / "python" / "make_wheel.py")
         wheel_module = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(wheel_module)
         version = json.loads(self.cli("--version-json").stdout)["version"]
         arch = "aarch64" if platform.machine().lower() in {"arm64", "aarch64"} else "x86_64"
+        # Release PyPI wheels package musl archives; verify the archive-naming/tag-mapping contract.
         target = ("x86_64-pc-windows-msvc" if os.name == "nt" else
-                  f"{arch}-apple-darwin" if sys.platform == "darwin" else f"{arch}-unknown-linux-gnu")
+                  f"{arch}-apple-darwin" if sys.platform == "darwin" else
+                  f"{arch}-unknown-linux-musl" if sys.platform.startswith("linux") else
+                  f"{arch}-unknown-linux-gnu")
         archive = self.root / f"llmrace-v{version}-{target}.{'zip' if os.name == 'nt' else 'tar.gz'}"
         member = f"llmrace-v{version}-{target}/bin/{BINARY.name}"
         if os.name == "nt":
@@ -170,6 +336,26 @@ class ConsumerContracts(unittest.TestCase):
             fh.write(b"corruption")
         with self.assertRaises(SystemExit):
             wheel_module.build(version, str(archive), str(self.root / "bad-dist"))
+
+        musl_dir = self.root / "musl-archives"
+        musl_dir.mkdir()
+        for musl_arch in ("x86_64", "aarch64"):
+            musl_target = f"{musl_arch}-unknown-linux-musl"
+            musl_archive = musl_dir / f"llmrace-v{version}-{musl_target}.tar.gz"
+            with tarfile.open(musl_archive, "w:gz") as tar:
+                tar.add(BINARY, arcname=f"llmrace-v{version}-{musl_target}/bin/llmrace")
+            musl_digest = hashlib.sha256(musl_archive.read_bytes()).hexdigest()
+            Path(str(musl_archive) + ".sha256").write_text(f"{musl_digest}  {musl_archive.name}\n", encoding="ascii")
+            musl_wheel = wheel_module.build(version, str(musl_archive), str(self.root / "musl-dist"))
+            with zipfile.ZipFile(musl_wheel) as zipped:
+                wheel_meta = zipped.read(f"llmrace-{version}.dist-info/WHEEL").decode("utf-8")
+                self.assertIn(f"Tag: py3-none-manylinux_2_17_{musl_arch}.manylinux2014_{musl_arch}", wheel_meta)
+                self.assertTrue(zipped.read(f"llmrace-{version}.dist-info/RECORD").strip())
+                for license_name in ("LICENSE-MIT", "LICENSE-APACHE"):
+                    self.assertEqual(zipped.read(f"llmrace-{version}.dist-info/licenses/{license_name}"),
+                                     (ROOT / license_name).read_bytes())
+                bin_info = zipped.getinfo("llmrace/bin/llmrace")
+                self.assertEqual((bin_info.external_attr >> 16) & 0o777, 0o755)
 
 
 if __name__ == "__main__":
