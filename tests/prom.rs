@@ -1,8 +1,17 @@
 use llmrace::bench::{spawn_lane, BenchConfig};
 use llmrace::prom::{push, render_metrics};
 use llmrace::provider::ProviderSpec;
+use std::time::Duration;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
+
+fn test_client() -> reqwest::Client {
+    reqwest::Client::builder()
+        .no_proxy()
+        .timeout(Duration::from_secs(5))
+        .build()
+        .unwrap()
+}
 
 #[tokio::test]
 async fn metrics_render_in_prometheus_text_format() {
@@ -12,12 +21,7 @@ async fn metrics_render_in_prometheus_text_format() {
         warmup: 0,
         ..BenchConfig::default()
     };
-    let (handle, _p) = spawn_lane(
-        reqwest::Client::new(),
-        ProviderSpec::mock(),
-        "mock-1".into(),
-        config,
-    );
+    let (handle, _p) = spawn_lane(test_client(), ProviderSpec::mock(), "mock-1".into(), config);
     let summary = handle.await.unwrap();
     let metrics = render_metrics(std::slice::from_ref(&summary));
     assert!(metrics.contains("llmrace_ttfb_ms{provider=\"mock\",model=\"mock-1\"}"));
@@ -32,7 +36,10 @@ async fn push_sends_put_with_text_body_and_handles_errors() {
     let captured = std::sync::Arc::new(std::sync::Mutex::new(String::new()));
     let cap = std::sync::Arc::clone(&captured);
     let server = tokio::spawn(async move {
-        let (mut socket, _) = listener.accept().await.unwrap();
+        let (mut socket, _) = tokio::time::timeout(Duration::from_secs(5), listener.accept())
+            .await
+            .expect("timed out waiting for test client connection")
+            .unwrap();
         let mut buf = Vec::new();
         let mut tmp = [0u8; 4096];
         loop {
@@ -70,22 +77,13 @@ async fn push_sends_put_with_text_body_and_handles_errors() {
         warmup: 0,
         ..BenchConfig::default()
     };
-    let (handle, _p) = spawn_lane(
-        reqwest::Client::new(),
-        ProviderSpec::mock(),
-        "mock-1".into(),
-        config,
-    );
+    let (handle, _p) = spawn_lane(test_client(), ProviderSpec::mock(), "mock-1".into(), config);
     let summary = handle.await.unwrap();
 
     let url = format!("http://{addr}/metrics/job/llmrace");
-    push(
-        &reqwest::Client::new(),
-        &url,
-        std::slice::from_ref(&summary),
-    )
-    .await
-    .unwrap();
+    push(&test_client(), &url, std::slice::from_ref(&summary))
+        .await
+        .unwrap();
     server.await.unwrap();
 
     let raw = captured.lock().unwrap().clone();
@@ -95,7 +93,7 @@ async fn push_sends_put_with_text_body_and_handles_errors() {
     assert!(raw.contains("llmrace_ttfb_ms{provider=\"mock\""), "{raw}");
 
     let err = push(
-        &reqwest::Client::new(),
+        &test_client(),
         &format!("http://{addr}/nothing-listening-anymore"),
         &[],
     )
