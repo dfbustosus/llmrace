@@ -7,6 +7,28 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.44.0] - 2026-11-28
+
+Expanded fuzzing coverage across untrusted parsers, end-to-end MCP/SQLite/musl consumer contracts, and fast-fail loopback tests.
+
+### Added
+
+- **`suite::parse(&str) -> Result<SuiteFile>`**: disk-free TOML suite parser (additive minor API; `suite::load` delegates to it) with `warmup.checked_add(runs.max(1))` overflow alignment
+- **Three new fuzz targets** (`fuzz/Cargo.toml` + `.github/workflows/fuzz.yml`, all 6 targets fuzzed with `-timeout=15 -max_len=16384`):
+  - `workload_schema`: fuzzes `workload::parse`, `tools::check_schema`, `tools::value_matches_schema`, and `tools::answer_matches_mode` across all 4 `ExpectMatch` modes with UTF-8 char-boundary-safe splitting
+  - `baseline_report`: fuzzes `BaselineReport::from_json_str`, two-half non-identical `compare_baselines`, `verdict_json_with_policy`, `markdown_section`, and `sarif::sarif_with_policy` across all significance/inconclusive policy modes
+  - `config_toml`: fuzzes `Config::from_toml_str`, `Sampling::checked()`, and `suite::parse`
+- **Expanded offline consumer contracts** (`tests/contracts.py` + `.github/workflows/ci.yml`):
+  - `test_mcp_stdio_contract_and_schema_parity`: validates every `tools/list` `inputSchema` against Draft 2020-12, `llmrace_list`, `llmrace_race` inline `response_schema`, `llmrace_gate` pass/fail parity, malformed/unknown/oversized JSON-RPC error recovery, and `llmrace_doctor` synthetic API-key non-leakage
+  - `test_storage_sqlite_and_doctor_contract`: verifies both `--features sqlite` (`history.sqlite3`, `--doctor --json`, `--recommend`, `--trend`) and default-feature error/warn paths, enforced in CI via `LLMRACE_EXPECT_SQLITE`
+  - Cross-OS Linux `musl` wheel verification (`x86_64-unknown-linux-musl` and `aarch64-unknown-linux-musl` PEP 425 `manylinux_2_17` tags, `RECORD`, dual licenses, and `0o755` executable mode) plus PR `fuzz/Cargo.lock` drift checks in CI
+
+### Fixed
+
+- Enforced `MAX_REGEX_PATTERN_BYTES` (4096) fail-closed inside `tools::value_matches_schema` so unvalidated schemas cannot bypass the compiled-regex cache and amplify CPU work
+- Bounded all loopback integration tests (`tests/sse_server.rs`, `tests/tool_calls.rs`, `tests/prom.rs`) with 5s `listener.accept()` and `.no_proxy()` client timeouts plus a missing EOF break in `azure_style_auth_sends_api_key_header_not_bearer`
+- Routed `FUZZ_TARGET` via `env:` in `.github/workflows/fuzz.yml` and added `--locked` to remaining CI schema/bench steps
+
 ## [1.43.0] - 2026-11-28
 
 Lean library-embedder feature gating, modularized single-pass report rendering, read-only SQLite diagnostics, and cleaner CLI mode boundaries.
