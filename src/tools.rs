@@ -612,6 +612,9 @@ fn value_matches_schema_at(value: &Value, schema: &Value, depth: usize) -> bool 
             let Some(pat) = v.as_str() else {
                 return false;
             };
+            if pat.len() > MAX_REGEX_PATTERN_BYTES {
+                return false;
+            }
             match cached_answer_regex(pat) {
                 Ok(re) => Some(re),
                 Err(_) => return false,
@@ -1044,6 +1047,10 @@ mod tests {
         assert!(!value_matches_schema(
             &json!("a"),
             &json!({"pattern": "[unclosed"})
+        ));
+        assert!(!value_matches_schema(
+            &json!("a"),
+            &json!({"pattern": "a".repeat(MAX_REGEX_PATTERN_BYTES + 1)})
         ));
         assert!(!value_matches_schema(&json!([]), &json!({"minItems": -1})));
         assert!(!value_matches_schema(&json!("a"), &json!({"minItems": -1})));
