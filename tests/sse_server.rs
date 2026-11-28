@@ -6,6 +6,24 @@ use std::time::Duration;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
 
+const TEST_TIMEOUT: Duration = Duration::from_secs(5);
+
+async fn accept_with_timeout(listener: &TcpListener) -> tokio::net::TcpStream {
+    let (socket, _) = tokio::time::timeout(TEST_TIMEOUT, listener.accept())
+        .await
+        .expect("timed out waiting for test client connection")
+        .expect("accept");
+    socket
+}
+
+fn test_client() -> reqwest::Client {
+    reqwest::Client::builder()
+        .no_proxy()
+        .timeout(TEST_TIMEOUT)
+        .build()
+        .expect("test client")
+}
+
 enum Script {
     Sse {
         events: Vec<String>,
@@ -26,7 +44,7 @@ async fn spawn_server(script: Script) -> (String, tokio::task::JoinHandle<()>) {
     let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
     let addr = listener.local_addr().expect("addr");
     let handle = tokio::spawn(async move {
-        let (mut socket, _) = listener.accept().await.expect("accept");
+        let mut socket = accept_with_timeout(&listener).await;
         let mut buf = Vec::new();
         let mut tmp = [0u8; 1024];
         loop {
@@ -113,7 +131,7 @@ async fn spawn_sequence(steps: Vec<Script>) -> (String, tokio::task::JoinHandle<
     let addr = listener.local_addr().expect("addr");
     let handle = tokio::spawn(async move {
         for script in steps {
-            let (mut socket, _) = listener.accept().await.expect("accept");
+            let mut socket = accept_with_timeout(&listener).await;
             let mut buf = Vec::new();
             let mut tmp = [0u8; 2048];
             loop {
@@ -170,7 +188,7 @@ async fn spawn_recorder(steps: usize) -> (String, Arc<std::sync::Mutex<Vec<Strin
     let recorded = Arc::clone(&bodies);
     tokio::spawn(async move {
         for _ in 0..steps {
-            let (mut socket, _) = listener.accept().await.expect("accept");
+            let mut socket = accept_with_timeout(&listener).await;
             let mut buf = Vec::new();
             let mut tmp = [0u8; 2048];
             let body_start = loop {
@@ -227,7 +245,7 @@ async fn warmup_probe_sends_ping_without_priming_the_workload() {
         workload: vec![llmrace::workload::WorkloadPrompt::text("a", "one")],
         ..BenchConfig::default()
     };
-    let (handle, progress) = spawn_lane(reqwest::Client::new(), spec, "test-model".into(), config);
+    let (handle, progress) = spawn_lane(test_client(), spec, "test-model".into(), config);
     drop(progress);
     let summary = handle.await.expect("lane task");
     assert!(summary.successful(), "error: {:?}", summary.error);
@@ -274,7 +292,7 @@ async fn warmup_same_prompt_primes_the_first_workload_item() {
         workload: vec![llmrace::workload::WorkloadPrompt::text("a", "one")],
         ..BenchConfig::default()
     };
-    let (handle, progress) = spawn_lane(reqwest::Client::new(), spec, "test-model".into(), config);
+    let (handle, progress) = spawn_lane(test_client(), spec, "test-model".into(), config);
     drop(progress);
     let summary = handle.await.expect("lane task");
     assert!(summary.successful(), "error: {:?}", summary.error);
@@ -300,12 +318,7 @@ async fn json_output_reaches_the_wire_and_the_hash_changes() {
         },
         ..BenchConfig::default()
     };
-    let (handle, progress) = spawn_lane(
-        reqwest::Client::new(),
-        spec,
-        "test-model".into(),
-        config.clone(),
-    );
+    let (handle, progress) = spawn_lane(test_client(), spec, "test-model".into(), config.clone());
     drop(progress);
     let summary = handle.await.expect("lane task");
     assert!(summary.successful(), "error: {:?}", summary.error);
@@ -335,7 +348,7 @@ async fn full_http_path_streams_and_counts_tokens() {
     let spec = ProviderSpec::custom("testup", &endpoint, None, "test-model");
 
     let (handle, _progress) = spawn_lane(
-        reqwest::Client::new(),
+        test_client(),
         spec,
         "test-model".into(),
         BenchConfig {
@@ -365,7 +378,7 @@ async fn irregular_chunk_boundaries_survive_the_full_stack() {
     let spec = ProviderSpec::custom("testup", &endpoint, None, "test-model");
 
     let mut stream = stream_completion(
-        &reqwest::Client::new(),
+        &test_client(),
         &spec,
         &CompletionRequest {
             model: "test-model",
@@ -403,7 +416,7 @@ async fn http_error_surfaces_as_lane_error() {
     let spec = ProviderSpec::custom("testup", &endpoint, None, "test-model");
 
     let (handle, _progress) = spawn_lane(
-        reqwest::Client::new(),
+        test_client(),
         spec,
         "test-model".into(),
         BenchConfig {
@@ -454,7 +467,7 @@ async fn concurrent_failure_is_retained_and_only_failed_requests_retry() {
         }
         let (endpoint, server) = spawn_sequence(steps).await;
         let (handle, _) = spawn_lane(
-            reqwest::Client::new(),
+            test_client(),
             ProviderSpec::custom("partial", &endpoint, None, "m"),
             "m".into(),
             BenchConfig {
@@ -465,7 +478,7 @@ async fn concurrent_failure_is_retained_and_only_failed_requests_retry() {
                 ..Default::default()
             },
         );
-        let lane = tokio::time::timeout(Duration::from_secs(5), handle)
+        let lane = tokio::time::timeout(TEST_TIMEOUT, handle)
             .await
             .unwrap()
             .unwrap();
@@ -500,7 +513,7 @@ async fn concurrent_failure_is_retained_and_only_failed_requests_retry() {
 async fn usage_only_event_does_not_start_ttft() {
     let (endpoint, server) = spawn_server(Script::EarlyUsage).await;
     let (handle, _) = spawn_lane(
-        reqwest::Client::new(),
+        test_client(),
         ProviderSpec::custom("usage", &endpoint, None, "m"),
         "m".into(),
         BenchConfig {
@@ -531,7 +544,7 @@ async fn truncated_malformed_and_error_streams_are_failures() {
         })
         .await;
         let (handle, _) = spawn_lane(
-            reqwest::Client::new(),
+            test_client(),
             ProviderSpec::custom("broken", &endpoint, None, "m"),
             "m".into(),
             BenchConfig {
@@ -553,7 +566,7 @@ async fn a_fully_failed_prompt_remains_in_json_junit_and_the_prompt_gate() {
     let (endpoint, server) = spawn_sequence(vec![one_success(), rate_limited()]).await;
     let workload = llmrace::workload::parse("{\"id\":\"a\",\"prompt\":\"one\",\"expect\":\"Hello world!\"}\n{\"id\":\"b\",\"prompt\":\"two\",\"expect\":\"Hello world!\"}").unwrap();
     let (handle, _) = spawn_lane(
-        reqwest::Client::new(),
+        test_client(),
         ProviderSpec::custom("partial", &endpoint, None, "m"),
         "m".into(),
         BenchConfig {
@@ -591,7 +604,7 @@ async fn a_failed_measured_round_stays_on_the_lane() {
         spawn_sequence(vec![rate_limited(), rate_limited(), one_success()]).await;
     let spec = ProviderSpec::custom("testup", &endpoint, None, "test-model");
     let (handle, _progress) = spawn_lane(
-        reqwest::Client::new(),
+        test_client(),
         spec,
         "test-model".into(),
         BenchConfig {
@@ -622,7 +635,7 @@ async fn a_retry_that_then_succeeds_is_not_a_failed_round() {
     let (endpoint, server) = spawn_sequence(vec![rate_limited(), one_success()]).await;
     let spec = ProviderSpec::custom("testup", &endpoint, None, "test-model");
     let (handle, _progress) = spawn_lane(
-        reqwest::Client::new(),
+        test_client(),
         spec,
         "test-model".into(),
         BenchConfig {
@@ -657,11 +670,14 @@ async fn azure_style_auth_sends_api_key_header_not_bearer() {
     let addr = listener.local_addr().expect("addr");
     let cap_clone = Arc::clone(&captured);
     let server = tokio::spawn(async move {
-        let (mut socket, _) = listener.accept().await.expect("accept");
+        let mut socket = accept_with_timeout(&listener).await;
         let mut buf = Vec::new();
         let mut tmp = [0u8; 2048];
         let head_end = loop {
             let n = socket.read(&mut tmp).await.expect("read");
+            if n == 0 {
+                break buf.len();
+            }
             buf.extend_from_slice(&tmp[..n]);
             if let Some(pos) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
                 break pos;
@@ -689,7 +705,7 @@ async fn azure_style_auth_sends_api_key_header_not_bearer() {
     spec.auth = llmrace::provider::AuthKind::ApiKeyHeader;
 
     let mut stream = stream_completion(
-        &reqwest::Client::new(),
+        &test_client(),
         &spec,
         &CompletionRequest {
             model: "d",
@@ -732,7 +748,7 @@ async fn ollama_model_not_found_gets_actionable_hint() {
     let spec = llmrace::provider::ProviderSpec::custom("ollama", &endpoint, None, "llama3.2");
 
     let (handle, _progress) = spawn_lane(
-        reqwest::Client::new(),
+        test_client(),
         spec,
         "llama3.2".into(),
         BenchConfig {
@@ -758,7 +774,7 @@ async fn gpt5_models_send_max_completion_tokens() {
     let cap = Arc::clone(&captured);
     let server = tokio::spawn(async move {
         for _ in 0..3 {
-            let (mut socket, _) = listener.accept().await.unwrap();
+            let mut socket = accept_with_timeout(&listener).await;
             let mut buf = Vec::new();
             let mut tmp = [0u8; 4096];
             loop {
@@ -806,7 +822,7 @@ async fn gpt5_models_send_max_completion_tokens() {
             model,
         );
         let mut stream = stream_completion(
-            &reqwest::Client::new(),
+            &test_client(),
             &spec,
             &CompletionRequest {
                 model,
@@ -849,8 +865,7 @@ async fn mid_stream_timeout_names_model_and_window() {
         timeout_secs: 1,
         ..BenchConfig::default()
     };
-    let (handle, _progress) =
-        spawn_lane(reqwest::Client::new(), spec, "stall-model".into(), config);
+    let (handle, _progress) = spawn_lane(test_client(), spec, "stall-model".into(), config);
     let summary = handle.await.unwrap();
     let err = summary.error.expect("run must time out");
     assert!(err.contains("timed out after"), "{err}");
@@ -863,7 +878,7 @@ async fn list_models_decodes_openai_shape() {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
     let server = tokio::spawn(async move {
-        let (mut socket, _) = listener.accept().await.unwrap();
+        let mut socket = accept_with_timeout(&listener).await;
         let mut buf = Vec::new();
         let mut tmp = [0u8; 1024];
         loop {
@@ -900,7 +915,7 @@ async fn list_models_decodes_openai_shape() {
         None,
         "m",
     );
-    let models = llmrace::provider::list_models(&reqwest::Client::new(), &spec)
+    let models = llmrace::provider::list_models(&test_client(), &spec)
         .await
         .unwrap();
     server.abort();
@@ -910,7 +925,7 @@ async fn list_models_decodes_openai_shape() {
 #[tokio::test]
 async fn list_models_gemini_shape_and_mock_error() {
     // mock wire: clean error, no HTTP
-    let err = llmrace::provider::list_models(&reqwest::Client::new(), &ProviderSpec::mock())
+    let err = llmrace::provider::list_models(&test_client(), &ProviderSpec::mock())
         .await
         .expect_err("mock has no models");
     assert!(err.to_string().contains("no model listing"), "{err}");
@@ -928,7 +943,7 @@ async fn model_not_found_errors_point_at_discovery() {
         warmup: 0,
         ..BenchConfig::default()
     };
-    let (handle, _p) = spawn_lane(reqwest::Client::new(), spec, "gpt-nope".into(), config);
+    let (handle, _p) = spawn_lane(test_client(), spec, "gpt-nope".into(), config);
     let summary = handle.await.unwrap();
     let err = summary.error.expect("must fail");
     assert!(
@@ -947,7 +962,7 @@ async fn permanent_client_errors_are_not_retried() {
     let spec = ProviderSpec::custom("bad", &endpoint, None, "nope");
     let started = std::time::Instant::now();
     let (handle, _progress) = spawn_lane(
-        reqwest::Client::new(),
+        test_client(),
         spec,
         "nope".into(),
         BenchConfig {
@@ -982,7 +997,11 @@ async fn reasoning_starvation_reports_clear_non_retryable_error() {
             "data: [DONE]".to_string(),
         ];
         loop {
-            let (mut socket, _) = listener.accept().await.expect("accept");
+            let mut socket = match tokio::time::timeout(TEST_TIMEOUT, listener.accept()).await {
+                Ok(res) => res.expect("accept").0,
+                Err(_) if seen.load(std::sync::atomic::Ordering::SeqCst) > 0 => break,
+                Err(_) => panic!("timed out waiting for test client connection"),
+            };
             seen.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
             let mut buf = Vec::new();
             let mut tmp = [0u8; 2048];
@@ -1018,7 +1037,7 @@ async fn reasoning_starvation_reports_clear_non_retryable_error() {
     let endpoint = format!("http://{addr}/v1/chat/completions");
     let spec = ProviderSpec::custom("reasoning-starved", &endpoint, None, "test-model");
     let (handle, _progress) = spawn_lane(
-        reqwest::Client::new(),
+        test_client(),
         spec,
         "test-model".into(),
         BenchConfig {
@@ -1029,7 +1048,7 @@ async fn reasoning_starvation_reports_clear_non_retryable_error() {
             ..BenchConfig::default()
         },
     );
-    let summary = tokio::time::timeout(Duration::from_secs(5), handle)
+    let summary = tokio::time::timeout(TEST_TIMEOUT, handle)
         .await
         .expect("lane should finish promptly")
         .expect("lane task");
