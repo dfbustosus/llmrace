@@ -1067,3 +1067,363 @@ async fn reasoning_starvation_reports_clear_non_retryable_error() {
     );
     assert_eq!(summary.retry_attempts, 0);
 }
+
+async fn read_http_request(socket: &mut tokio::net::TcpStream) -> Vec<u8> {
+    let mut buf = Vec::new();
+    let mut tmp = [0u8; 2048];
+    loop {
+        let n = socket.read(&mut tmp).await.expect("read request");
+        if n == 0 {
+            break;
+        }
+        buf.extend_from_slice(&tmp[..n]);
+        if let Some(header_end) = find_header_end(&buf) {
+            let headers = String::from_utf8_lossy(&buf[..header_end]).to_ascii_lowercase();
+            if let Some(cl) = content_length(&headers) {
+                if buf.len() >= header_end + 4 + cl {
+                    break;
+                }
+            } else {
+                break;
+            }
+        }
+    }
+    buf
+}
+
+fn ollama_native_spec(endpoint: &str, model: &str) -> ProviderSpec {
+    let mut spec = ProviderSpec::custom("ollama-native", endpoint, None, model);
+    spec.wire = Wire::Ollama;
+    spec
+}
+
+#[tokio::test]
+async fn ollama_native_ndjson_streams_thinking_tokens_usage_and_server_total_ms() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+    let addr = listener.local_addr().expect("addr");
+
+    let server = tokio::spawn(async move {
+        // Request 1: stream_completion event-level assertions across arbitrary byte splits.
+        let mut socket = accept_with_timeout(&listener).await;
+        let _ = read_http_request(&mut socket).await;
+        socket
+            .write_all(
+                b"HTTP/1.1 200 OK\r\nContent-Type: application/x-ndjson\r\nConnection: close\r\n\r\n",
+            )
+            .await
+            .expect("write headers");
+        socket
+            .write_all(
+                br#"{"model":"qwen3:8b","message":{"role":"assistant","thinking":"plan step 1"},"done":false}"#,
+            )
+            .await
+            .expect("write thinking 1");
+        socket.write_all(b"\n").await.expect("write nl");
+        socket
+            .write_all(
+                br#"{"model":"qwen3:8b","message":{"role":"assistant","thinking":"plan step 2"},"done":false}"#,
+            )
+            .await
+            .expect("write thinking 2");
+        socket.write_all(b"\n").await.expect("write nl");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+
+        let tail = concat!(
+            r#"{"message":{"role":"assistant","content":"Hel"},"done":false}"#,
+            "\n",
+            r#"{"message":{"role":"assistant","content":"lo "},"done":false}"#,
+            "\n",
+            r#"{"message":{"role":"assistant","content":"world!"},"done":false}"#,
+            "\n",
+            r#"{"message":{"role":"assistant","content":""},"done":true,"prompt_eval_count":18,"eval_count":6,"total_duration":1250000000}"#,
+            "\n",
+        );
+        for chunk in tail.as_bytes().chunks(7) {
+            socket.write_all(chunk).await.expect("write ndjson chunk");
+            tokio::time::sleep(Duration::from_millis(1)).await;
+        }
+        socket.shutdown().await.ok();
+
+        // Request 2: spawn_lane verifies thinking frames do NOT start the TTFT clock.
+        let mut socket = accept_with_timeout(&listener).await;
+        let _ = read_http_request(&mut socket).await;
+        socket
+            .write_all(
+                b"HTTP/1.1 200 OK\r\nContent-Type: application/x-ndjson\r\nConnection: close\r\n\r\n",
+            )
+            .await
+            .expect("write headers");
+        socket
+            .write_all(
+                br#"{"model":"qwen3:8b","message":{"role":"assistant","thinking":"thinking..."},"done":false}"#,
+            )
+            .await
+            .expect("write thinking");
+        socket.write_all(b"\n").await.expect("write nl");
+        tokio::time::sleep(Duration::from_millis(150)).await;
+        socket
+            .write_all(
+                concat!(
+                    r#"{"message":{"role":"assistant","content":"answer"},"done":false}"#,
+                    "\n",
+                    r#"{"message":{"role":"assistant","content":""},"done":true,"prompt_eval_count":10,"eval_count":2,"total_duration":1250000000}"#,
+                    "\n",
+                )
+                .as_bytes(),
+            )
+            .await
+            .expect("write answer");
+        socket.shutdown().await.ok();
+    });
+
+    let endpoint = format!("http://{addr}/api/chat");
+    let spec = ollama_native_spec(&endpoint, "qwen3:8b");
+
+    // 1. Direct stream_completion assertions.
+    let mut stream = stream_completion(
+        &test_client(),
+        &spec,
+        &CompletionRequest {
+            model: "qwen3:8b",
+            prompt: "hi",
+            max_tokens: 32,
+            tools: false,
+            tool_task: None,
+            sampling: llmrace::provider::Sampling::default(),
+            messages: &[],
+            tool: None,
+        },
+    )
+    .await
+    .expect("ollama stream start");
+
+    let mut events = Vec::new();
+    while let Some(ev) = stream.next().await {
+        events.push(ev.expect("ndjson event"));
+    }
+    assert!(!events.is_empty());
+    assert!(
+        events[0].reasoning_seen && events[0].token.is_none(),
+        "first event must be thinking-only: {:?}",
+        events[0]
+    );
+    assert_eq!(
+        events
+            .iter()
+            .filter(|e| e.reasoning_seen && e.token.is_none())
+            .count(),
+        1,
+        "consecutive thinking frames should coalesce"
+    );
+
+    let text: String = events.iter().filter_map(|e| e.token.as_deref()).collect();
+    assert_eq!(text, "Hello world!");
+    assert_eq!(
+        events.iter().find_map(|e| e.prompt_tokens),
+        Some(18),
+        "prompt_eval_count should map to prompt_tokens"
+    );
+    assert_eq!(
+        events.iter().find_map(|e| e.completion_tokens),
+        Some(6),
+        "eval_count should map to completion_tokens"
+    );
+    assert_eq!(
+        events.iter().find_map(|e| e.server_total_ms),
+        Some(1250.0),
+        "total_duration ns should convert to 1250.0 ms"
+    );
+
+    // 2. End-to-end lane timing: thinking frame does not start TTFT.
+    let (handle, _progress) = spawn_lane(
+        test_client(),
+        spec,
+        "qwen3:8b".into(),
+        BenchConfig {
+            prompt: "hi".into(),
+            runs: 1,
+            warmup: 0,
+            ..BenchConfig::default()
+        },
+    );
+    let lane = handle.await.expect("lane task");
+    server.await.expect("server task");
+    assert!(lane.successful(), "lane error: {:?}", lane.error);
+    assert!(
+        lane.mean_ttfb_ms() >= 140.0,
+        "thinking frame must not start TTFT: {}",
+        lane.mean_ttfb_ms()
+    );
+    assert_eq!(lane.runs[0].prompt_tokens, 10);
+    assert_eq!(lane.runs[0].tokens, 2);
+    assert_eq!(lane.runs[0].server_total_ms, Some(1250.0));
+}
+
+#[tokio::test]
+async fn ollama_native_ndjson_truncation_and_error_frames_fail() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+    let addr = listener.local_addr().expect("addr");
+
+    let server = tokio::spawn(async move {
+        // (a) Truncated NDJSON without `done: true`.
+        let mut socket = accept_with_timeout(&listener).await;
+        let _ = read_http_request(&mut socket).await;
+        socket
+            .write_all(
+                concat!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/x-ndjson\r\nConnection: close\r\n\r\n",
+                    r#"{"message":{"role":"assistant","content":"partial"},"done":false}"#,
+                    "\n",
+                )
+                .as_bytes(),
+            )
+            .await
+            .expect("write truncated");
+        socket.shutdown().await.ok();
+
+        // (b) Mid-stream error frame.
+        let mut socket = accept_with_timeout(&listener).await;
+        let _ = read_http_request(&mut socket).await;
+        socket
+            .write_all(
+                concat!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/x-ndjson\r\nConnection: close\r\n\r\n",
+                    r#"{"error":"model load failed"}"#,
+                    "\n",
+                )
+                .as_bytes(),
+            )
+            .await
+            .expect("write error frame");
+        socket.shutdown().await.ok();
+
+        // (c) HTTP 404 model not found.
+        let mut socket = accept_with_timeout(&listener).await;
+        let _ = read_http_request(&mut socket).await;
+        let body = r#"{"error":"model 'llama3.2' not found"}"#;
+        socket
+            .write_all(
+                format!(
+                    "HTTP/1.1 404 Not Found\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    body.len(),
+                    body
+                )
+                .as_bytes(),
+            )
+            .await
+            .expect("write 404");
+        socket.shutdown().await.ok();
+    });
+
+    let endpoint = format!("http://{addr}/api/chat");
+    let spec = ollama_native_spec(&endpoint, "llama3.2");
+    let req = CompletionRequest {
+        model: "llama3.2",
+        prompt: "hi",
+        max_tokens: 16,
+        tools: false,
+        tool_task: None,
+        sampling: llmrace::provider::Sampling::default(),
+        messages: &[],
+        tool: None,
+    };
+
+    // (a) Truncated stream -> Error::Protocol.
+    let mut truncated = stream_completion(&test_client(), &spec, &req)
+        .await
+        .expect("http 200");
+    let first = truncated
+        .next()
+        .await
+        .expect("partial frame")
+        .expect("partial ok");
+    assert_eq!(first.token.as_deref(), Some("partial"));
+    let trunc_err = truncated
+        .next()
+        .await
+        .expect("eof error")
+        .expect_err("truncated stream must fail");
+    assert!(
+        matches!(trunc_err, llmrace::error::Error::Protocol(_)),
+        "expected Error::Protocol, got {trunc_err:?}"
+    );
+
+    // (b) Mid-stream {"error":"model load failed"} -> Error::Stream.
+    let mut errored = stream_completion(&test_client(), &spec, &req)
+        .await
+        .expect("http 200");
+    let stream_err = errored
+        .next()
+        .await
+        .expect("error frame")
+        .expect_err("error frame must fail");
+    assert!(
+        matches!(stream_err, llmrace::error::Error::Stream(_)),
+        "expected Error::Stream, got {stream_err:?}"
+    );
+    assert!(
+        stream_err.to_string().contains("model load failed"),
+        "{stream_err}"
+    );
+
+    // (c) HTTP 404 with "not found" -> Error::Http containing "ollama pull".
+    let http_err = match stream_completion(&test_client(), &spec, &req).await {
+        Ok(_) => panic!("404 must fail"),
+        Err(e) => e,
+    };
+    match &http_err {
+        llmrace::error::Error::Http { status, body, .. } => {
+            assert_eq!(*status, 404);
+            assert!(
+                body.contains("ollama pull"),
+                "expected ollama pull hint in body: {body}"
+            );
+        }
+        other => panic!("expected Error::Http, got {other:?}"),
+    }
+
+    server.await.expect("server task");
+}
+
+#[tokio::test]
+async fn ollama_native_list_models_preserves_namespaced_tags() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+    let addr = listener.local_addr().expect("addr");
+
+    let server = tokio::spawn(async move {
+        let mut socket = accept_with_timeout(&listener).await;
+        let raw = read_http_request(&mut socket).await;
+        let head = String::from_utf8_lossy(&raw).to_ascii_lowercase();
+        assert!(
+            head.starts_with("get /api/tags"),
+            "Wire::Ollama list_models must GET /api/tags: {head}"
+        );
+        let body = r#"{"models":[{"name":"llama3.2:latest"},{"name":"hf.co/bartowski/Llama-3.2-1B-Instruct-GGUF:Q4_K_M"}]}"#;
+        socket
+            .write_all(
+                format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    body.len(),
+                    body
+                )
+                .as_bytes(),
+            )
+            .await
+            .expect("write tags response");
+        socket.shutdown().await.ok();
+    });
+
+    let spec = ollama_native_spec(&format!("http://{addr}/api/chat"), "llama3.2");
+    let models = llmrace::provider::list_models(&test_client(), &spec)
+        .await
+        .expect("list_models");
+    server.await.expect("server task");
+
+    assert_eq!(
+        models,
+        vec![
+            "hf.co/bartowski/Llama-3.2-1B-Instruct-GGUF:Q4_K_M",
+            "llama3.2:latest",
+        ]
+    );
+}
