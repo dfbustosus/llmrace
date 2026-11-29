@@ -54,6 +54,10 @@ pub fn benchmark_client(
         .build()
         .map_err(|e| crate::error::Error::Config(format!("failed to build http client: {e}")))
 }
+pub(crate) use request::check_spec_header_collisions;
+pub(crate) use spec::{
+    parse_cli_header, validate_custom_headers, validate_endpoint_url, MAX_CUSTOM_HEADERS,
+};
 pub use spec::{AuthKind, ProviderSpec, Wire};
 pub use stream::{
     decode_payload, BedrockStream, EventStream, MockStream, ServerTiming, SseStream, StreamEvent,
