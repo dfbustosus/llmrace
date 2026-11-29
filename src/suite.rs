@@ -117,8 +117,15 @@ fn validate(file: SuiteFile) -> Result<SuiteFile> {
 
 /// Parses a suite file from disk.
 pub fn load(path: &Path) -> Result<SuiteFile> {
-    let raw = std::fs::read_to_string(path)
-        .map_err(|e| Error::Config(format!("reading suite file {}: {e}", path.display())))?;
+    let raw =
+        crate::util::read_regular_file_bounded(path, 1024 * 1024, "suite").map_err(
+            |e| match e {
+                Error::Io(io) => {
+                    Error::Config(format!("reading suite file {}: {io}", path.display()))
+                }
+                other => other,
+            },
+        )?;
     parse(&raw)
 }
 
