@@ -19,7 +19,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        target: [sse_parser, decode_payload, event_stream, workload_schema, baseline_report, config_toml]
+        target: [sse_parser, ndjson_parser, decode_payload, event_stream, workload_schema, baseline_report, config_toml]
     steps:
       - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@nightly
