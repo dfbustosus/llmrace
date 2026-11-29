@@ -235,8 +235,12 @@ pub fn parse(text: &str) -> Result<Vec<WorkloadPrompt>> {
 
 /// Loads a JSONL workload from disk.
 pub fn load(path: &Path) -> Result<Vec<WorkloadPrompt>> {
-    let text = std::fs::read_to_string(path)
-        .map_err(|e| Error::Config(format!("reading workload {}: {e}", path.display())))?;
+    let text = crate::util::read_regular_file_bounded(path, 10 * 1024 * 1024, "workload").map_err(
+        |e| match e {
+            Error::Io(io) => Error::Config(format!("reading workload {}: {io}", path.display())),
+            other => other,
+        },
+    )?;
     parse(&text).map_err(|e| match e {
         Error::Config(msg) => Error::Config(format!("{} ({})", msg, path.display())),
         other => other,
