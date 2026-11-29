@@ -39,9 +39,10 @@ pub async fn check_providers(client: &reqwest::Client, specs: &[ProviderSpec]) -
     // blocked. Results keep registry order.
     let futures: Vec<_> = specs
         .iter()
-        // opt-in local daemons are covered by check_local_daemon; a daemon
-        // that is intentionally not running must not read as a failure here
-        .filter(|spec| *spec.id != *"mock" && !spec.opt_in)
+        // opt-in providers and keyless local daemons (like ollama, covered by
+        // check_ollama) are excluded so a stopped local daemon does not report
+        // a misleading "key set but unreachable" failure here
+        .filter(|spec| *spec.id != *"mock" && !spec.opt_in && spec.api_key_env.is_some())
         .map(|spec| async move {
             if !spec.is_available() {
                 return Check {
@@ -555,5 +556,28 @@ mod tests {
         }
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn check_providers_skips_keyless_and_opt_in_specs_and_includes_keyed() {
+        let client =
+            crate::provider::benchmark_client(std::time::Duration::from_secs(1), 1).unwrap();
+        let mut sambanova = ProviderSpec::sambanova();
+        assert!(sambanova.api_key_env.is_some());
+        assert!(!sambanova.opt_in);
+        // Use an unset env var so the test stays strictly offline even if
+        // SAMBANOVA_API_KEY is exported in the caller's environment.
+        sambanova.api_key_env = Some(std::sync::Arc::from("LLMRACE_TEST_UNSET_SAMBANOVA_KEY"));
+
+        let specs = vec![
+            ProviderSpec::mock(),
+            ProviderSpec::ollama(),
+            ProviderSpec::openai_responses(),
+            sambanova,
+        ];
+        let checks = check_providers(&client, &specs).await;
+        let names: Vec<&str> = checks.iter().map(|c| c.name.as_str()).collect();
+        assert_eq!(names, vec!["sambanova"]);
+        assert_eq!(checks[0].status, Status::Warn);
     }
 }
