@@ -51,7 +51,7 @@ pub struct StreamEvent {
 }
 
 impl StreamEvent {
-    fn has_payload(&self) -> bool {
+    pub(super) fn has_payload(&self) -> bool {
         self.token.is_some()
             || self.tool_args.is_some()
             || self.completion_tokens.is_some()
@@ -63,7 +63,7 @@ impl StreamEvent {
             || self.server_total_ms.is_some()
     }
 
-    fn is_reasoning_only(&self) -> bool {
+    pub(super) fn is_reasoning_only(&self) -> bool {
         self.reasoning_seen && !self.has_payload()
     }
 }
@@ -192,6 +192,10 @@ fn bedrock_input(usage: &serde_json::Value) -> InputUsage {
     summed_input(uncached, cache_read, cache_write, None)
 }
 
+pub(super) fn valid_server_total_ms(ms: f64) -> Option<f64> {
+    (ms.is_finite() && (0.0..=86_400_000.0).contains(&ms)).then_some(ms)
+}
+
 fn bedrock_metadata_event(v: &serde_json::Value) -> Option<StreamEvent> {
     let (input, completion) = match v.get("usage") {
         Some(usage) => (
@@ -203,7 +207,7 @@ fn bedrock_metadata_event(v: &serde_json::Value) -> Option<StreamEvent> {
     let server_total_ms = v
         .pointer("/metrics/latencyMs")
         .and_then(serde_json::Value::as_f64)
-        .filter(|ms| ms.is_finite() && (0.0..=86_400_000.0).contains(ms));
+        .and_then(valid_server_total_ms);
     if completion.is_none() && input.is_empty() && server_total_ms.is_none() {
         return None;
     }
@@ -252,6 +256,24 @@ pub struct ServerTiming {
     pub ratelimit_remaining: Option<String>,
 }
 
+pub(super) fn extract_server_timing(resp: &reqwest::Response) -> ServerTiming {
+    let header = |name: &str| {
+        resp.headers()
+            .get(name)
+            .and_then(|v| v.to_str().ok())
+            .map(str::to_string)
+    };
+    let processing_ms = header("openai-processing-ms")
+        .or_else(|| header("x-processing-time-ms"))
+        .and_then(|v| v.trim().parse::<f64>().ok())
+        .filter(|v| v.is_finite() && *v >= 0.0);
+    ServerTiming {
+        processing_ms,
+        request_id: header("x-request-id"),
+        ratelimit_remaining: header("x-ratelimit-remaining-requests"),
+    }
+}
+
 /// The stream returned by [`super::stream_completion`].
 ///
 /// A named enum instead of a boxed trait object so that common cases avoid
@@ -263,6 +285,8 @@ pub enum EventStream {
     Http(SseStream),
     /// Amazon Bedrock binary event-stream.
     Bedrock(BedrockStream),
+    /// Native Ollama NDJSON stream.
+    Ndjson(super::ndjson::NdjsonStream),
 }
 
 impl EventStream {
@@ -271,6 +295,7 @@ impl EventStream {
     pub fn server_timing(&self) -> ServerTiming {
         match self {
             EventStream::Http(s) => s.server_timing(),
+            EventStream::Ndjson(s) => s.server_timing(),
             EventStream::Mock(_) | EventStream::Bedrock(_) => ServerTiming::default(),
         }
     }
@@ -287,6 +312,7 @@ impl futures_util::Stream for EventStream {
             EventStream::Mock(s) => Pin::new(s).poll_next(cx),
             EventStream::Http(s) => Pin::new(s).poll_next(cx),
             EventStream::Bedrock(s) => Pin::new(s).poll_next(cx),
+            EventStream::Ndjson(s) => Pin::new(s).poll_next(cx),
         }
     }
 }
@@ -305,21 +331,7 @@ pub struct SseStream {
 
 impl SseStream {
     pub(super) fn new(resp: reqwest::Response, wire: Wire) -> Self {
-        let header = |name: &str| {
-            resp.headers()
-                .get(name)
-                .and_then(|v| v.to_str().ok())
-                .map(str::to_string)
-        };
-        let processing_ms = header("openai-processing-ms")
-            .or_else(|| header("x-processing-time-ms"))
-            .and_then(|v| v.trim().parse::<f64>().ok())
-            .filter(|v| v.is_finite() && *v >= 0.0);
-        let timing = ServerTiming {
-            processing_ms,
-            request_id: header("x-request-id"),
-            ratelimit_remaining: header("x-ratelimit-remaining-requests"),
-        };
+        let timing = extract_server_timing(&resp);
         SseStream {
             stream: Box::pin(resp.bytes_stream()),
             parser: crate::sse::SseParser::new(),
@@ -386,7 +398,7 @@ impl SseStream {
                     || value.get("event_type").and_then(|v| v.as_str()) == Some("stream-end")
             }
             Wire::OpenAiResponses => matches!(kind, "response.completed" | "response.incomplete"),
-            _ => false,
+            Wire::Bedrock | Wire::Ollama | Wire::Mock => false,
         };
         if let Some(event) = decode_value(&value, self.wire) {
             if event.has_payload() || event.reasoning_seen {
@@ -451,7 +463,8 @@ impl futures_util::Stream for SseStream {
     }
 }
 
-/// Decodes one SSE `data:` payload into a [`StreamEvent`] for the given wire.
+/// Decodes one SSE `data:` payload or NDJSON line into a [`StreamEvent`] for
+/// the given wire.
 ///
 /// Returns `None` for control payloads (`[DONE]`, keepalives) or unrecognized
 /// events.
@@ -463,7 +476,7 @@ pub fn decode_payload(payload: &str, wire: Wire) -> Option<StreamEvent> {
     decode_value(&v, wire)
 }
 
-fn decode_value(v: &serde_json::Value, wire: Wire) -> Option<StreamEvent> {
+pub(super) fn decode_value(v: &serde_json::Value, wire: Wire) -> Option<StreamEvent> {
     match wire {
         Wire::OpenAiCompat => {
             let token = v
@@ -658,6 +671,41 @@ fn decode_value(v: &serde_json::Value, wire: Wire) -> Option<StreamEvent> {
                 }
                 _ => None,
             }
+        }
+        Wire::Ollama => {
+            let token = v
+                .pointer("/message/content")
+                .and_then(|c| c.as_str())
+                .filter(|s| !s.is_empty())
+                .map(str::to_string);
+            let reasoning_seen = v
+                .pointer("/message/thinking")
+                .and_then(|c| c.as_str())
+                .is_some_and(|s| !s.is_empty());
+            let tool_args = v
+                .pointer("/message/tool_calls/0/function/arguments")
+                .and_then(|a| {
+                    if a.is_object() {
+                        Some(a.to_string())
+                    } else {
+                        a.as_str().filter(|s| !s.is_empty()).map(str::to_string)
+                    }
+                });
+            let input = InputUsage {
+                prompt_tokens: json_u64(v.get("prompt_eval_count")),
+                ..InputUsage::empty()
+            };
+            let completion_tokens = json_u64(v.get("eval_count"));
+            let server_total_ms = json_u64(v.get("total_duration"))
+                .filter(|&ns| ns <= 86_400_000_000_000)
+                .and_then(|ns| valid_server_total_ms(ns as f64 / 1_000_000.0));
+            let mut event = input.into_event(token, tool_args, completion_tokens);
+            event.reasoning_seen = reasoning_seen;
+            event.server_total_ms = server_total_ms;
+            if !event.has_payload() && !event.reasoning_seen {
+                return None;
+            }
+            Some(event)
         }
         Wire::Bedrock | Wire::Mock => None,
     }
@@ -1179,5 +1227,81 @@ mod tests {
             .expect("visible event")
             .expect("ok visible");
         assert_eq!(tok.token.as_deref(), Some("answer"));
+    }
+
+    #[test]
+    fn ollama_native_decodes_text_thinking_tools_usage_and_validates_duration() {
+        // Text delta
+        let delta =
+            r#"{"model":"llama3.2","message":{"role":"assistant","content":"Hello"},"done":false}"#;
+        let ev = decode_payload(delta, Wire::Ollama).expect("text delta");
+        assert_eq!(ev.token.as_deref(), Some("Hello"));
+        assert!(ev.tool_args.is_none());
+        assert!(!ev.reasoning_seen);
+        assert!(ev.server_total_ms.is_none());
+
+        // Thinking-only delta must never populate token/tool_args or start TTFT
+        let thinking = r#"{"model":"qwen3","message":{"role":"assistant","content":"","thinking":"step 1"},"done":false}"#;
+        let ev = decode_payload(thinking, Wire::Ollama).expect("thinking delta");
+        assert!(ev.token.is_none());
+        assert!(ev.tool_args.is_none());
+        assert!(ev.reasoning_seen);
+        assert!(ev.is_reasoning_only());
+
+        // Tool call with JSON object arguments
+        let tool_obj = r#"{"model":"llama3.2","message":{"role":"assistant","content":"","tool_calls":[{"function":{"name":"get_weather","arguments":{"city":"Paris"}}}]},"done":false}"#;
+        let ev = decode_payload(tool_obj, Wire::Ollama).expect("tool object");
+        assert!(ev.token.is_none());
+        assert_eq!(ev.tool_args.as_deref(), Some(r#"{"city":"Paris"}"#));
+
+        // Tool call with JSON string arguments
+        let tool_str = r#"{"model":"llama3.2","message":{"role":"assistant","content":"","tool_calls":[{"function":{"name":"get_weather","arguments":"{\"city\":\"Lyon\"}"}}]},"done":false}"#;
+        let ev = decode_payload(tool_str, Wire::Ollama).expect("tool string");
+        assert_eq!(ev.tool_args.as_deref(), Some(r#"{"city":"Lyon"}"#));
+
+        // Empty tool arguments string is ignored
+        let tool_empty = r#"{"model":"llama3.2","message":{"role":"assistant","content":"","tool_calls":[{"function":{"name":"get_weather","arguments":""}}]},"done":false}"#;
+        assert!(decode_payload(tool_empty, Wire::Ollama).is_none());
+
+        // Final done frame with usage and nanosecond total_duration
+        let done = r#"{"model":"llama3.2","message":{"role":"assistant","content":""},"done":true,"prompt_eval_count":42,"eval_count":17,"total_duration":1250500000}"#;
+        let ev = decode_payload(done, Wire::Ollama).expect("done frame");
+        assert!(ev.token.is_none());
+        assert_eq!(ev.prompt_tokens, Some(42));
+        assert_eq!(ev.completion_tokens, Some(17));
+        assert_eq!(ev.server_total_ms, Some(1250.5));
+
+        // Negative, float, string, null, or >24h total_duration values are rejected
+        for bad in [
+            serde_json::json!(-100),
+            serde_json::json!(1234.5),
+            serde_json::json!("1000000"),
+            serde_json::json!(null),
+            serde_json::json!(86_400_000_000_001_u64),
+            serde_json::json!(u64::MAX),
+        ] {
+            let only_bad = serde_json::json!({
+                "message": {"role": "assistant", "content": ""},
+                "done": true,
+                "total_duration": bad
+            });
+            assert!(
+                decode_value(&only_bad, Wire::Ollama).is_none(),
+                "expected None for bad total_duration={bad}"
+            );
+            let with_usage = serde_json::json!({
+                "message": {"role": "assistant", "content": ""},
+                "done": true,
+                "eval_count": 9,
+                "total_duration": bad
+            });
+            let ev = decode_value(&with_usage, Wire::Ollama).expect("usage survives bad duration");
+            assert_eq!(ev.completion_tokens, Some(9));
+            assert!(ev.server_total_ms.is_none());
+        }
+
+        // Empty content and empty thinking yields None
+        let empty = r#"{"model":"llama3.2","message":{"role":"assistant","content":"","thinking":""},"done":false}"#;
+        assert!(decode_payload(empty, Wire::Ollama).is_none());
     }
 }
