@@ -78,6 +78,21 @@ class ConsumerContracts(unittest.TestCase):
         self.assertTrue(any(r["ruleId"] == "llmrace/inconclusive" for r in sarif["runs"][0]["results"]))
         Draft202012Validator(json.loads(self.cli("--schema").stdout)).validate(doc)
 
+    def test_profile_banner_keeps_stdout_clean(self):
+        (self.root / "llmrace.toml").write_text(
+            '[profiles.demo]\nproviders = ["mock"]\nruns = 1\nwarmup = 0\n',
+            encoding="utf-8",
+        )
+        noisy = self.cli("--profile", "demo", "--no-tui", "--out", "-")
+        self.assertIn("llmrace report", noisy.stdout)
+        self.assertNotIn("profile 'demo' loaded", noisy.stdout)
+        self.assertIn("profile 'demo' loaded", noisy.stderr)
+
+        quiet = self.cli("--profile", "demo", "--quiet", "--no-tui", "--out", "-")
+        self.assertIn("llmrace report", quiet.stdout)
+        self.assertNotIn("profile 'demo' loaded", quiet.stdout)
+        self.assertNotIn("profile 'demo' loaded", quiet.stderr)
+
     @unittest.skipIf(os.name == "nt", "POSIX pseudo-terminal regression")
     def test_single_worker_tui_can_finish_and_quit(self):
         import pty
