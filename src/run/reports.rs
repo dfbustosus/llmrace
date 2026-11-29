@@ -341,8 +341,12 @@ pub(super) fn load_regression(
     let Some(baseline_path) = &cfg.baseline else {
         return Ok(None);
     };
-    let raw = std::fs::read_to_string(baseline_path)
-        .with_context(|| format!("reading baseline {baseline_path}"))?;
+    let raw = llmrace::util::read_regular_file_bounded(
+        Path::new(baseline_path),
+        10 * 1024 * 1024,
+        "baseline report",
+    )
+    .with_context(|| format!("reading baseline {baseline_path}"))?;
     let baseline = llmrace::regression::BaselineReport::from_json_str(&raw)
         .with_context(|| format!("parsing baseline {baseline_path}"))?;
     let request = race_request_sha256(cfg);
