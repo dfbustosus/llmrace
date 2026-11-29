@@ -16,7 +16,7 @@ main.rs            CLI (clap), profile/provider resolution, exit codes
     ├── variants   built-in and custom prompt shapes for --sweep
     ├── workload   shared JSONL prompt workloads (exact / contains / regex)
     ├── tools      tool-call tasks, schemas, and answer validation
-    ├── provider   registry + wire protocols + SigV4 / OAuth / streaming plumbing
+    ├── provider   registry + wire protocols + ndjson / SigV4 / OAuth / streaming plumbing
     ├── sse        incremental SSE byte-stream parser (bounded 1 MiB buffer)
     ├── bench      per-request attempts, rounds, retries, concurrency, RunMetrics / LaneSummary
     ├── stats      Sample: percentiles (linear interp), t-CI, Welch t-test, 3σ outliers
@@ -70,12 +70,14 @@ CLI → resolve providers (+ profile, workload, sweep, custom endpoints)
 
 | Wire | Used by | Streaming shape |
 |---|---|---|
-| `OpenAiCompat` | OpenAI, Groq, OpenRouter, Ollama, DeepSeek, Mistral, Together, Fireworks, Cerebras, DeepInfra, Hyperbolic, xAI, Perplexity, LM Studio, llama.cpp, Azure, custom | `choices[].delta.content` + `usage` |
+| `OpenAiCompat` | OpenAI, Groq, OpenRouter, Ollama, DeepSeek, Mistral, Together, Fireworks, Cerebras, SambaNova, DeepInfra, Hyperbolic, xAI, Perplexity, LM Studio, llama.cpp, vLLM, Azure, custom | `choices[].delta.content` + `usage` |
+| `OpenAiResponses` | OpenAI Responses API (`openai-responses`, custom `--wire responses`) | `response.output_text.delta` + `response.completed` usage |
 | `Anthropic` | Anthropic | `content_block_delta` + `message_start` / `message_delta` usage |
 | `Gemini` | Google Gemini | `candidates[].content.parts[].text` + `usageMetadata` |
 | `Cohere` | Cohere v2 | `content-delta` + `message-end` billed units |
 | `Bedrock` | Amazon Bedrock Converse Stream (experimental) | SigV4 + binary event-stream (`contentBlockDelta`, `metadata`) |
 | `Vertex` | Google Vertex AI (experimental) | Service-account RS256 JWT OAuth2 + Gemini SSE wire |
+| `Ollama` | Native Ollama (`ollama-native`, custom `--wire ollama`) | NDJSON `/api/chat`: `message.content`, `message.thinking`, `eval_count` / `prompt_eval_count`, `total_duration` |
 | `Mock` | tests and no-key demos | deterministic 24-token stream |
 
 Adding an OpenAI-compatible provider is a constructor + registry entry (~40
@@ -112,8 +114,9 @@ lines); adding a new protocol is a `Wire` variant plus request/stream arms.
 
 ## Untrusted-input hardening
 
-- The SSE parser buffers at most 1 MiB without a separator, then errors with
-  `Error::Protocol`; workload answer regexes cap compiled DFA size at 1 MiB.
+- The SSE (`SseParser`) and NDJSON (`NdjsonParser`) parsers buffer at most 1 MiB
+  without a separator/newline, then error with `Error::Protocol`; workload answer
+  regexes cap compiled DFA size at 1 MiB.
 - Parsers are fuzzed (`fuzz/`, scheduled CI bursts) and exhaustively unit
   tested across chunk split boundaries.
 - `#![forbid(unsafe_code)]` and `#![deny(clippy::unwrap_used)]` across the
