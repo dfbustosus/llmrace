@@ -14,7 +14,7 @@ use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncWriteExt, BufReader};
 
 const PROTOCOL_VERSION: &str = "2024-11-05";
 const MAX_LINE_BYTES: usize = 1024 * 1024;
-const MAX_FILE_BYTES: u64 = 10 * 1024 * 1024;
+const MAX_FILE_BYTES: usize = 10 * 1024 * 1024;
 
 enum LineRead {
     Eof,
@@ -418,41 +418,12 @@ async fn read_regular_file_bounded(path: &str, label: &'static str) -> Result<St
 async fn read_regular_file_with_limit(
     path: &str,
     label: &'static str,
-    max_bytes: u64,
+    max_bytes: usize,
 ) -> Result<String, String> {
-    let path_owned = path.to_string();
+    let path_owned = std::path::PathBuf::from(path);
     tokio::task::spawn_blocking(move || {
-        use std::io::Read as _;
-        // Stat before open so POSIX FIFOs are rejected without blocking on open().
-        let meta = std::fs::metadata(&path_owned)
-            .map_err(|e| format!("reading {label} {path_owned}: {e}"))?;
-        if !meta.is_file() {
-            return Err(format!("{label} {path_owned} must be a regular file"));
-        }
-        let file = std::fs::File::open(&path_owned)
-            .map_err(|e| format!("reading {label} {path_owned}: {e}"))?;
-        let fmeta = file
-            .metadata()
-            .map_err(|e| format!("reading {label} {path_owned}: {e}"))?;
-        if !fmeta.is_file() {
-            return Err(format!("{label} {path_owned} must be a regular file"));
-        }
-        if fmeta.len() > max_bytes {
-            return Err(format!(
-                "{label} {path_owned} exceeds {max_bytes} byte limit"
-            ));
-        }
-        let mut buf = Vec::new();
-        file.take(max_bytes.saturating_add(1))
-            .read_to_end(&mut buf)
-            .map_err(|e| format!("reading {label} {path_owned}: {e}"))?;
-        if buf.len() as u64 > max_bytes {
-            return Err(format!(
-                "{label} {path_owned} exceeds {max_bytes} byte limit"
-            ));
-        }
-        String::from_utf8(buf)
-            .map_err(|e| format!("reading {label} {path_owned}: invalid UTF-8: {e}"))
+        llmrace::util::read_regular_file_bounded(&path_owned, max_bytes, label)
+            .map_err(|e| e.to_string())
     })
     .await
     .map_err(|e| format!("reading {label} {path}: task failed: {e}"))?
@@ -761,7 +732,10 @@ mod tests {
         let big_err = read_regular_file_with_limit(file.to_str().unwrap(), "baseline", 64)
             .await
             .unwrap_err();
-        assert!(big_err.contains("exceeds 64 byte limit"), "{big_err}");
+        assert!(
+            big_err.contains("exceeds maximum size of 64 bytes"),
+            "{big_err}"
+        );
 
         let ok = read_regular_file_with_limit(file.to_str().unwrap(), "baseline", 100)
             .await
