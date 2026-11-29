@@ -1571,3 +1571,206 @@ fn wire_ollama_flag_parses_cleanly_on_custom_endpoint() {
     assert!(bad_stderr.contains("ollama"), "{bad_stderr}");
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn header_and_auth_header_require_endpoint_and_parse_with_endpoint() {
+    let dir = unique_temp_dir("custom-headers-cli");
+
+    // --header without --endpoint must be rejected by clap.
+    let no_ep_header = Command::new(env!("CARGO_BIN_EXE_llmrace"))
+        .current_dir(&dir)
+        .args(["mock", "--header", "X-Foo:bar"])
+        .output()
+        .expect("spawn llmrace --header");
+    assert_eq!(no_ep_header.status.code(), Some(2));
+    let stderr = String::from_utf8_lossy(&no_ep_header.stderr);
+    assert!(stderr.contains("--endpoint"), "{stderr}");
+
+    // --auth-header without --endpoint must be rejected by clap.
+    let no_ep_auth = Command::new(env!("CARGO_BIN_EXE_llmrace"))
+        .current_dir(&dir)
+        .args(["mock", "--auth-header", "api-key"])
+        .output()
+        .expect("spawn llmrace --auth-header");
+    assert_eq!(no_ep_auth.status.code(), Some(2));
+    let stderr = String::from_utf8_lossy(&no_ep_auth.stderr);
+    assert!(stderr.contains("--endpoint"), "{stderr}");
+
+    // Valid --endpoint + --provider-name + --auth-header api-key + --header parses cleanly (--help).
+    let help = Command::new(env!("CARGO_BIN_EXE_llmrace"))
+        .current_dir(&dir)
+        .args([
+            "--endpoint",
+            "http://127.0.0.1:1/v1/chat/completions",
+            "--provider-name",
+            "gw",
+            "--auth-header",
+            "api-key",
+            "--header",
+            "X-Route: canary",
+            "--help",
+        ])
+        .output()
+        .expect("spawn llmrace --help with custom endpoint flags");
+    assert!(
+        help.status.success(),
+        "{}",
+        String::from_utf8_lossy(&help.stderr)
+    );
+    let help_stdout = String::from_utf8_lossy(&help.stdout);
+    assert!(help_stdout.contains("--auth-header"), "{help_stdout}");
+    assert!(help_stdout.contains("--header"), "{help_stdout}");
+
+    // Invalid header syntax (missing colon) fails cleanly without leaking the raw secret value.
+    let missing_colon = Command::new(env!("CARGO_BIN_EXE_llmrace"))
+        .current_dir(&dir)
+        .args([
+            "--endpoint",
+            "http://127.0.0.1:1/v1/chat/completions",
+            "--provider-name",
+            "gw",
+            "--auth-header",
+            "api-key",
+            "--header",
+            "missing-colon-secret-token",
+            "--no-tui",
+            "-n",
+            "1",
+            "--warmup",
+            "0",
+        ])
+        .output()
+        .expect("spawn llmrace invalid header");
+    assert!(!missing_colon.status.success());
+    let stderr = String::from_utf8_lossy(&missing_colon.stderr);
+    assert!(stderr.contains("invalid header format"), "{stderr}");
+    assert!(
+        !stderr.contains("missing-colon-secret-token"),
+        "invalid header error must not leak raw input: {stderr}"
+    );
+
+    // Forbidden framing header (`Host: ...`) fails cleanly without leaking its value.
+    let forbidden = Command::new(env!("CARGO_BIN_EXE_llmrace"))
+        .current_dir(&dir)
+        .args([
+            "--endpoint",
+            "http://127.0.0.1:1/v1/chat/completions",
+            "--provider-name",
+            "gw",
+            "--header",
+            "Host: evil.com",
+            "--no-tui",
+            "-n",
+            "1",
+            "--warmup",
+            "0",
+        ])
+        .output()
+        .expect("spawn llmrace forbidden header");
+    assert!(!forbidden.status.success());
+    let stderr = String::from_utf8_lossy(&forbidden.stderr);
+    assert!(
+        stderr.to_ascii_lowercase().contains("host"),
+        "forbidden header error should name header: {stderr}"
+    );
+    assert!(
+        !stderr.contains("evil.com"),
+        "forbidden header error must not leak value: {stderr}"
+    );
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn profile_banner_goes_to_stderr_and_respects_quiet() {
+    let dir = unique_temp_dir("profile-banner");
+    std::fs::write(
+        dir.join("llmrace.toml"),
+        "[profiles.demo]\nproviders = [\"mock\"]\nruns = 1\nwarmup = 0\n",
+    )
+    .expect("write llmrace.toml");
+
+    let out = Command::new(env!("CARGO_BIN_EXE_llmrace"))
+        .current_dir(&dir)
+        .args(["--profile", "demo", "--no-tui", "--out", "-"])
+        .output()
+        .expect("spawn llmrace --profile demo");
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(stdout.contains("llmrace report"), "{stdout}");
+    assert!(
+        !stdout.contains("profile 'demo' loaded"),
+        "profile banner must not pollute stdout: {stdout}"
+    );
+    assert!(
+        stderr.contains("profile 'demo' loaded"),
+        "profile banner must appear on stderr: {stderr}"
+    );
+
+    let quiet = Command::new(env!("CARGO_BIN_EXE_llmrace"))
+        .current_dir(&dir)
+        .args(["--profile", "demo", "--quiet", "--no-tui", "--out", "-"])
+        .output()
+        .expect("spawn llmrace --profile demo --quiet");
+    assert!(
+        quiet.status.success(),
+        "{}",
+        String::from_utf8_lossy(&quiet.stderr)
+    );
+    let quiet_stdout = String::from_utf8_lossy(&quiet.stdout);
+    let quiet_stderr = String::from_utf8_lossy(&quiet.stderr);
+    assert!(quiet_stdout.contains("llmrace report"), "{quiet_stdout}");
+    assert!(
+        !quiet_stdout.contains("profile 'demo' loaded"),
+        "quiet mode must not print profile banner to stdout: {quiet_stdout}"
+    );
+    assert!(
+        !quiet_stderr.contains("profile 'demo' loaded"),
+        "quiet mode must suppress profile banner on stderr: {quiet_stderr}"
+    );
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn toml_custom_provider_shadowing_builtin_fails_cleanly() {
+    let dir = unique_temp_dir("shadow-builtin");
+    std::fs::write(
+        dir.join("llmrace.toml"),
+        "[providers.openai]\nendpoint = \"https://gateway.example.com/v1/chat/completions\"\n",
+    )
+    .expect("write llmrace.toml");
+
+    let out = Command::new(env!("CARGO_BIN_EXE_llmrace"))
+        .current_dir(&dir)
+        .env("HTTP_PROXY", "http://127.0.0.1:1")
+        .env("HTTPS_PROXY", "http://127.0.0.1:1")
+        .args(["--doctor", "--json"])
+        .output()
+        .expect("spawn llmrace --doctor --json");
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let checks: serde_json::Value = serde_json::from_slice(&out.stdout).expect("valid doctor json");
+    let config_check = checks
+        .as_array()
+        .expect("checks array")
+        .iter()
+        .find(|c| c["name"] == "config")
+        .expect("config check present");
+    assert_eq!(config_check["status"], "fail", "{config_check}");
+    let detail = config_check["detail"].as_str().unwrap_or_default();
+    assert!(
+        detail.contains("conflicts with a built-in provider"),
+        "expected built-in conflict detail, got: {detail}"
+    );
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
