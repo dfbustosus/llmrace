@@ -90,7 +90,7 @@ pub(crate) struct Cli {
     #[arg(help_heading = "Prompt shaping", long)]
     top_p: Option<f64>,
 
-    /// Deterministic seed for OpenAI-compatible and Gemini wires.
+    /// Deterministic seed for OpenAI-compatible, Gemini, and Ollama native wires.
     /// Other providers ignore it. Omit to leave sampling unseeded.
     #[arg(help_heading = "Prompt shaping", long)]
     seed: Option<u64>,
@@ -107,7 +107,7 @@ pub(crate) struct Cli {
     system: Option<String>,
 
     /// Require every lane to answer with a JSON object
-    /// (`response_format: json_object` / `responseMimeType`).
+    /// (`response_format: json_object` / `responseMimeType` / Ollama `format: "json"`).
     #[arg(
         help_heading = "Prompt shaping",
         long,
@@ -171,8 +171,9 @@ pub(crate) struct Cli {
     api_key_env: Option<String>,
 
     /// Wire protocol of the custom endpoint: `chat` (OpenAI
-    /// /v1/chat/completions, the default) or `responses` (/v1/responses).
-    #[arg(help_heading = "Custom endpoint", long, value_parser = ["chat", "responses"], requires = "endpoint")]
+    /// /v1/chat/completions, the default), `responses` (/v1/responses),
+    /// or `ollama` (Ollama native /api/chat NDJSON).
+    #[arg(help_heading = "Custom endpoint", long, value_parser = ["chat", "responses", "ollama"], requires = "endpoint")]
     wire: Option<String>,
 
     /// Disable the live TUI (CI-friendly).
@@ -503,6 +504,7 @@ async fn dispatch(
             cli.endpoint.as_deref(),
             cli.provider_name.as_deref(),
             cli.api_key_env.as_deref(),
+            cli.wire.as_deref(),
             &cli.model,
         )
         .await
@@ -717,15 +719,33 @@ pub(crate) fn report_sibling(out: &str, ext: &str) -> String {
     }
 }
 
+pub(crate) fn build_custom_provider(
+    endpoint: &str,
+    name: &str,
+    api_key_env: Option<&str>,
+    model: &str,
+    wire: Option<&str>,
+) -> ProviderSpec {
+    let mut spec = ProviderSpec::custom(name, endpoint, api_key_env, model);
+    spec.wire = match wire {
+        Some("responses") => llmrace::provider::Wire::OpenAiResponses,
+        Some("ollama") => llmrace::provider::Wire::Ollama,
+        _ => llmrace::provider::Wire::OpenAiCompat,
+    };
+    spec
+}
+
 fn resolve_providers(cli: &Cli) -> Result<Vec<ProviderSpec>> {
     let mut out: Vec<ProviderSpec> = Vec::new();
     if let (Some(endpoint), Some(name)) = (&cli.endpoint, &cli.provider_name) {
         let model = resolve_model(&cli.model, "custom", "default");
-        let mut spec = ProviderSpec::custom(name, endpoint, cli.api_key_env.as_deref(), &model);
-        if cli.wire.as_deref() == Some("responses") {
-            spec.wire = llmrace::provider::Wire::OpenAiResponses;
-        }
-        out.push(spec);
+        out.push(build_custom_provider(
+            endpoint,
+            name,
+            cli.api_key_env.as_deref(),
+            &model,
+            cli.wire.as_deref(),
+        ));
     }
     if !cli.providers.is_empty() {
         for arg in &cli.providers {
@@ -880,5 +900,44 @@ mod tests {
         assert!(big_err.contains("256 KiB"), "{big_err}");
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn build_custom_provider_maps_wire_values() {
+        let default_spec = build_custom_provider(
+            "http://localhost:8000/v1/chat/completions",
+            "local",
+            None,
+            "m",
+            None,
+        );
+        assert_eq!(default_spec.wire, llmrace::provider::Wire::OpenAiCompat);
+
+        let chat = build_custom_provider(
+            "http://localhost:8000/v1/chat/completions",
+            "local",
+            None,
+            "m",
+            Some("chat"),
+        );
+        assert_eq!(chat.wire, llmrace::provider::Wire::OpenAiCompat);
+
+        let responses = build_custom_provider(
+            "https://api.example.com/v1/responses",
+            "resp",
+            Some("KEY"),
+            "m",
+            Some("responses"),
+        );
+        assert_eq!(responses.wire, llmrace::provider::Wire::OpenAiResponses);
+
+        let ollama = build_custom_provider(
+            "http://localhost:11434/api/chat",
+            "my-ollama",
+            None,
+            "llama3.2",
+            Some("ollama"),
+        );
+        assert_eq!(ollama.wire, llmrace::provider::Wire::Ollama);
     }
 }
