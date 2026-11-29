@@ -197,6 +197,14 @@ llmrace --endpoint http://localhost:8000/v1/responses \
 llmrace --endpoint http://localhost:11434/api/chat \
         --provider-name remote-ollama --wire ollama
 
+# Enterprise gateways / Azure OpenAI: api-key auth + repeatable custom headers
+llmrace --endpoint "https://YOUR-RESOURCE.openai.azure.com/openai/deployments/gpt-4o-mini/chat/completions?api-version=2024-10-21" \
+        --provider-name azure --api-key-env AZURE_OPENAI_API_KEY \
+        --auth-header api-key --header "X-Gateway-Route: canary"
+
+# Or declare multiple gateways under [providers.<name>] in llmrace.toml and race them head-to-head
+llmrace azure gateway --winner
+
 # Markdown to stdout (pipe into CI step summaries), JSON alongside
 llmrace openai groq -n 5 --out - --json > "$GITHUB_STEP_SUMMARY"
 
@@ -239,10 +247,10 @@ Every provider with a matching env var races automatically — no config file:
 | `lmstudio` | — (opt-in local, port 1234) | loaded model |
 | `llamacpp` | — (opt-in local, port 8080) | loaded model |
 | `vllm` | — (opt-in local, port 8000) | `default` |
-| azure | `AZURE_OPENAI_API_KEY` (library: `ProviderSpec::azure_openai`) | per deployment |
-| custom | `--endpoint` + `--api-key-env` (`--wire chat\|responses\|ollama`) | any OpenAI-compatible, Responses, or Ollama server |
+| azure | `AZURE_OPENAI_API_KEY` (`[providers.<name>]` with `auth = "api-key"`, `--auth-header api-key`, or `ProviderSpec::azure_openai`) | per deployment |
+| custom | `--endpoint` + `--api-key-env` + `--auth-header` + `--header` (`--wire chat\|responses\|ollama`), or `[providers.<name>]` in `llmrace.toml` | any OpenAI-compatible, Responses, Anthropic, Gemini, Cohere, or Ollama server |
 
-Opt-in local daemons (`ollama-native`, `lmstudio`, `llamacpp`, `vllm`) only race when named explicitly, so they never pollute auto-detected runs with error lanes. Use `ollama-native` (or `--wire ollama` with `--endpoint`) for Ollama's native `/api/chat` NDJSON wire with `message.thinking`, `prompt_eval_count`/`eval_count`, and `total_duration` reporting.
+Opt-in local daemons (`ollama-native`, `lmstudio`, `llamacpp`, `vllm`) and `[providers.<name>]` gateways declared in `llmrace.toml` only race when named explicitly, so they never pollute auto-detected runs with error lanes. In `llmrace.toml`, use `header_envs` (rather than static `headers`) for secret gateway tokens so credentials stay out of config files and process arguments. Use `ollama-native` (or `--wire ollama` with `--endpoint`) for Ollama's native `/api/chat` NDJSON wire with `message.thinking`, `prompt_eval_count`/`eval_count`, and `total_duration` reporting.
 
 ¹ Bedrock speaks the Converse Stream API (one request body for every model family) and Vertex speaks Gemini `streamGenerateContent`. SigV4, the event-stream decoder and the Vertex JWT are verified against published test vectors. The Gemini and Vertex default model id is `gemini-3.5-flash-lite`. On 2026-12-01 Google routes `gemini-2.5-flash` to that id and bills it at the Flash-Lite rate. The live account path has still not been run here — no AWS or Google credentials were available — so both stay experimental ([#126](https://github.com/dfbustosus/llmrace/issues/126), [#127](https://github.com/dfbustosus/llmrace/issues/127)).
 
@@ -323,7 +331,7 @@ async fn the_gate_stays_green() {
 }
 ```
 
-`RaceOutcome` carries `summaries`, `request_sha256`, `markdown()`, `json()`, `podium()` and `gate()`. A `llmrace::cost::PriceBook` scopes price overrides to one race, so parallel tests never share the global override map. A runnable copy lives in [`examples/cargo_test_gate.rs`](examples/cargo_test_gate.rs).
+`RaceOutcome` carries `summaries`, `request_sha256`, `markdown()`, `json()`, `podium()` and `gate()`. Pass `.client(reqwest_client)` on `Race` to supply a custom `reqwest::Client` (shared connection pool, corporate proxies, or custom TLS roots). A `llmrace::cost::PriceBook` scopes price overrides to one race, so parallel tests never share the global override map. A runnable copy lives in [`examples/cargo_test_gate.rs`](examples/cargo_test_gate.rs).
 
 Watch or stop a running race through the public API — progress arrives on a plain channel any thread can read:
 
