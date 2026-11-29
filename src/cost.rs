@@ -517,6 +517,12 @@ fn lookup_builtin(key: &str) -> Option<TokenRates> {
             CacheSchedule::None,
         ),
         ("cerebras/llama-3.3-70b", 0.85, 1.20, CacheSchedule::None),
+        (
+            "sambanova/Meta-Llama-3.3-70B-Instruct",
+            0.60,
+            1.20,
+            CacheSchedule::None,
+        ),
         ("xai/grok-3-mini", 0.30, 0.50, CacheSchedule::None),
         ("xai/grok-4", 3.00, 15.00, CacheSchedule::None),
         ("perplexity/sonar", 1.00, 1.00, CacheSchedule::None),
@@ -765,6 +771,14 @@ mod tests {
                 .expect("deepseek-reasoner")
                 .cache_read,
             Some(0.14)
+        );
+    }
+
+    #[test]
+    fn sambanova_default_model_pricing_is_registered() {
+        assert_eq!(
+            pricing("sambanova", "Meta-Llama-3.3-70B-Instruct"),
+            Some((0.60, 1.20))
         );
     }
 }
