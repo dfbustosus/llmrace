@@ -21,6 +21,8 @@ pub enum Wire {
     Bedrock,
     /// Google Vertex AI `streamGenerateContent` (SSE, Gemini shape).
     Vertex,
+    /// Native Ollama `/api/chat` NDJSON streaming.
+    Ollama,
     /// Built-in deterministic provider for tests and demos.
     Mock,
 }
@@ -221,6 +223,17 @@ impl ProviderSpec {
         )
     }
 
+    /// SambaNova Cloud inference.
+    pub fn sambanova() -> Self {
+        spec(
+            "sambanova",
+            "https://api.sambanova.ai/v1/chat/completions",
+            Some("SAMBANOVA_API_KEY"),
+            "Meta-Llama-3.3-70B-Instruct",
+            Wire::OpenAiCompat,
+        )
+    }
+
     /// Local Ollama daemon.
     pub fn ollama() -> Self {
         spec(
@@ -230,6 +243,23 @@ impl ProviderSpec {
             "llama3.2",
             Wire::OpenAiCompat,
         )
+    }
+
+    /// Local Ollama daemon via the native `/api/chat` NDJSON wire.
+    ///
+    /// Opt-in: avoids duplicating `ollama` during auto-detect and gives
+    /// native `prompt_eval_count`, `eval_count`, `total_duration`, and
+    /// `message.thinking` reporting.
+    pub fn ollama_native() -> Self {
+        let mut p = spec(
+            "ollama-native",
+            "http://localhost:11434/api/chat",
+            None,
+            "llama3.2",
+            Wire::Ollama,
+        );
+        p.opt_in = true;
+        p
     }
 
     /// DeepInfra inference cloud.
@@ -274,6 +304,19 @@ impl ProviderSpec {
             "http://localhost:8080/v1/chat/completions",
             None,
             "local-model",
+            Wire::OpenAiCompat,
+        );
+        p.opt_in = true;
+        p
+    }
+
+    /// Local vLLM OpenAI-compatible server (default port 8000).
+    pub fn vllm() -> Self {
+        let mut p = spec(
+            "vllm",
+            "http://localhost:8000/v1/chat/completions",
+            None,
+            "default",
             Wire::OpenAiCompat,
         );
         p.opt_in = true;
@@ -381,14 +424,17 @@ impl ProviderSpec {
             ProviderSpec::together(),
             ProviderSpec::fireworks(),
             ProviderSpec::cerebras(),
+            ProviderSpec::sambanova(),
             ProviderSpec::deepinfra(),
             ProviderSpec::hyperbolic(),
             ProviderSpec::openrouter(),
             ProviderSpec::ollama(),
             ProviderSpec::bedrock(),
             ProviderSpec::vertex(),
+            ProviderSpec::ollama_native(),
             ProviderSpec::lmstudio(),
             ProviderSpec::llamacpp(),
+            ProviderSpec::vllm(),
             ProviderSpec::mock(),
         ]
     }
@@ -506,5 +552,85 @@ mod tests {
         assert!(bad_res.endpoint.is_empty(), "got {}", bad_res.endpoint);
         let bad_dep = ProviderSpec::azure_openai("res", "../admin");
         assert!(bad_dep.endpoint.is_empty(), "got {}", bad_dep.endpoint);
+    }
+
+    #[test]
+    fn ollama_native_sambanova_and_vllm_specs_and_registry_lookup() {
+        let ollama_native = ProviderSpec::ollama_native();
+        assert_eq!(ollama_native.id.as_ref(), "ollama-native");
+        assert_eq!(
+            ollama_native.endpoint.as_ref(),
+            "http://localhost:11434/api/chat"
+        );
+        assert!(ollama_native.api_key_env.is_none());
+        assert_eq!(ollama_native.default_model.as_ref(), "llama3.2");
+        assert_eq!(ollama_native.wire, Wire::Ollama);
+        assert!(ollama_native.opt_in);
+        assert!(!ollama_native.experimental);
+
+        // Existing OpenAI-compatible ollama entry must remain untouched.
+        let ollama_compat = ProviderSpec::ollama();
+        assert_eq!(ollama_compat.id.as_ref(), "ollama");
+        assert_eq!(
+            ollama_compat.endpoint.as_ref(),
+            "http://localhost:11434/v1/chat/completions"
+        );
+        assert_eq!(ollama_compat.wire, Wire::OpenAiCompat);
+        assert!(!ollama_compat.opt_in);
+
+        let sambanova = ProviderSpec::sambanova();
+        assert_eq!(sambanova.id.as_ref(), "sambanova");
+        assert_eq!(
+            sambanova.endpoint.as_ref(),
+            "https://api.sambanova.ai/v1/chat/completions"
+        );
+        assert_eq!(sambanova.api_key_env.as_deref(), Some("SAMBANOVA_API_KEY"));
+        assert_eq!(
+            sambanova.default_model.as_ref(),
+            "Meta-Llama-3.3-70B-Instruct"
+        );
+        assert_eq!(sambanova.wire, Wire::OpenAiCompat);
+        assert!(!sambanova.opt_in);
+        assert!(!sambanova.experimental);
+
+        let vllm = ProviderSpec::vllm();
+        assert_eq!(vllm.id.as_ref(), "vllm");
+        assert_eq!(
+            vllm.endpoint.as_ref(),
+            "http://localhost:8000/v1/chat/completions"
+        );
+        assert!(vllm.api_key_env.is_none());
+        assert_eq!(vllm.default_model.as_ref(), "default");
+        assert_eq!(vllm.wire, Wire::OpenAiCompat);
+        assert!(vllm.opt_in);
+        assert!(!vllm.experimental);
+
+        assert_eq!(
+            ProviderSpec::find("ollama-native").map(|p| p.wire),
+            Some(Wire::Ollama)
+        );
+        assert_eq!(
+            ProviderSpec::find("sambanova").map(|p| p.wire),
+            Some(Wire::OpenAiCompat)
+        );
+        assert_eq!(
+            ProviderSpec::find("vllm").map(|p| p.wire),
+            Some(Wire::OpenAiCompat)
+        );
+
+        let parsed_ollama = ProviderSpec::parse("ollama-native=qwen3:8b").expect("ollama-native");
+        assert_eq!(parsed_ollama.wire, Wire::Ollama);
+        assert_eq!(parsed_ollama.default_model.as_ref(), "qwen3:8b");
+
+        let parsed_samba = ProviderSpec::parse("sambanova=DeepSeek-R1").expect("sambanova");
+        assert_eq!(parsed_samba.id.as_ref(), "sambanova");
+        assert_eq!(parsed_samba.default_model.as_ref(), "DeepSeek-R1");
+
+        let parsed_vllm = ProviderSpec::parse("vllm=Qwen/Qwen2.5-7B-Instruct").expect("vllm");
+        assert_eq!(parsed_vllm.id.as_ref(), "vllm");
+        assert_eq!(
+            parsed_vllm.default_model.as_ref(),
+            "Qwen/Qwen2.5-7B-Instruct"
+        );
     }
 }
