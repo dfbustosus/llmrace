@@ -113,6 +113,15 @@ impl GatePolicy {
     }
 }
 
+/// Wrapper preserving `UnwindSafe` and `RefUnwindSafe` on [`Race`] when a
+/// caller injects a [`reqwest::Client`] (whose internal pool mutexes are
+/// `!RefUnwindSafe`).
+#[derive(Debug, Clone)]
+struct UnwindSafeClient(reqwest::Client);
+
+impl std::panic::UnwindSafe for UnwindSafeClient {}
+impl std::panic::RefUnwindSafe for UnwindSafeClient {}
+
 /// A multi-lane race, configured with builder methods and run once.
 ///
 /// Lanes race concurrently and rounds stay sequential within a lane — the
@@ -125,6 +134,7 @@ pub struct Race {
     weights: Weights,
     winner: bool,
     region: Option<String>,
+    client: Option<UnwindSafeClient>,
 }
 
 impl Race {
@@ -141,6 +151,7 @@ impl Race {
             weights: Weights::default(),
             winner: false,
             region: None,
+            client: None,
         }
     }
 
@@ -268,6 +279,17 @@ impl Race {
         self
     }
 
+    /// Uses a caller-supplied HTTP client instead of building a fresh one via
+    /// [`benchmark_client`].
+    ///
+    /// Useful for custom TLS roots, corporate proxies, or sharing one
+    /// connection pool across multiple races.
+    #[must_use]
+    pub fn client(mut self, client: reqwest::Client) -> Self {
+        self.client = Some(UnwindSafeClient(client));
+        self
+    }
+
     /// Runs every lane concurrently and collects the summaries.
     ///
     /// A lane that panics or cannot start becomes a lane error; the other
@@ -300,10 +322,19 @@ impl Race {
         if self.bench.warmup.checked_add(self.bench.runs).is_none() {
             return Err(Error::Config("round count overflow".into()));
         }
-        let client = benchmark_client(
-            Duration::from_secs(self.bench.timeout_secs),
-            self.bench.concurrency,
-        )?;
+        if self.bench.tools && crate::tools::find(&self.bench.tool_task).is_none() {
+            return Err(Error::Config(format!(
+                "unknown tool task '{}'",
+                self.bench.tool_task
+            )));
+        }
+        let client = match self.client {
+            Some(UnwindSafeClient(client)) => client,
+            None => benchmark_client(
+                Duration::from_secs(self.bench.timeout_secs),
+                self.bench.concurrency,
+            )?,
+        };
         let stop = Arc::new(AtomicBool::new(false));
         let (merged_tx, merged_rx) = if with_progress {
             let (tx, rx) = mpsc::channel::<LaneUpdate>();
@@ -713,5 +744,32 @@ mod tests {
             .warmup_mode(WarmupMode::ConnectionProbe);
         assert_eq!(race.bench.warmup_mode, WarmupMode::ConnectionProbe);
         assert_eq!(race.bench.prompt, DEFAULT_PROMPT);
+    }
+
+    #[tokio::test]
+    async fn custom_client_and_unknown_tool_task_validation() {
+        let custom_client = reqwest::Client::new();
+        let outcome = Race::new([ProviderSpec::mock()])
+            .client(custom_client)
+            .runs(1)
+            .warmup(0)
+            .run()
+            .await
+            .expect("race with caller-supplied client must succeed");
+        assert_eq!(outcome.summaries.len(), 1);
+        assert!(outcome.summaries[0].successful());
+
+        let err = Race::new([ProviderSpec::mock()])
+            .tools("nonexistent-task")
+            .runs(1)
+            .warmup(0)
+            .spawn()
+            .err()
+            .expect("unknown tool task must fail");
+        assert!(
+            err.to_string()
+                .contains("unknown tool task 'nonexistent-task'"),
+            "{err}"
+        );
     }
 }
