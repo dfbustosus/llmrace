@@ -2498,3 +2498,125 @@ fn suite_combined_report_renders_tables_and_significance() {
     assert!(report.contains("| 1 | fast |"), "ranked table: {report}");
     assert!(!report.contains("1 failed"), "{report}");
 }
+
+#[test]
+fn ollama_native_sambanova_and_vllm_are_registered_and_parseable() {
+    let registry = ProviderSpec::registry();
+
+    let ollama_native = registry
+        .iter()
+        .find(|p| p.id.as_ref() == "ollama-native")
+        .expect("ollama-native in registry");
+    assert_eq!(ollama_native.wire, Wire::Ollama);
+    assert!(ollama_native.opt_in);
+    assert!(ollama_native.api_key_env.is_none());
+    assert_eq!(ollama_native.default_model.as_ref(), "llama3.2");
+    assert_eq!(
+        ollama_native.endpoint.as_ref(),
+        "http://localhost:11434/api/chat"
+    );
+    assert_eq!(
+        ProviderSpec::find("ollama-native").map(|p| p.wire),
+        Some(Wire::Ollama)
+    );
+    let parsed_ollama = ProviderSpec::parse("ollama-native=qwen3:8b").expect("parse ollama-native");
+    assert_eq!(parsed_ollama.id.as_ref(), "ollama-native");
+    assert_eq!(parsed_ollama.wire, Wire::Ollama);
+    assert_eq!(parsed_ollama.default_model.as_ref(), "qwen3:8b");
+
+    let sambanova = registry
+        .iter()
+        .find(|p| p.id.as_ref() == "sambanova")
+        .expect("sambanova in registry");
+    assert_eq!(sambanova.wire, Wire::OpenAiCompat);
+    assert!(!sambanova.opt_in);
+    assert_eq!(sambanova.api_key_env.as_deref(), Some("SAMBANOVA_API_KEY"));
+    assert_eq!(
+        sambanova.default_model.as_ref(),
+        "Meta-Llama-3.3-70B-Instruct"
+    );
+    assert_eq!(
+        ProviderSpec::find("sambanova").map(|p| p.wire),
+        Some(Wire::OpenAiCompat)
+    );
+    let parsed_samba = ProviderSpec::parse("sambanova=DeepSeek-R1").expect("parse sambanova");
+    assert_eq!(parsed_samba.id.as_ref(), "sambanova");
+    assert_eq!(parsed_samba.wire, Wire::OpenAiCompat);
+    assert_eq!(parsed_samba.default_model.as_ref(), "DeepSeek-R1");
+
+    let vllm = registry
+        .iter()
+        .find(|p| p.id.as_ref() == "vllm")
+        .expect("vllm in registry");
+    assert_eq!(vllm.wire, Wire::OpenAiCompat);
+    assert!(vllm.opt_in);
+    assert!(vllm.api_key_env.is_none());
+    assert_eq!(vllm.default_model.as_ref(), "default");
+    assert_eq!(
+        ProviderSpec::find("vllm").map(|p| p.wire),
+        Some(Wire::OpenAiCompat)
+    );
+    let parsed_vllm = ProviderSpec::parse("vllm=Qwen/Qwen2.5-7B-Instruct").expect("parse vllm");
+    assert_eq!(parsed_vllm.id.as_ref(), "vllm");
+    assert_eq!(parsed_vllm.wire, Wire::OpenAiCompat);
+    assert_eq!(
+        parsed_vllm.default_model.as_ref(),
+        "Qwen/Qwen2.5-7B-Instruct"
+    );
+}
+
+#[test]
+fn ollama_wire_decodes_thinking_tokens_tools_usage_and_duration() {
+    let thinking = decode_payload(
+        r#"{"model":"qwen3:8b","message":{"role":"assistant","content":"","thinking":"step 1"},"done":false}"#,
+        Wire::Ollama,
+    )
+    .expect("thinking frame");
+    assert!(thinking.reasoning_seen);
+    assert!(thinking.token.is_none());
+    assert!(thinking.tool_args.is_none());
+
+    let delta = decode_payload(
+        r#"{"model":"llama3.2","message":{"role":"assistant","content":"Hel"},"done":false}"#,
+        Wire::Ollama,
+    )
+    .expect("token delta");
+    assert_eq!(delta.token.as_deref(), Some("Hel"));
+    assert!(!delta.reasoning_seen);
+
+    let done = decode_payload(
+        r#"{"model":"llama3.2","message":{"role":"assistant","content":""},"done":true,"prompt_eval_count":24,"eval_count":9,"total_duration":1250000000}"#,
+        Wire::Ollama,
+    )
+    .expect("done usage frame");
+    assert!(done.token.is_none());
+    assert_eq!(done.prompt_tokens, Some(24));
+    assert_eq!(done.completion_tokens, Some(9));
+    assert_eq!(done.server_total_ms, Some(1250.0));
+
+    let tool_obj = decode_payload(
+        r#"{"message":{"role":"assistant","content":"","tool_calls":[{"function":{"name":"get_weather","arguments":{"city":"Paris"}}}]},"done":false}"#,
+        Wire::Ollama,
+    )
+    .expect("tool object frame");
+    assert!(tool_obj.token.is_none());
+    assert!(llmrace::tools::validate_args(
+        tool_obj.tool_args.as_deref().expect("tool_args")
+    ));
+
+    // Empty control frame with no payload returns None.
+    assert!(decode_payload(
+        r#"{"model":"llama3.2","message":{"role":"assistant","content":""},"done":false}"#,
+        Wire::Ollama,
+    )
+    .is_none());
+
+    // Out-of-range duration (>24h in ns) is dropped rather than accepted.
+    let huge = decode_payload(
+        r#"{"done":true,"eval_count":1,"total_duration":99999999999999999}"#,
+        Wire::Ollama,
+    )
+    .expect("usage frame");
+    assert_eq!(huge.completion_tokens, Some(1));
+    assert!(huge.server_total_ms.is_none());
+}
