@@ -191,9 +191,11 @@ llmrace --endpoint http://localhost:8000/v1/chat/completions \
         --provider-name vllm --api-key-env VLLM_API_KEY \
         openai groq
 
-# …or an endpoint speaking the OpenAI Responses API
+# …or an endpoint speaking the OpenAI Responses API or native Ollama NDJSON
 llmrace --endpoint http://localhost:8000/v1/responses \
         --provider-name vllm --wire responses --api-key-env VLLM_API_KEY
+llmrace --endpoint http://localhost:11434/api/chat \
+        --provider-name remote-ollama --wire ollama
 
 # Markdown to stdout (pipe into CI step summaries), JSON alongside
 llmrace openai groq -n 5 --out - --json > "$GITHUB_STEP_SUMMARY"
@@ -223,6 +225,7 @@ Every provider with a matching env var races automatically — no config file:
 | `together` | `TOGETHER_API_KEY` | `Llama-3.3-70B-Instruct-Turbo` |
 | `fireworks` | `FIREWORKS_API_KEY` | `llama-v3p3-70b-instruct` |
 | `cerebras` | `CEREBRAS_API_KEY` | `llama-3.3-70b` |
+| `sambanova` | `SAMBANOVA_API_KEY` | `Meta-Llama-3.3-70B-Instruct` |
 | `deepinfra` | `DEEPINFRA_API_KEY` | `meta-llama/Meta-Llama-3.1-8B-Instruct` |
 | `hyperbolic` | `HYPERBOLIC_API_KEY` | `meta-llama/Meta-Llama-3.1-70B-Instruct` |
 | `xai` | `XAI_API_KEY` | `grok-3-mini` |
@@ -230,14 +233,16 @@ Every provider with a matching env var races automatically — no config file:
 | `cohere` | `CO_API_KEY` | `command-a-03-2025` |
 | `openrouter` | `OPENROUTER_API_KEY` | `openai/gpt-4o-mini` |
 | `ollama` | — (local) | `llama3.2` |
+| `ollama-native` | — (opt-in local, native `/api/chat` NDJSON) | `llama3.2` |
 | `bedrock` | `AWS_ACCESS_KEY_ID` + `AWS_SECRET_ACCESS_KEY` + `AWS_REGION` | `anthropic.claude-3-5-haiku-20241022-v1:0` — **experimental**¹ |
 | `vertex` | `GOOGLE_APPLICATION_CREDENTIALS` + `GOOGLE_CLOUD_PROJECT` + `GOOGLE_CLOUD_REGION` | `gemini-3.5-flash-lite` — **experimental**¹ |
 | `lmstudio` | — (opt-in local, port 1234) | loaded model |
 | `llamacpp` | — (opt-in local, port 8080) | loaded model |
+| `vllm` | — (opt-in local, port 8000) | `default` |
 | azure | `AZURE_OPENAI_API_KEY` (library: `ProviderSpec::azure_openai`) | per deployment |
-| custom | `--endpoint` + `--api-key-env` | any OpenAI-compatible server |
+| custom | `--endpoint` + `--api-key-env` (`--wire chat\|responses\|ollama`) | any OpenAI-compatible, Responses, or Ollama server |
 
-Opt-in local daemons (`lmstudio`, `llamacpp`) only race when named explicitly, so they never pollute auto-detected runs with error lanes.
+Opt-in local daemons (`ollama-native`, `lmstudio`, `llamacpp`, `vllm`) only race when named explicitly, so they never pollute auto-detected runs with error lanes. Use `ollama-native` (or `--wire ollama` with `--endpoint`) for Ollama's native `/api/chat` NDJSON wire with `message.thinking`, `prompt_eval_count`/`eval_count`, and `total_duration` reporting.
 
 ¹ Bedrock speaks the Converse Stream API (one request body for every model family) and Vertex speaks Gemini `streamGenerateContent`. SigV4, the event-stream decoder and the Vertex JWT are verified against published test vectors. The Gemini and Vertex default model id is `gemini-3.5-flash-lite`. On 2026-12-01 Google routes `gemini-2.5-flash` to that id and bills it at the Flash-Lite rate. The live account path has still not been run here — no AWS or Google credentials were available — so both stay experimental ([#126](https://github.com/dfbustosus/llmrace/issues/126), [#127](https://github.com/dfbustosus/llmrace/issues/127)).
 
@@ -267,7 +272,7 @@ Methodology notes:
 - `--workload` is a JSONL file (`id`, `prompt` or `messages`, optional `system`, `expect`, `match`, and `tool`). `match` is `exact` when omitted, or `contains`, `regex`, or `json_schema`. `contains` is a case-sensitive substring of the trimmed answer. `regex` is compiled when the file is read, with a 1 MiB size limit. `json_schema` checks that the trimmed answer is JSON matching `expect`, and an unsupported keyword is rejected before any request. `messages` is a conversation that ends on a user turn, and `system` overrides the race-level system prompt for that round. `tool` is a function schema; the streamed arguments have to match it. A line that sets none of those keeps the request hash it has today. Every lane draws the same prompt on a given round, in order, and wraps. The report adds a per-prompt table so a slow prompt is visible, with a pass count when that prompt had a task. The gate fails when one prompt's success falls, or when that prompt's latency or time to first token rises, even when the lane average stays inside the threshold. A baseline that omitted those fields skips them. `--suite` entries set `workload` to the same file. `--prompt-file` is still one prompt
 - **Pass** is task successes over measured rounds. `--tools` checks that the tool arguments are valid. `expect` checks an exact short answer (the trimmed text, a JSON object, or a number). A wrong answer is still a successful request, and `--winner` can rank it last. A race with no task leaves Pass blank and the podium weights unchanged
 - All requests in a run share `max_tokens` and sampling parameters. Omit a workload and they also share one prompt. Omit `--temperature`, `--top-p`, `--seed` and `--system` to keep each provider's own default. `--reproducible` fills whichever of temperature, top-p and seed are still unset, after the profile is applied, with 0, 1 and 0. A flag or a profile value already set wins. When you set them, the values are stamped into the markdown, JSON and HTML reports, and the request hash changes, so the gate will not compare a pinned race with an unpinned one. OpenAI reasoning models (gpt-5, o-series) ignore temperature, top-p and seed, because those APIs reject the fields; the system prompt is still sent
-- `--json-output` and `--response-schema FILE` ask every lane for structured output: `response_format` on OpenAI chat and Cohere, `text.format` on the Responses API, `responseMimeType`/`responseSchema` on Gemini and Vertex. Anthropic, Bedrock and the mock have no such field and ignore it — compare like with like. The request hash records that enforcement was requested, and a workload with `match: json_schema` grades whether the answer actually complied
+- `--json-output` and `--response-schema FILE` ask every lane for structured output: `response_format` on OpenAI chat and Cohere, `text.format` on the Responses API, `responseMimeType`/`responseSchema` on Gemini and Vertex, `format` on native Ollama (`ollama-native` / `--wire ollama`). Anthropic (for `--json-output`), Bedrock and the mock have no such field and ignore it — compare like with like. The request hash records that enforcement was requested, and a workload with `match: json_schema` grades whether the answer actually complied
 - Per-request timeouts (`--timeout`) are enforced mid-stream; panics in a single request never abort the race
 - **Reasoning models** (gpt-5, o-series): TTFT honestly includes thinking time — the model emits nothing visible while it reasons. When the provider reports server processing time, tokens/s uses the wider of the observed streaming window and the server window, so burst delivery after thinking cannot inflate throughput ([#125](https://github.com/dfbustosus/llmrace/issues/125)). Gemini `thoughtsTokenCount` is billed as output on top of `candidatesTokenCount`. OpenAI `completion_tokens` already includes `reasoning_tokens`, so that count is recorded and not added again. When the provider sends no count, the visible-stream estimate remains
 
