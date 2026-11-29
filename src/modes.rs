@@ -29,7 +29,9 @@ pub(crate) async fn doctor(json: bool) -> Result<()> {
     checks.push(llmrace::doctor::check_ollama(&client).await);
     for spec in llmrace::provider::ProviderSpec::registry()
         .iter()
-        .filter(|p| p.opt_in)
+        .filter(|p| {
+            p.opt_in && p.api_key_env.is_none() && p.wire == llmrace::provider::Wire::OpenAiCompat
+        })
     {
         checks.push(llmrace::doctor::check_local_daemon(&client, &spec.id, &spec.endpoint).await);
     }
@@ -197,10 +199,14 @@ async fn models(providers: Vec<llmrace::provider::ProviderSpec>) -> Result<()> {
             Ok(ids) => {
                 println!("{} ({}):", spec.id, ids.len());
                 for id in ids {
-                    println!("  {id}");
+                    println!("  {}", llmrace::util::sanitize_control_chars(&id));
                 }
             }
-            Err(e) => println!("{}: {e}", spec.id),
+            Err(e) => println!(
+                "{}: {}",
+                spec.id,
+                llmrace::util::sanitize_control_chars(&e.to_string())
+            ),
         }
     }
     Ok(())
@@ -212,6 +218,7 @@ pub(crate) async fn models_for_cli(
     endpoint: Option<&str>,
     provider_name: Option<&str>,
     api_key_env: Option<&str>,
+    wire: Option<&str>,
     cli_models: &[String],
 ) -> Result<()> {
     use llmrace::provider::ProviderSpec;
@@ -220,7 +227,13 @@ pub(crate) async fn models_for_cli(
     let custom_spec = match (endpoint, provider_name) {
         (Some(endpoint), Some(name)) => {
             let model = crate::run::resolve_model(cli_models, "custom", "default");
-            Some(ProviderSpec::custom(name, endpoint, api_key_env, &model))
+            Some(crate::build_custom_provider(
+                endpoint,
+                name,
+                api_key_env,
+                &model,
+                wire,
+            ))
         }
         _ => None,
     };
