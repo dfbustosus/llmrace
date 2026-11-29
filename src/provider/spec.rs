@@ -38,7 +38,7 @@ pub enum AuthKind {
 }
 
 /// A fully-resolved provider description.
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct ProviderSpec {
     /// Stable lowercase identifier used on the CLI (e.g. `openai`).
     pub id: Arc<str>,
@@ -61,6 +61,38 @@ pub struct ProviderSpec {
     /// Experimental providers: implemented and vector-tested, but the
     /// end-to-end path is not yet live-verified against the real service.
     pub experimental: bool,
+    /// Additional static HTTP headers attached to every request for this provider.
+    pub headers: Vec<(String, String)>,
+    /// Additional HTTP headers whose values are loaded lazily from environment variables.
+    pub header_envs: Vec<(String, String)>,
+}
+
+struct RedactedHeaders<'a>(&'a [(String, String)]);
+
+impl std::fmt::Debug for RedactedHeaders<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_list()
+            .entries(self.0.iter().map(|(name, _)| (name.as_str(), "[REDACTED]")))
+            .finish()
+    }
+}
+
+impl std::fmt::Debug for ProviderSpec {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ProviderSpec")
+            .field("id", &self.id)
+            .field("display_name", &self.display_name)
+            .field("endpoint", &self.endpoint)
+            .field("api_key_env", &self.api_key_env)
+            .field("default_model", &self.default_model)
+            .field("wire", &self.wire)
+            .field("auth", &self.auth)
+            .field("opt_in", &self.opt_in)
+            .field("experimental", &self.experimental)
+            .field("headers", &RedactedHeaders(&self.headers))
+            .field("header_envs", &self.header_envs)
+            .finish()
+    }
 }
 
 impl ProviderSpec {
@@ -463,12 +495,33 @@ impl ProviderSpec {
         Some(spec)
     }
 
-    /// `true` when the required API key is present in the environment.
+    /// Attaches a static custom HTTP header to every request for this provider.
+    #[must_use]
+    pub fn with_header(mut self, name: impl Into<String>, value: impl Into<String>) -> Self {
+        self.headers.push((name.into(), value.into()));
+        self
+    }
+
+    /// Attaches a custom HTTP header whose value is loaded lazily from `env_var`.
+    #[must_use]
+    pub fn with_header_env(mut self, name: impl Into<String>, env_var: impl Into<String>) -> Self {
+        self.header_envs.push((name.into(), env_var.into()));
+        self
+    }
+
+    /// `true` when the required API key and all configured header environment
+    /// variables are present in the environment.
     pub fn is_available(&self) -> bool {
-        self.api_key_env
+        let key_ok = self
+            .api_key_env
             .as_ref()
             .map(|env| std::env::var(env.as_ref()).is_ok())
-            .unwrap_or(true)
+            .unwrap_or(true);
+        key_ok
+            && self
+                .header_envs
+                .iter()
+                .all(|(_, env_var)| std::env::var(env_var).is_ok())
     }
 
     pub(super) fn api_key(&self) -> Result<Option<String>> {
@@ -480,6 +533,206 @@ impl ProviderSpec {
             None => Ok(None),
         }
     }
+}
+
+/// Maximum number of custom HTTP headers (`headers` + `header_envs`) per provider.
+pub(crate) const MAX_CUSTOM_HEADERS: usize = 32;
+pub(super) const MAX_HEADER_NAME_BYTES: usize = 128;
+pub(super) const MAX_HEADER_VALUE_BYTES: usize = 8 * 1024;
+pub(super) const MAX_TOTAL_CUSTOM_HEADER_BYTES: usize = 32 * 1024;
+const MAX_ENDPOINT_URL_BYTES: usize = 2048;
+
+const FORBIDDEN_CUSTOM_HEADERS: &[&str] = &[
+    "host",
+    "content-length",
+    "transfer-encoding",
+    "connection",
+    "keep-alive",
+    "te",
+    "upgrade",
+    "proxy-connection",
+    "proxy-authenticate",
+    "proxy-authorization",
+    "trailer",
+    "content-type",
+];
+
+/// Validates a provider endpoint URL before storing or dispatching it.
+///
+/// Requires an `http` or `https` URL with a non-empty host containing no
+/// template braces (`{`/`}`), no embedded userinfo, no ASCII control
+/// characters, and a length at most 2048 bytes. Never echoes the raw URL in
+/// error messages.
+pub(crate) fn validate_endpoint_url(url: &str) -> Result<()> {
+    if url.is_empty() {
+        return Err(Error::Config("endpoint URL must not be empty".into()));
+    }
+    if url.len() > MAX_ENDPOINT_URL_BYTES {
+        return Err(Error::Config(format!(
+            "endpoint URL exceeds {MAX_ENDPOINT_URL_BYTES} bytes"
+        )));
+    }
+    if url.bytes().any(|b| b < 0x20 || b == 0x7f) {
+        return Err(Error::Config(
+            "endpoint URL must not contain control characters".into(),
+        ));
+    }
+    let parsed =
+        reqwest::Url::parse(url).map_err(|_| Error::Config("invalid endpoint URL".into()))?;
+    if !matches!(parsed.scheme(), "http" | "https") {
+        return Err(Error::Config(format!(
+            "endpoint URL must use http or https scheme (got {})",
+            crate::util::redact_url(url)
+        )));
+    }
+    if !parsed.username().is_empty() || parsed.password().is_some() {
+        return Err(Error::Config(format!(
+            "endpoint URL must not contain embedded credentials ({})",
+            crate::util::redact_url(url)
+        )));
+    }
+    match parsed.host_str() {
+        Some(host) if !host.is_empty() && !host.contains('{') && !host.contains('}') => Ok(()),
+        _ => Err(Error::Config(
+            "endpoint URL must have a valid host without template placeholders".into(),
+        )),
+    }
+}
+
+fn validate_header_name(name: &str) -> Result<reqwest::header::HeaderName> {
+    if name.is_empty() {
+        return Err(Error::Config("custom header name must not be empty".into()));
+    }
+    if name.len() > MAX_HEADER_NAME_BYTES {
+        return Err(Error::Config(format!(
+            "custom header name exceeds {MAX_HEADER_NAME_BYTES} bytes"
+        )));
+    }
+    if name.chars().any(char::is_whitespace) {
+        return Err(Error::Config(
+            "custom header name must not contain whitespace".into(),
+        ));
+    }
+    let header_name = reqwest::header::HeaderName::from_bytes(name.as_bytes())
+        .map_err(|_| Error::Config("invalid custom header name".into()))?;
+    let lower = header_name.as_str();
+    if FORBIDDEN_CUSTOM_HEADERS.contains(&lower) {
+        return Err(Error::Config(format!(
+            "custom header '{lower}' is forbidden (framing/hop-by-hop header)"
+        )));
+    }
+    Ok(header_name)
+}
+
+fn validate_header_value(header_name: &reqwest::header::HeaderName, value: &str) -> Result<()> {
+    if value.len() > MAX_HEADER_VALUE_BYTES {
+        return Err(Error::Config(format!(
+            "value for custom header '{}' exceeds {MAX_HEADER_VALUE_BYTES} bytes",
+            header_name.as_str()
+        )));
+    }
+    reqwest::header::HeaderValue::from_str(value).map_err(|_| {
+        Error::Config(format!(
+            "invalid value for custom header '{}'",
+            header_name.as_str()
+        ))
+    })?;
+    Ok(())
+}
+
+fn validate_env_var_name(header_name: &reqwest::header::HeaderName, env_var: &str) -> Result<()> {
+    if env_var.is_empty() {
+        return Err(Error::Config(format!(
+            "env var name for custom header '{}' must not be empty",
+            header_name.as_str()
+        )));
+    }
+    if env_var.len() > MAX_HEADER_NAME_BYTES {
+        return Err(Error::Config(format!(
+            "env var name for custom header '{}' exceeds {MAX_HEADER_NAME_BYTES} bytes",
+            header_name.as_str()
+        )));
+    }
+    if env_var.contains('=') || env_var.chars().any(|c| c.is_control() || c.is_whitespace()) {
+        return Err(Error::Config(format!(
+            "invalid env var name for custom header '{}'",
+            header_name.as_str()
+        )));
+    }
+    Ok(())
+}
+
+/// Parses one CLI `--header` argument in `Name: Value` form.
+///
+/// Splits on the first `:`, trims spaces/tabs around the header name and
+/// leading spaces/tabs from the value, and validates both name and value
+/// without ever echoing header values in error messages.
+pub(crate) fn parse_cli_header(raw: &str) -> Result<(String, String)> {
+    let (raw_name, raw_value) = raw
+        .split_once(':')
+        .ok_or_else(|| Error::Config("invalid header format: expected 'Name: Value'".into()))?;
+    let name = raw_name.trim_matches([' ', '\t']);
+    let value = raw_value.trim_start_matches([' ', '\t']);
+    let header_name = validate_header_name(name)?;
+    validate_header_value(&header_name, value)?;
+    Ok((name.to_string(), value.to_string()))
+}
+
+/// Validates static custom headers and environment-backed custom headers.
+///
+/// Enforces count, per-field length, total size, RFC 9110 header name/value
+/// syntax, forbidden framing/hop-by-hop headers, env var name syntax, and
+/// case-insensitive uniqueness across both lists. Never echoes header values
+/// in error messages.
+pub(crate) fn validate_custom_headers(
+    headers: &[(String, String)],
+    header_envs: &[(String, String)],
+) -> Result<()> {
+    if headers.len().saturating_add(header_envs.len()) > MAX_CUSTOM_HEADERS {
+        return Err(Error::Config(format!(
+            "too many custom headers (max {MAX_CUSTOM_HEADERS})"
+        )));
+    }
+    let mut seen = std::collections::HashSet::with_capacity(headers.len() + header_envs.len());
+    let mut total_bytes: usize = 0;
+
+    for (name, value) in headers {
+        let header_name = validate_header_name(name)?;
+        validate_header_value(&header_name, value)?;
+        if !seen.insert(header_name.clone()) {
+            return Err(Error::Config(format!(
+                "duplicate custom header '{}'",
+                header_name.as_str()
+            )));
+        }
+        total_bytes = total_bytes
+            .saturating_add(name.len())
+            .saturating_add(value.len());
+        if total_bytes > MAX_TOTAL_CUSTOM_HEADER_BYTES {
+            return Err(Error::Config(format!(
+                "custom headers exceed {MAX_TOTAL_CUSTOM_HEADER_BYTES} total bytes"
+            )));
+        }
+    }
+
+    for (name, env_var) in header_envs {
+        let header_name = validate_header_name(name)?;
+        validate_env_var_name(&header_name, env_var)?;
+        if !seen.insert(header_name.clone()) {
+            return Err(Error::Config(format!(
+                "duplicate custom header '{}'",
+                header_name.as_str()
+            )));
+        }
+        total_bytes = total_bytes.saturating_add(name.len());
+        if total_bytes > MAX_TOTAL_CUSTOM_HEADER_BYTES {
+            return Err(Error::Config(format!(
+                "custom headers exceed {MAX_TOTAL_CUSTOM_HEADER_BYTES} total bytes"
+            )));
+        }
+    }
+
+    Ok(())
 }
 
 /// Validates that `s` is safe to interpolate as a URL host label or path
@@ -513,6 +766,8 @@ fn spec(id: &str, endpoint: &str, key_env: Option<&str>, model: &str, wire: Wire
         auth: AuthKind::default(),
         opt_in: false,
         experimental: false,
+        headers: Vec::new(),
+        header_envs: Vec::new(),
     }
 }
 
@@ -632,5 +887,207 @@ mod tests {
             parsed_vllm.default_model.as_ref(),
             "Qwen/Qwen2.5-7B-Instruct"
         );
+    }
+
+    #[test]
+    fn provider_spec_debug_redacts_header_values_and_keeps_env_names() {
+        let spec = ProviderSpec::openai()
+            .with_header("X-Gateway-Secret", "super-secret-value-999")
+            .with_header_env("X-Org-Token", "MY_ORG_TOKEN_ENV");
+        let rendered = format!("{spec:?}");
+        assert!(
+            !rendered.contains("super-secret-value-999"),
+            "Debug must never leak static header values: {rendered}"
+        );
+        assert!(rendered.contains("X-Gateway-Secret"), "{rendered}");
+        assert!(rendered.contains("[REDACTED]"), "{rendered}");
+        assert!(rendered.contains("X-Org-Token"), "{rendered}");
+        assert!(rendered.contains("MY_ORG_TOKEN_ENV"), "{rendered}");
+    }
+
+    #[test]
+    fn is_available_requires_all_header_envs_to_be_present() {
+        let missing_env = "LLMRACE_TEST_UNSET_HEADER_ENV_4291";
+        let spec = ProviderSpec::ollama().with_header_env("X-Tenant", missing_env);
+        assert!(
+            !spec.is_available(),
+            "provider with missing header_env must not report available"
+        );
+
+        let present = ProviderSpec::ollama().with_header_env("X-Path", "PATH");
+        assert!(
+            present.is_available(),
+            "keyless provider with present header_env must report available"
+        );
+    }
+
+    #[test]
+    fn validate_endpoint_url_accepts_valid_and_rejects_unsafe_urls() {
+        for ok in [
+            "https://api.openai.com/v1/chat/completions",
+            "http://localhost:11434/v1/chat/completions",
+            "http://127.0.0.1:8080/v1/chat/completions",
+            "http://[::1]:8080/v1/chat/completions",
+            "https://generativelanguage.googleapis.com/v1beta/models/{model}:streamGenerateContent?alt=sse",
+            "https://bedrock-runtime.us-east-1.amazonaws.com/model/{model}/converse-stream",
+        ] {
+            assert!(
+                validate_endpoint_url(ok).is_ok(),
+                "expected valid endpoint URL: {ok}"
+            );
+        }
+
+        let too_long = format!("https://example.com/{}", "a".repeat(2048));
+        for bad in [
+            "",
+            too_long.as_str(),
+            "file:///etc/passwd",
+            "ftp://example.com/v1",
+            "javascript:alert(1)",
+            "https://user:supersecret@example.com/v1/chat/completions",
+            "https://user@example.com/v1/chat/completions",
+            "https://:secret@example.com/v1/chat/completions",
+            "https://example.com/v1\r\nX-Injected: 1",
+            "https://example.com/v1\0null",
+            "https://example.com/v1\x7fdel",
+            "https://{model}.example.com/v1/chat/completions",
+            "https://api.{model}/v1",
+            "not-a-url",
+        ] {
+            let err = validate_endpoint_url(bad)
+                .expect_err(&format!("expected error for endpoint URL: {bad:?}"));
+            let msg = err.to_string();
+            assert!(
+                !msg.contains("supersecret"),
+                "error must not echo embedded credentials: {msg}"
+            );
+        }
+    }
+
+    #[test]
+    fn parse_cli_header_parses_trims_and_never_echoes_values() {
+        assert_eq!(
+            parse_cli_header("X-Tenant-Id: acme").expect("simple"),
+            ("X-Tenant-Id".to_string(), "acme".to_string())
+        );
+        assert_eq!(
+            parse_cli_header("  X-Custom \t : \t  foo:bar:baz").expect("trimmed + colons"),
+            ("X-Custom".to_string(), "foo:bar:baz".to_string())
+        );
+        assert_eq!(
+            parse_cli_header("X-Empty:").expect("empty value"),
+            ("X-Empty".to_string(), String::new())
+        );
+
+        for bad in [
+            "no-colon-secret-123",
+            ": secret-123",
+            "   : secret-123",
+            "Bad Name: secret-123",
+            "X-Bad\r\n: secret-123",
+            ":authority: secret-123",
+            "Host: secret-123.evil.com",
+            "Content-Type: secret-123",
+            "X-Custom: secret-123\r\nEvil: 1",
+            "X-Custom: secret-123\0",
+        ] {
+            let err = parse_cli_header(bad).expect_err(&format!("expected error for {bad:?}"));
+            let msg = err.to_string();
+            assert!(
+                !msg.contains("secret-123"),
+                "parse_cli_header error must never echo header value: {msg}"
+            );
+        }
+    }
+
+    #[test]
+    fn validate_custom_headers_enforces_forbidden_duplicates_limits_and_env_names() {
+        // Forbidden framing/hop-by-hop headers (case-insensitive)
+        for forbidden in [
+            "Host",
+            "content-length",
+            "Transfer-Encoding",
+            "Connection",
+            "Keep-Alive",
+            "TE",
+            "Upgrade",
+            "Proxy-Connection",
+            "Proxy-Authenticate",
+            "Proxy-Authorization",
+            "Trailer",
+            "Content-Type",
+        ] {
+            assert!(
+                validate_custom_headers(&[(forbidden.into(), "v".into())], &[]).is_err(),
+                "should reject forbidden static header {forbidden}"
+            );
+            assert!(
+                validate_custom_headers(&[], &[(forbidden.into(), "MY_ENV".into())]).is_err(),
+                "should reject forbidden env header {forbidden}"
+            );
+        }
+
+        // Case-insensitive duplicates within headers, within header_envs, and across both
+        assert!(validate_custom_headers(
+            &[
+                ("X-Tenant".into(), "a".into()),
+                ("x-tenant".into(), "b".into()),
+            ],
+            &[]
+        )
+        .is_err());
+        assert!(validate_custom_headers(
+            &[],
+            &[
+                ("X-Tenant".into(), "ENV_A".into()),
+                ("x-tenant".into(), "ENV_B".into()),
+            ]
+        )
+        .is_err());
+        assert!(validate_custom_headers(
+            &[("X-Tenant".into(), "a".into())],
+            &[("x-tenant".into(), "ENV_B".into())]
+        )
+        .is_err());
+
+        // Count cap (MAX_CUSTOM_HEADERS = 32)
+        let ok_headers: Vec<(String, String)> = (0..MAX_CUSTOM_HEADERS)
+            .map(|i| (format!("X-H-{i}"), "ok".into()))
+            .collect();
+        assert!(validate_custom_headers(&ok_headers, &[]).is_ok());
+        assert!(
+            validate_custom_headers(&ok_headers, &[("X-Extra".into(), "EXTRA_ENV".into())])
+                .is_err()
+        );
+
+        // Name / value / total size caps
+        assert!(validate_custom_headers(&[("x".repeat(129), "v".into())], &[]).is_err());
+        let secret_big = format!("secret-marker-{}", "a".repeat(8 * 1024));
+        let err = validate_custom_headers(&[("X-Big".into(), secret_big)], &[])
+            .expect_err("oversized value");
+        assert!(!err.to_string().contains("secret-marker"));
+
+        // Total > 32 KiB across 5 headers of 7 KiB each
+        let big_val = "v".repeat(7 * 1024);
+        let many_big: Vec<(String, String)> = (0..5)
+            .map(|i| (format!("X-Big-{i}"), big_val.clone()))
+            .collect();
+        assert!(validate_custom_headers(&many_big, &[]).is_err());
+
+        // Invalid env var names
+        for bad_env in [
+            "",
+            "BAD=NAME",
+            "BAD NAME",
+            "BAD\tNAME",
+            "BAD\0NAME",
+            "BAD\nNAME",
+            &"A".repeat(129),
+        ] {
+            assert!(
+                validate_custom_headers(&[], &[("X-Ok".into(), bad_env.into())]).is_err(),
+                "should reject env var name {bad_env:?}"
+            );
+        }
     }
 }
