@@ -5,7 +5,8 @@ use llmrace::provider::{decode_payload, Wire};
 
 fuzz_target!(|data: &[u8]| {
     // decode_payload parses untrusted provider JSON across every wire —
-    // it must never panic regardless of input.
+    // it must never panic regardless of input, and any emitted StreamEvent
+    // must uphold non-empty delta and bounded server_total_ms invariants.
     if let Ok(text) = std::str::from_utf8(data) {
         for wire in [
             Wire::OpenAiCompat,
@@ -14,8 +15,15 @@ fuzz_target!(|data: &[u8]| {
             Wire::Gemini,
             Wire::Cohere,
             Wire::Vertex,
+            Wire::Ollama,
         ] {
-            let _ = decode_payload(text, wire);
+            if let Some(ev) = decode_payload(text, wire) {
+                assert_ne!(ev.token.as_deref(), Some(""));
+                assert_ne!(ev.tool_args.as_deref(), Some(""));
+                if let Some(ms) = ev.server_total_ms {
+                    assert!(ms.is_finite() && (0.0..=86_400_000.0).contains(&ms));
+                }
+            }
         }
     }
 });
