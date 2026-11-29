@@ -2,6 +2,7 @@
 
 mod event_stream;
 mod gcp_oauth;
+mod ndjson;
 mod request;
 mod sigv4;
 
@@ -10,6 +11,7 @@ mod spec;
 mod stream;
 
 pub use event_stream::decode_frame;
+pub use ndjson::{NdjsonParser, NdjsonStream};
 /// Quick check: are AWS credentials present in the environment?
 pub fn sigv4_credential_check() -> Option<()> {
     if std::env::var("AWS_ACCESS_KEY_ID").is_ok() && std::env::var("AWS_SECRET_ACCESS_KEY").is_ok()
