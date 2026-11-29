@@ -7,6 +7,34 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.46.0] - 2026-11-29
+
+Enterprise gateway custom headers, multi-endpoint `[providers.<name>]` config, injectable `Race::client`, unified FIFO-safe bounded file I/O, and internal modular splits of `provider/request`, `provider/stream`, and `tools`.
+
+### Added
+
+- **Custom HTTP headers & gateway auth (`ProviderSpec.headers`, `ProviderSpec.header_envs`, `--header`, `--auth-header`)**:
+  - Added `ProviderSpec.headers`, `ProviderSpec.header_envs`, `with_header`, `with_header_env`, and manual `Debug` redacting all static header values as `"[REDACTED]"` (`ProviderSpec::is_available` checks both `api_key_env` and `header_envs`)
+  - Added repeatable `--header KEY:VALUE` and `--auth-header <bearer|api-key>` (scoped to `--endpoint`) and `CustomEndpointSpec` + `build_custom_provider_spec` in `src/config.rs`
+  - Validated custom headers consistently across `send_wire_request`, `send_vertex`, `send_bedrock`, `list_models`, and `list_bedrock_models` with framing/hop-by-hop denylist, duplicate rejection, wire/auth/SigV4 collision checks, and `HeaderValue::set_sensitive(true)` on every custom header
+- **Multi-endpoint `[providers.<name>]` & expanded `Profile` config (`src/config.rs`, `examples/llmrace.toml`)**:
+  - Added `[providers.<name>]` (`CustomProviderConfig` with `endpoint`, `model`, `api_key_env`, `wire`, `auth`, `headers`, and env-backed `header_envs`) resolved lazily in races, `--models`, and `--suite` (never shadowing built-in providers, forced `opt_in = true`, never auto-loaded in `--mcp`)
+  - Expanded `Profile` with `warmup_mode`, `reproducible`, `json_output`, `response_schema`, `workload`, `tools`, `max_ttfb`, `max_regression`, `require_significance`, `fail_on_inconclusive`, and `weights` with full CLI conflict validation
+  - Added `#[serde(deny_unknown_fields)]` on root `Config` and `CustomProviderConfig` so top-level config typos fail loudly
+- **Embedder & telemetry parity**:
+  - Added `Race::client(reqwest::Client)` for custom corporate CA / mTLS / proxy clients and fail-fast unknown `tool_task` validation in `Race::spawn`
+  - Added `BedrockStream::server_timing()` (`x-amzn-requestid` fallback in `extract_server_timing`) wired into `EventStream::server_timing()`
+- **Shared FIFO-safe bounded file & stdin readers (`src/util.rs`)**:
+  - Added `util::read_utf8_bounded` and `util::read_regular_file_bounded` (Unix `libc::O_NONBLOCK` + post-open `fstat` regular-file check, zero `unsafe`) and migrated `--response-schema`, `--prompt-file` (and bounded `-` stdin), `--baseline`, `--compare`, `--merge`, `Config::discover`, `suite::load`, `workload::load`, `gcp_oauth::load_service_account`, `run_suite`, and `mcp.rs`
+- **Cross-platform path fallbacks**:
+  - Added non-empty env filtering and Windows `APPDATA` / `LOCALAPPDATA` / `USERPROFILE` fallbacks in `config.rs` and `history.rs`
+
+### Changed
+
+- **Internal modular splits (zero public API changes)**: decomposed `src/provider/request.rs` → `src/provider/request/{mod,body,models}.rs`, `src/provider/stream.rs` → `src/provider/stream/{mod,decode,sse,bedrock,mock}.rs`, and `src/tools.rs` → `src/tools/{mod,schema,match_eval}.rs`
+- Moved the `apply_profile` `"profile '…' loaded"` banner from `stdout` to `stderr`, suppressed under `--quiet`/`--mcp`, and sanitized profile names via `sanitize_control_chars`
+- Fixed `doctor::host()` to parse URLs via `reqwest::Url::parse` (never leaking embedded userinfo) and updated `doctor::check_config()` to recognize provider-only and variant-only `llmrace.toml` files
+
 ## [1.45.0] - 2026-11-29
 
 Native Ollama NDJSON streaming wire protocol (`Wire::Ollama`), SambaNova Cloud and local vLLM registry entries, NDJSON fuzzing, and `--doctor`/`--models` hardening.
