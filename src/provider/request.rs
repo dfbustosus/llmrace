@@ -12,12 +12,13 @@ const MAX_RESPONSE_SCHEMA_BYTES: usize = 256 * 1024;
 /// Response-format enforcement requested for the race.
 #[derive(Debug, Clone, PartialEq)]
 pub enum JsonOutput {
-    /// Any valid JSON value (`json_object`, `responseMimeType`).
+    /// Any valid JSON value (`json_object`, `responseMimeType`, or Ollama's
+    /// `format: "json"`).
     Object,
     /// A JSON Schema the answer must follow (`json_schema` strict on
     /// OpenAI wires, `output_config.format` on Anthropic, `response_format`
-    /// with `json_object` + `schema` on Cohere, and `responseSchema` on
-    /// Gemini/Vertex wires).
+    /// with `json_object` + `schema` on Cohere, `format: <schema>` on
+    /// native Ollama, and `responseSchema` on Gemini/Vertex wires).
     Schema(serde_json::Value),
 }
 
@@ -25,8 +26,9 @@ pub enum JsonOutput {
 ///
 /// Unset fields are omitted from the request, so a race that does not pass
 /// them measures the provider default — the same request earlier versions
-/// sent. Set fields are encoded per wire (`top_p` vs Cohere's `p`, a system
-/// message vs Anthropic's `system` field vs Gemini's `systemInstruction`).
+/// sent. Set fields are encoded per wire (`top_p` vs Cohere's `p` vs native
+/// Ollama's `options`, a system message vs Anthropic's `system` field vs
+/// Gemini's `systemInstruction`).
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct Sampling {
     /// Passed through as `temperature` where the wire has one.
@@ -34,14 +36,15 @@ pub struct Sampling {
     /// Nucleus sampling (`top_p`, or Cohere's `p`).
     pub top_p: Option<f64>,
     /// Deterministic seed. Sent only on wires that document one
-    /// (OpenAI-compatible and Gemini). Other wires ignore it instead of
-    /// rejecting the request.
+    /// (OpenAI-compatible, Gemini/Vertex, and native Ollama's `options.seed`).
+    /// Other wires ignore it instead of rejecting the request.
     pub seed: Option<u64>,
     /// System prompt, encoded in the wire's native slot.
     pub system: Option<String>,
     /// Response-format enforcement. Encoded on the OpenAI chat, OpenAI
     /// Responses, Cohere (`response_format` with `json_object` + optional
-    /// `schema`), Gemini/Vertex, and Anthropic (`output_config.format` for
+    /// `schema`), Gemini/Vertex, native Ollama (`format: "json"` or
+    /// `format: <schema>`), and Anthropic (`output_config.format` for
     /// schemas; Anthropic has no schema-less `json_object` mode) wires;
     /// Bedrock and Mock ignore it.
     pub json_output: Option<JsonOutput>,
@@ -230,6 +233,12 @@ fn build_body(spec: &ProviderSpec, req: &CompletionRequest<'_>) -> serde_json::V
             "messages": [{"role": "user", "content": [{"text": req.prompt}]}],
             "inferenceConfig": {"maxTokens": req.max_tokens},
         }),
+        Wire::Ollama => json!({
+            "model": req.model,
+            "messages": [{"role": "user", "content": req.prompt}],
+            "stream": true,
+            "options": {"num_predict": req.max_tokens},
+        }),
     };
     apply_messages(&mut body, spec.wire, req);
     apply_sampling(&mut body, spec.wire, req.model, &req.sampling);
@@ -278,14 +287,18 @@ fn apply_messages(body: &mut serde_json::Value, wire: Wire, req: &CompletionRequ
                 };
                 json!({"role": role, "content": [{"type": part, "text": message.content}]})
             }
-            _ => json!({"role": role, "content": message.content}),
+            Wire::OpenAiCompat | Wire::Anthropic | Wire::Cohere | Wire::Ollama | Wire::Mock => {
+                json!({"role": role, "content": message.content})
+            }
         }
     });
     match wire {
         Wire::Mock => {}
         Wire::Gemini | Wire::Vertex => body["contents"] = serde_json::Value::Array(turns.collect()),
         Wire::OpenAiResponses => body["input"] = serde_json::Value::Array(turns.collect()),
-        _ => body["messages"] = serde_json::Value::Array(turns.collect()),
+        Wire::OpenAiCompat | Wire::Anthropic | Wire::Cohere | Wire::Bedrock | Wire::Ollama => {
+            body["messages"] = serde_json::Value::Array(turns.collect())
+        }
     }
 }
 
@@ -294,10 +307,10 @@ fn apply_messages(body: &mut serde_json::Value, wire: Wire, req: &CompletionRequ
 /// OpenAI Chat uses `response_format`, OpenAI Responses uses `text.format`,
 /// Cohere uses `response_format` (`json_object`, with a top-level `schema`
 /// when one is provided), Gemini/Vertex use `generationConfig.responseMimeType`
-/// (and `responseSchema`), and Anthropic uses `output_config.format` for
-/// schemas (Anthropic has no schema-less `json_object` mode). Bedrock and the
-/// mock wire ignore the control; the request hash still records that it was
-/// requested.
+/// (and `responseSchema`), native Ollama uses `format` (`"json"` or a schema
+/// object), and Anthropic uses `output_config.format` for schemas (Anthropic
+/// has no schema-less `json_object` mode). Bedrock and the mock wire ignore
+/// the control; the request hash still records that it was requested.
 fn apply_json_output(body: &mut serde_json::Value, wire: Wire, json_output: &JsonOutput) {
     match (wire, json_output) {
         (Wire::OpenAiCompat | Wire::Cohere, JsonOutput::Object) => {
@@ -343,6 +356,12 @@ fn apply_json_output(body: &mut serde_json::Value, wire: Wire, json_output: &Jso
             body["generationConfig"]["responseMimeType"] = json!("application/json");
             body["generationConfig"]["responseSchema"] = schema.clone();
         }
+        (Wire::Ollama, JsonOutput::Object) => {
+            body["format"] = json!("json");
+        }
+        (Wire::Ollama, JsonOutput::Schema(schema)) => {
+            body["format"] = schema.clone();
+        }
         (Wire::Anthropic, JsonOutput::Object) | (Wire::Bedrock | Wire::Mock, _) => {}
     }
 }
@@ -351,7 +370,13 @@ fn attach_tool(body: &mut serde_json::Value, wire: Wire, tool: &crate::tools::To
     match wire {
         Wire::Mock => {}
         Wire::Bedrock => body["toolConfig"] = crate::tools::tool_body(wire, tool),
-        _ => body["tools"] = crate::tools::tool_body(wire, tool),
+        Wire::OpenAiCompat
+        | Wire::OpenAiResponses
+        | Wire::Anthropic
+        | Wire::Gemini
+        | Wire::Vertex
+        | Wire::Cohere
+        | Wire::Ollama => body["tools"] = crate::tools::tool_body(wire, tool),
     }
 }
 
@@ -454,6 +479,18 @@ fn apply_sampling(body: &mut serde_json::Value, wire: Wire, model: &str, samplin
                 body["system"] = json!([{"text": sys}]);
             }
         }
+        Wire::Ollama => {
+            if let Some(t) = sampling.temperature {
+                body["options"]["temperature"] = json!(t);
+            }
+            if let Some(p) = sampling.top_p {
+                body["options"]["top_p"] = json!(p);
+            }
+            if let Some(seed) = sampling.seed {
+                body["options"]["seed"] = json!(seed);
+            }
+            prepend_system_message(body, sampling.system.as_deref());
+        }
     }
 }
 
@@ -472,10 +509,11 @@ const MAX_ERROR_BODY_BYTES: usize = 16 * 1024;
 const MAX_MODELS_BODY_BYTES: usize = 4 * 1024 * 1024;
 
 fn is_sensitive_header(name: &str) -> bool {
-    matches!(
-        name,
-        "authorization" | "x-api-key" | "x-goog-api-key" | "api-key" | "x-amz-security-token"
-    )
+    name.eq_ignore_ascii_case("authorization")
+        || name.eq_ignore_ascii_case("x-api-key")
+        || name.eq_ignore_ascii_case("x-goog-api-key")
+        || name.eq_ignore_ascii_case("api-key")
+        || name.eq_ignore_ascii_case("x-amz-security-token")
 }
 
 fn header_value(name: &str, value: &str) -> Result<reqwest::header::HeaderValue> {
@@ -553,12 +591,14 @@ fn build_wire_request(spec: &ProviderSpec, req: &CompletionRequest<'_>) -> Resul
         Wire::Gemini => {
             RequestAuth::Headers(vec![("x-goog-api-key", key.clone().unwrap_or_default())])
         }
-        _ => bearer_or_none(key),
+        Wire::Cohere => bearer_or_none(key),
+        Wire::Ollama => openai_auth(spec, key),
+        Wire::Bedrock | Wire::Vertex => unreachable!("handled above"),
     };
     Ok(WireRequest { url, body, auth })
 }
 
-/// Sends a built wire request and returns the decoded SSE stream.
+/// Sends a built wire request and returns the decoded stream.
 async fn send_wire_request(
     client: &reqwest::Client,
     spec: &ProviderSpec,
@@ -579,7 +619,15 @@ async fn send_wire_request(
         .await
         .map_err(|e| Error::Stream(format_reqwest_error(None, e)))?;
     let resp = check_status(spec, resp).await?;
-    Ok(EventStream::Http(SseStream::new(resp, spec.wire)))
+    match spec.wire {
+        Wire::Ollama => Ok(EventStream::Ndjson(super::ndjson::NdjsonStream::new(resp))),
+        Wire::OpenAiCompat
+        | Wire::OpenAiResponses
+        | Wire::Anthropic
+        | Wire::Gemini
+        | Wire::Cohere => Ok(EventStream::Http(SseStream::new(resp, spec.wire))),
+        Wire::Bedrock | Wire::Vertex | Wire::Mock => unreachable!("handled above"),
+    }
 }
 
 /// Starts a streaming completion against `spec` and returns a live event stream.
@@ -636,11 +684,43 @@ fn models_url_for_spec(spec: &ProviderSpec, suffix: &str, replace_last: bool) ->
         .map_err(|e| Error::Config(format!("cannot join models path for {}: {e}", spec.id)))
 }
 
+fn ollama_tags_url(spec: &ProviderSpec) -> Result<String> {
+    let mut base = reqwest::Url::parse(&spec.endpoint)
+        .map_err(|e| Error::Config(format!("invalid endpoint for {}: {e}", spec.id)))?;
+    if !matches!(base.scheme(), "http" | "https") {
+        return Err(Error::Config(format!(
+            "invalid endpoint scheme for {}: {}",
+            spec.id,
+            base.scheme()
+        )));
+    }
+    base.set_query(None);
+    base.set_fragment(None);
+    let mut segs: Vec<String> = base
+        .path_segments()
+        .map(|iter| iter.map(str::to_string).collect())
+        .unwrap_or_default();
+    while segs.last().is_some_and(String::is_empty) {
+        segs.pop();
+    }
+    let suffix = if segs.is_empty() {
+        base.set_path("/");
+        "api/tags"
+    } else {
+        base.set_path(&format!("/{}", segs.join("/")));
+        "tags"
+    };
+    base.join(suffix)
+        .map(|u| u.to_string())
+        .map_err(|e| Error::Config(format!("cannot join tags path for {}: {e}", spec.id)))
+}
+
 /// Lists the models a provider currently offers, via its models endpoint.
 ///
 /// OpenAI-compatible providers answer `GET …/models` with
 /// `{"data":[{"id":…}]}`; Anthropic uses the same shape, Gemini returns
-/// `{"models":[{"name":"models/<id>"}]}` and Cohere an array of
+/// `{"models":[{"name":"models/<id>"}]}`, native Ollama answers
+/// `GET …/api/tags` with `{"models":[{"name":…}]}`, and Cohere an array of
 /// `{"name":…}`. The mock wire has no models endpoint.
 pub async fn list_models(client: &reqwest::Client, spec: &ProviderSpec) -> Result<Vec<String>> {
     use serde_json::Value;
@@ -709,6 +789,10 @@ pub async fn list_models(client: &reqwest::Client, spec: &ProviderSpec) -> Resul
                 bearer_or_none(key),
             )
         }
+        Wire::Ollama => {
+            let key = spec.api_key()?;
+            (ollama_tags_url(spec)?, openai_auth(spec, key))
+        }
         Wire::Bedrock | Wire::Mock => unreachable!("handled above"),
     };
     let request = apply_auth(client.get(&url), &auth)?;
@@ -732,8 +816,16 @@ pub async fn list_models(client: &reqwest::Client, spec: &ProviderSpec) -> Resul
     } else if let Some(models) = body.get("models").and_then(Value::as_array) {
         for m in models {
             if let Some(name) = m.get("name").and_then(Value::as_str) {
-                // Gemini names look like "models/gemini-2.0-flash"
-                ids.push(name.rsplit('/').next().unwrap_or(name).to_string());
+                // Gemini/Vertex names look like "models/gemini-2.0-flash";
+                // Ollama tags (e.g. "hf.co/org/model:latest") must stay verbatim.
+                let id = if matches!(spec.wire, Wire::Gemini | Wire::Vertex) {
+                    name.rsplit('/').next().unwrap_or(name)
+                } else {
+                    name
+                };
+                if !id.is_empty() {
+                    ids.push(id.to_string());
+                }
             }
         }
     } else if let Some(arr) = body.as_array() {
@@ -830,7 +922,10 @@ async fn check_status(spec: &ProviderSpec, resp: reqwest::Response) -> Result<re
         .await
         .unwrap_or_default();
     let mut body = crate::util::truncate(&body, 300);
-    if *spec.id == *"ollama" && status.as_u16() == 404 && body.contains("not found") {
+    if (*spec.id == *"ollama" || spec.wire == Wire::Ollama)
+        && status.as_u16() == 404
+        && body.contains("not found")
+    {
         body.push_str(
             " — the model is not pulled; run `ollama pull <model>` or pass `-m <model>` with an already-pulled tag",
         );
@@ -1466,5 +1561,116 @@ mod tests {
         let custom_port =
             reqwest::Url::parse("http://127.0.0.1:8443/model/m/converse-stream").expect("url");
         assert_eq!(signed_host(&custom_port), "127.0.0.1:8443");
+    }
+
+    #[test]
+    fn ollama_native_body_encodes_options_messages_json_format_tools_and_auth() {
+        use crate::tools::ToolDefinition;
+        use crate::workload::{MessageRole, WorkloadMessage};
+
+        let spec = ProviderSpec::ollama_native();
+
+        // Default unset sampling sends stream: true, options.num_predict, and omits temperature/top_p/seed/format
+        let base = build_body(&spec, &req("llama3.2", Sampling::default()));
+        assert_eq!(base["model"], "llama3.2");
+        assert_eq!(base["stream"], true);
+        assert_eq!(base["options"]["num_predict"], 8);
+        assert!(base["options"].get("temperature").is_none(), "{base}");
+        assert!(base["options"].get("top_p").is_none(), "{base}");
+        assert!(base["options"].get("seed").is_none(), "{base}");
+        assert!(base.get("format").is_none(), "{base}");
+        assert!(base.get("stream_options").is_none(), "{base}");
+        assert_eq!(base["messages"][0]["role"], "user");
+        assert_eq!(base["messages"][0]["content"], "hi");
+
+        // Sampling + seed + system + JsonOutput::Object + multi-turn + custom tool
+        let messages = [
+            WorkloadMessage {
+                role: MessageRole::User,
+                content: "Capital?".into(),
+            },
+            WorkloadMessage {
+                role: MessageRole::Assistant,
+                content: "Of where?".into(),
+            },
+            WorkloadMessage {
+                role: MessageRole::User,
+                content: "France.".into(),
+            },
+        ];
+        let tool = ToolDefinition {
+            name: "get_weather".into(),
+            description: "lookup".into(),
+            parameters: json!({"type": "object", "required": ["city"]}),
+        };
+        let mut sampling = pinned();
+        sampling.json_output = Some(JsonOutput::Object);
+        let mut request = req("llama3.2", sampling);
+        request.messages = &messages;
+        request.tool = Some(&tool);
+        let body = build_body(&spec, &request);
+        assert_eq!(body["options"]["num_predict"], 8);
+        assert_eq!(body["options"]["temperature"].as_f64(), Some(0.0));
+        assert_eq!(body["options"]["top_p"].as_f64(), Some(1.0));
+        assert_eq!(body["options"]["seed"].as_u64(), Some(7));
+        assert_eq!(body["messages"].as_array().map(Vec::len), Some(4));
+        assert_eq!(body["messages"][0]["role"], "system");
+        assert_eq!(body["messages"][0]["content"], "Be brief.");
+        assert_eq!(body["messages"][2]["role"], "assistant");
+        assert_eq!(body["messages"][3]["content"], "France.");
+        assert_eq!(body["format"], "json");
+        assert_eq!(body["tools"][0]["type"], "function");
+        assert_eq!(body["tools"][0]["function"]["name"], "get_weather");
+
+        // JsonOutput::Schema writes the schema object directly to `format`
+        let schema = json!({"type": "object", "required": ["city"]});
+        let schema_req = req(
+            "llama3.2",
+            Sampling {
+                json_output: Some(JsonOutput::Schema(schema.clone())),
+                ..Sampling::default()
+            },
+        );
+        let schema_body = build_body(&spec, &schema_req);
+        assert_eq!(schema_body["format"], schema);
+
+        // Local ollama-native requires no auth; custom proxy with Bearer or ApiKeyHeader works
+        let wire_req = build_wire_request(&spec, &req("llama3.2", Sampling::default()))
+            .expect("local wire request");
+        assert!(matches!(wire_req.auth, RequestAuth::None));
+        assert!(matches!(
+            openai_auth(&spec, Some("proxy-token".into())),
+            RequestAuth::Bearer(ref k) if k == "proxy-token"
+        ));
+    }
+
+    #[test]
+    fn ollama_tags_url_handles_standard_trailing_slash_subpath_root_and_bad_scheme() {
+        let mut spec = ProviderSpec::ollama_native();
+        assert_eq!(
+            ollama_tags_url(&spec).expect("default"),
+            "http://localhost:11434/api/tags"
+        );
+
+        spec.endpoint = std::sync::Arc::from("http://localhost:11434/api/chat/");
+        assert_eq!(
+            ollama_tags_url(&spec).expect("trailing slash"),
+            "http://localhost:11434/api/tags"
+        );
+
+        spec.endpoint = std::sync::Arc::from("https://proxy:8443/ollama/api/chat?x=1#frag");
+        assert_eq!(
+            ollama_tags_url(&spec).expect("subpath with query"),
+            "https://proxy:8443/ollama/api/tags"
+        );
+
+        spec.endpoint = std::sync::Arc::from("http://localhost:11434/");
+        assert_eq!(
+            ollama_tags_url(&spec).expect("bare root"),
+            "http://localhost:11434/api/tags"
+        );
+
+        spec.endpoint = std::sync::Arc::from("file:///etc/passwd");
+        assert!(ollama_tags_url(&spec).is_err());
     }
 }
