@@ -56,8 +56,15 @@ pub fn load_service_account() -> Result<ServiceAccount> {
                 .into(),
         )
     })?;
-    let raw = std::fs::read_to_string(&path)
-        .map_err(|e| Error::Config(format!("reading credentials file {path}: {e}")))?;
+    let raw = crate::util::read_regular_file_bounded(
+        std::path::Path::new(&path),
+        256 * 1024,
+        "service account credentials",
+    )
+    .map_err(|e| match e {
+        Error::Io(io) => Error::Config(format!("reading credentials file {path}: {io}")),
+        other => other,
+    })?;
     let account: ServiceAccount = serde_json::from_str(&raw)
         .map_err(|e| Error::Config(format!("parsing service-account JSON: {e}")))?;
 
