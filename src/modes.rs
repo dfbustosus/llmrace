@@ -147,9 +147,20 @@ pub(crate) fn trend(days: u64, providers: &[String], storage: &str) -> Result<()
 
 /// `llmrace --compare a.json,b.json`
 pub(crate) fn compare(paths: &[String], max_regression_pct: f64) -> Result<()> {
+    const MAX_BASELINE_BYTES: usize = 10 * 1024 * 1024;
     let (a_raw, b_raw) = (
-        std::fs::read_to_string(&paths[0]).with_context(|| format!("reading {}", paths[0]))?,
-        std::fs::read_to_string(&paths[1]).with_context(|| format!("reading {}", paths[1]))?,
+        llmrace::util::read_regular_file_bounded(
+            std::path::Path::new(&paths[0]),
+            MAX_BASELINE_BYTES,
+            "baseline report",
+        )
+        .with_context(|| format!("reading {}", paths[0]))?,
+        llmrace::util::read_regular_file_bounded(
+            std::path::Path::new(&paths[1]),
+            MAX_BASELINE_BYTES,
+            "baseline report",
+        )
+        .with_context(|| format!("reading {}", paths[1]))?,
     );
     let a = llmrace::regression::BaselineReport::from_json_str(&a_raw)
         .with_context(|| format!("parsing {}", paths[0]))?;
@@ -215,27 +226,19 @@ async fn models(providers: Vec<llmrace::provider::ProviderSpec>) -> Result<()> {
 /// `llmrace --models [provider]` resolved from CLI endpoint/provider flags.
 pub(crate) async fn models_for_cli(
     target: &str,
-    endpoint: Option<&str>,
-    provider_name: Option<&str>,
-    api_key_env: Option<&str>,
-    wire: Option<&str>,
+    custom: Option<&crate::CustomEndpointArgs<'_>>,
     cli_models: &[String],
+    config: Option<&llmrace::config::Config>,
 ) -> Result<()> {
     use llmrace::provider::ProviderSpec;
     // a custom endpoint takes precedence when named explicitly or
     // when listing "everything available"
-    let custom_spec = match (endpoint, provider_name) {
-        (Some(endpoint), Some(name)) => {
+    let custom_spec = match custom {
+        Some(args) => {
             let model = crate::run::resolve_model(cli_models, "custom", "default");
-            Some(crate::build_custom_provider(
-                endpoint,
-                name,
-                api_key_env,
-                &model,
-                wire,
-            ))
+            Some(crate::build_custom_provider(args, &model)?)
         }
-        _ => None,
+        None => None,
     };
     let providers = if target == "*" {
         let mut list: Vec<ProviderSpec> = ProviderSpec::registry()
@@ -247,8 +250,14 @@ pub(crate) async fn models_for_cli(
     } else if let Some(spec) = custom_spec.filter(|c| *c.id == *target) {
         vec![spec]
     } else {
-        vec![ProviderSpec::find(target)
-            .with_context(|| format!("unknown provider '{target}' (try --list)"))?]
+        let discovered = match config {
+            Some(_) => None,
+            None => {
+                Some(llmrace::config::Config::discover().with_context(|| "loading llmrace.toml")?)
+            }
+        };
+        let effective_config = config.or(discovered.as_ref());
+        vec![crate::resolve_provider_arg(target, effective_config)?]
     };
     if providers.is_empty() {
         anyhow::bail!("no providers available; set an API key or name one explicitly");
@@ -362,8 +371,14 @@ fn sanitize_suite_slug(name: &str, idx: usize) -> String {
 pub(crate) async fn run_suite(
     suite: llmrace::suite::SuiteFile,
     cli: &crate::Cli,
+    config: Option<&llmrace::config::Config>,
 ) -> anyhow::Result<i32> {
     let mut results: Vec<llmrace::suite::SuiteResult> = Vec::new();
+    let discovered = match config {
+        Some(_) => None,
+        None => Some(llmrace::config::Config::discover().with_context(|| "loading llmrace.toml")?),
+    };
+    let effective_config = config.or(discovered.as_ref());
 
     // Shared race configuration, built once by the same builder the race
     // path uses. Entries clone it and override what they define.
@@ -375,7 +390,7 @@ pub(crate) async fn run_suite(
             .map(|entry| entry.providers.clone())
             .unwrap_or_default();
     }
-    let base = crate::build_run_config(base_cli, Default::default())?;
+    let base = crate::build_run_config(base_cli, effective_config)?;
 
     // Validate every suite entry up front before executing any requests.
     let mut resolved_specs: Vec<Vec<llmrace::provider::ProviderSpec>> =
@@ -395,10 +410,7 @@ pub(crate) async fn run_suite(
         };
         let mut specs: Vec<llmrace::provider::ProviderSpec> = Vec::with_capacity(providers.len());
         for name in &providers {
-            let Some(spec) = llmrace::provider::ProviderSpec::parse(name) else {
-                anyhow::bail!("unknown provider '{name}' (try --list)");
-            };
-            specs.push(spec);
+            specs.push(crate::resolve_provider_arg(name, effective_config)?);
         }
         if specs.is_empty() {
             anyhow::bail!("suite entry '{}' has no providers", entry.name);
@@ -436,8 +448,12 @@ pub(crate) async fn run_suite(
         } else if let Some(p) = &entry.prompt {
             p.clone()
         } else if let Some(pf) = &entry.prompt_file {
-            std::fs::read_to_string(pf)
-                .map_err(|e| anyhow::anyhow!("reading prompt file {pf}: {e}"))?
+            llmrace::util::read_regular_file_bounded(
+                std::path::Path::new(pf),
+                4 * 1024 * 1024,
+                "prompt file",
+            )
+            .with_context(|| format!("reading prompt file {pf}"))?
         } else {
             cli.prompt.clone()
         };
