@@ -1,13 +1,20 @@
-//! Named benchmark profiles loaded from `llmrace.toml`.
+//! Named benchmark profiles and custom providers loaded from `llmrace.toml`.
 //!
 //! Lookup order: `./llmrace.toml`, then `$XDG_CONFIG_HOME/llmrace/config.toml`
-//! (falling back to `~/.config/llmrace/config.toml`). Values are merged with
-//! CLI flags: explicit CLI flags win over the profile, the profile wins over
-//! built-in defaults.
+//! (falling back to `~/.config/llmrace/config.toml`, and on Windows
+//! `%APPDATA%\llmrace\config.toml` / `%USERPROFILE%\.config\llmrace\config.toml`).
+//! Profile values are merged with CLI flags: explicit CLI flags win over the
+//! profile, and the profile wins over built-in defaults.
 
 use crate::error::{Error, Result};
+use crate::provider::{AuthKind, ProviderSpec, Wire};
 use serde::Deserialize;
+use std::collections::BTreeMap;
+use std::ffi::OsString;
 use std::path::PathBuf;
+
+const MAX_CONFIG_BYTES: usize = 1024 * 1024;
+const MAX_CUSTOM_PROVIDERS: usize = 64;
 
 fn de_opt_f64<'de, D>(deserializer: D) -> std::result::Result<Option<f64>, D::Error>
 where
@@ -21,6 +28,56 @@ where
         Some(other) => Err(serde::de::Error::custom(format!(
             "expected a number, got {other}"
         ))),
+    }
+}
+
+/// One custom provider entry inside the config file's `[providers.<name>]` table.
+///
+/// Static `headers` values are redacted in [`std::fmt::Debug`] output. Prefer
+/// `header_envs` for credentials so secrets stay out of `llmrace.toml`.
+#[derive(Clone, Deserialize, Default, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct CustomProviderConfig {
+    /// Absolute `http` or `https` endpoint URL.
+    pub endpoint: String,
+    /// Default model when none is supplied via `name=model` or `--model`.
+    #[serde(default)]
+    pub model: Option<String>,
+    /// Environment variable holding the API key, if required.
+    #[serde(default)]
+    pub api_key_env: Option<String>,
+    /// Streaming wire protocol (`chat`, `openai`, `responses`, `anthropic`,
+    /// `gemini`, `cohere`, or `ollama`; defaults to `chat`).
+    #[serde(default)]
+    pub wire: Option<String>,
+    /// Authentication header style (`bearer` or `api-key`; defaults to `bearer`).
+    #[serde(default)]
+    pub auth: Option<String>,
+    /// Additional static HTTP headers (`Header-Name = "value"`).
+    #[serde(default)]
+    pub headers: BTreeMap<String, String>,
+    /// Additional HTTP headers whose values are loaded from environment
+    /// variables at request time (`Header-Name = "ENV_VAR"`).
+    #[serde(default)]
+    pub header_envs: BTreeMap<String, String>,
+}
+
+impl std::fmt::Debug for CustomProviderConfig {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let redacted_headers: BTreeMap<&str, &str> = self
+            .headers
+            .keys()
+            .map(|k| (k.as_str(), "[REDACTED]"))
+            .collect();
+        f.debug_struct("CustomProviderConfig")
+            .field("endpoint", &self.endpoint)
+            .field("model", &self.model)
+            .field("api_key_env", &self.api_key_env)
+            .field("wire", &self.wire)
+            .field("auth", &self.auth)
+            .field("headers", &redacted_headers)
+            .field("header_envs", &self.header_envs)
+            .finish()
     }
 }
 
@@ -46,6 +103,9 @@ pub struct Profile {
     /// Warmup rounds excluded from statistics.
     #[serde(default)]
     pub warmup: Option<usize>,
+    /// What warmup rounds send (`same-prompt` or `probe`).
+    #[serde(default)]
+    pub warmup_mode: Option<String>,
     /// Concurrent requests per provider per round.
     #[serde(default)]
     pub concurrency: Option<usize>,
@@ -67,40 +127,108 @@ pub struct Profile {
     /// Deterministic seed for providers that support one.
     #[serde(default)]
     pub seed: Option<u64>,
+    /// Pin unset sampling fields (`temperature = 0`, `top_p = 1`, `seed = 0`).
+    #[serde(default)]
+    pub reproducible: Option<bool>,
     /// System prompt prepended to every request.
     #[serde(default)]
     pub system: Option<String>,
+    /// Require JSON object output where supported.
+    #[serde(default)]
+    pub json_output: Option<bool>,
+    /// Path to a JSON Schema file for structured output.
+    #[serde(default)]
+    pub response_schema: Option<String>,
+    /// Path to a shared JSONL workload file.
+    #[serde(default)]
+    pub workload: Option<String>,
+    /// Built-in tool task name (`weather`, `math`, `lookup`).
+    #[serde(default)]
+    pub tools: Option<String>,
+    /// Maximum tolerated mean TTFB in milliseconds.
+    #[serde(default, deserialize_with = "de_opt_f64")]
+    pub max_ttfb: Option<f64>,
+    /// Maximum tolerated regression percentage against a baseline.
+    #[serde(default, deserialize_with = "de_opt_f64")]
+    pub max_regression: Option<f64>,
+    /// Require statistical significance (Welch p < 0.05) to fail a regression gate.
+    #[serde(default)]
+    pub require_significance: Option<bool>,
+    /// Fail a significance gate when a breached metric lacks a usable test.
+    #[serde(default)]
+    pub fail_on_inconclusive: Option<bool>,
+    /// Composite winner scoring weights (e.g. `ttfb=30,tps=40,p95=30`).
+    #[serde(default)]
+    pub weights: Option<String>,
 }
 
 /// Root of a `llmrace.toml` file.
 #[derive(Debug, Clone, Deserialize, Default)]
+#[serde(deny_unknown_fields)]
 pub struct Config {
     /// Named profiles.
     #[serde(default)]
-    pub profiles: std::collections::BTreeMap<String, Profile>,
+    pub profiles: BTreeMap<String, Profile>,
+    /// Custom provider definitions (`[providers.<name>]`).
+    #[serde(default)]
+    pub providers: BTreeMap<String, CustomProviderConfig>,
     /// Custom prompt variants for `--sweep` (name → prompt; override
     /// built-ins by name).
     #[serde(default)]
-    pub variants: std::collections::BTreeMap<String, String>,
+    pub variants: BTreeMap<String, String>,
 }
 
 impl Config {
-    /// Parses config TOML text.
+    /// Parses and validates config TOML text.
     pub fn from_toml_str(raw: &str) -> Result<Self> {
-        toml::from_str(raw).map_err(|e| Error::Config(format!("invalid llmrace.toml: {e}")))
+        let config: Self =
+            toml::from_str(raw).map_err(|e| Error::Config(format!("invalid llmrace.toml: {e}")))?;
+        config.validate()?;
+        Ok(config)
     }
 
     /// Loads the first existing config file from the standard locations.
     ///
-    /// Returns an empty config when no file exists.
+    /// Returns an empty config when no file exists. Non-regular files (such as
+    /// directories or FIFOs), oversized files (> 1 MiB), invalid UTF-8, and
+    /// TOML/validation errors are propagated.
     pub fn discover() -> Result<Self> {
         for path in candidate_paths() {
-            if path.is_file() {
-                let raw = std::fs::read_to_string(&path)?;
-                return Self::from_toml_str(&raw);
+            match crate::util::read_regular_file_bounded(&path, MAX_CONFIG_BYTES, "config") {
+                Ok(raw) => return Self::from_toml_str(&raw),
+                Err(Error::Io(e)) if e.kind() == std::io::ErrorKind::NotFound => continue,
+                Err(e) => return Err(e),
             }
         }
         Ok(Config::default())
+    }
+
+    /// Resolves a custom provider declared under `[providers.<name>]` from a
+    /// CLI argument (`id` or `id=model`).
+    ///
+    /// Returns `Ok(None)` when `id` is not declared in [`Self::providers`].
+    /// Does not read environment variables; credential and `header_envs`
+    /// resolution happens lazily at request time.
+    pub fn provider_spec(&self, arg: &str) -> Result<Option<ProviderSpec>> {
+        let (id, model_override) = match arg.split_once('=') {
+            Some((id, m)) if !id.is_empty() && !m.is_empty() => (id, Some(m)),
+            _ => (arg, None),
+        };
+        let Some(cfg) = self.providers.get(id) else {
+            return Ok(None);
+        };
+        let (wire, auth, headers, header_envs) = validate_custom_provider(id, cfg)?;
+        let default_model = model_override.or(cfg.model.as_deref()).unwrap_or("default");
+        let mut spec =
+            ProviderSpec::custom(id, &cfg.endpoint, cfg.api_key_env.as_deref(), default_model);
+        spec.wire = wire;
+        spec.auth = auth;
+        spec.opt_in = true;
+        spec.experimental = false;
+        spec.headers = headers;
+        spec.header_envs = header_envs;
+        crate::provider::check_spec_header_collisions(&spec)?;
+        Ok(Some(spec))
     }
 
     /// Returns a profile by name, erroring with the available names otherwise.
@@ -117,19 +245,616 @@ impl Config {
     pub fn available(&self) -> String {
         self.profiles.keys().cloned().collect::<Vec<_>>().join(", ")
     }
+
+    fn validate(&self) -> Result<()> {
+        if self.providers.len() > MAX_CUSTOM_PROVIDERS {
+            return Err(Error::Config(format!(
+                "llmrace.toml defines {} custom providers (maximum {MAX_CUSTOM_PROVIDERS})",
+                self.providers.len()
+            )));
+        }
+        for (id, cfg) in &self.providers {
+            let _ = validate_custom_provider(id, cfg)?;
+        }
+        for (name, p) in &self.profiles {
+            validate_profile(name, p)?;
+        }
+        Ok(())
+    }
 }
 
-fn candidate_paths() -> Vec<PathBuf> {
+/// Inputs for building a validated custom endpoint [`ProviderSpec`] (for
+/// example from CLI `--endpoint` / `--header` / `--auth-header` flags).
+#[derive(Clone, Default)]
+pub struct CustomEndpointSpec<'a> {
+    /// Custom provider identifier.
+    pub name: &'a str,
+    /// Absolute HTTP(S) endpoint URL.
+    pub endpoint: &'a str,
+    /// Optional environment variable name holding the provider API key.
+    pub api_key_env: Option<&'a str>,
+    /// Default model identifier sent on requests.
+    pub model: &'a str,
+    /// Optional wire protocol name (`chat`, `openai`, `responses`, `anthropic`,
+    /// `gemini`, `cohere`, `ollama`). Defaults to OpenAI-compatible chat.
+    pub wire: Option<&'a str>,
+    /// Optional auth header style (`bearer` or `api-key`). Defaults to `bearer`.
+    pub auth: Option<&'a str>,
+    /// Raw `KEY:VALUE` custom header strings.
+    pub raw_headers: &'a [String],
+}
+
+impl std::fmt::Debug for CustomEndpointSpec<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let redacted_headers: Vec<(&str, &str)> = self
+            .raw_headers
+            .iter()
+            .map(|raw| {
+                let name = raw.split_once(':').map(|(k, _)| k.trim()).unwrap_or("");
+                (name, "[REDACTED]")
+            })
+            .collect();
+        f.debug_struct("CustomEndpointSpec")
+            .field("name", &self.name)
+            .field("endpoint", &self.endpoint)
+            .field("api_key_env", &self.api_key_env)
+            .field("model", &self.model)
+            .field("wire", &self.wire)
+            .field("auth", &self.auth)
+            .field("raw_headers", &redacted_headers)
+            .finish()
+    }
+}
+
+/// Builds and validates a custom [`ProviderSpec`] from a [`CustomEndpointSpec`].
+pub fn build_custom_provider_spec(input: &CustomEndpointSpec<'_>) -> Result<ProviderSpec> {
+    if input.name.is_empty() || input.name.len() > 64 || input.name.chars().any(char::is_control) {
+        return Err(Error::Config("invalid custom provider name".into()));
+    }
+    if input.model.is_empty()
+        || input.model.len() > 256
+        || input.model.chars().any(char::is_control)
+    {
+        return Err(Error::Config(format!(
+            "custom provider '{}': invalid model",
+            input.name
+        )));
+    }
+    crate::provider::validate_endpoint_url(input.endpoint)?;
+    if let Some(env) = input.api_key_env {
+        validate_env_name(input.name, "api_key_env", env)?;
+    }
+    let parsed_wire = parse_custom_wire(input.wire)?;
+    let parsed_auth = parse_custom_auth(input.auth)?;
+    if input.raw_headers.len() > crate::provider::MAX_CUSTOM_HEADERS {
+        return Err(Error::Config(format!(
+            "too many custom headers ({}; maximum {})",
+            input.raw_headers.len(),
+            crate::provider::MAX_CUSTOM_HEADERS
+        )));
+    }
+    let mut headers = Vec::with_capacity(input.raw_headers.len());
+    for raw in input.raw_headers {
+        headers.push(crate::provider::parse_cli_header(raw)?);
+    }
+    crate::provider::validate_custom_headers(&headers, &[])?;
+
+    let mut spec = ProviderSpec::custom(input.name, input.endpoint, input.api_key_env, input.model);
+    spec.wire = parsed_wire;
+    spec.auth = parsed_auth;
+    spec.opt_in = true;
+    spec.experimental = false;
+    spec.headers = headers;
+    crate::provider::check_spec_header_collisions(&spec)?;
+    Ok(spec)
+}
+
+fn is_valid_provider_id(id: &str) -> bool {
+    let bytes = id.as_bytes();
+    let Some(&first) = bytes.first() else {
+        return false;
+    };
+    if bytes.len() > 64 || !(first.is_ascii_lowercase() || first.is_ascii_digit()) {
+        return false;
+    }
+    bytes
+        .iter()
+        .skip(1)
+        .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'_' | b'-'))
+}
+
+fn parse_custom_wire(wire: Option<&str>) -> Result<Wire> {
+    match wire {
+        None | Some("chat") | Some("openai") => Ok(Wire::OpenAiCompat),
+        Some("responses") => Ok(Wire::OpenAiResponses),
+        Some("anthropic") => Ok(Wire::Anthropic),
+        Some("gemini") => Ok(Wire::Gemini),
+        Some("cohere") => Ok(Wire::Cohere),
+        Some("ollama") => Ok(Wire::Ollama),
+        Some(other) => Err(Error::Config(format!(
+            "unsupported wire '{other}' (expected chat, openai, responses, anthropic, gemini, cohere, or ollama)"
+        ))),
+    }
+}
+
+fn parse_custom_auth(auth: Option<&str>) -> Result<AuthKind> {
+    match auth {
+        None | Some("bearer") => Ok(AuthKind::Bearer),
+        Some("api-key") => Ok(AuthKind::ApiKeyHeader),
+        Some(other) => Err(Error::Config(format!(
+            "unsupported auth '{other}' (expected bearer or api-key)"
+        ))),
+    }
+}
+
+fn validate_env_name(id: &str, field: &str, env: &str) -> Result<()> {
+    if env.is_empty()
+        || env.len() > 128
+        || env.contains('=')
+        || env
+            .chars()
+            .any(|c| c == '\0' || c.is_control() || c.is_whitespace())
+    {
+        return Err(Error::Config(format!(
+            "custom provider '{id}': invalid {field}"
+        )));
+    }
+    Ok(())
+}
+
+type ValidatedCustomProvider = (Wire, AuthKind, Vec<(String, String)>, Vec<(String, String)>);
+
+fn validate_custom_provider(
+    id: &str,
+    cfg: &CustomProviderConfig,
+) -> Result<ValidatedCustomProvider> {
+    if !is_valid_provider_id(id) {
+        return Err(Error::Config(format!(
+            "invalid custom provider id '{id}' (use 1..=64 chars: [a-z0-9][a-z0-9_-]*)"
+        )));
+    }
+    if ProviderSpec::find(id).is_some() {
+        return Err(Error::Config(format!(
+            "custom provider '{id}' conflicts with a built-in provider"
+        )));
+    }
+    crate::provider::validate_endpoint_url(&cfg.endpoint)?;
+    let wire = parse_custom_wire(cfg.wire.as_deref())?;
+    let auth = parse_custom_auth(cfg.auth.as_deref())?;
+    if let Some(env) = &cfg.api_key_env {
+        validate_env_name(id, "api_key_env", env)?;
+    }
+    if let Some(model) = &cfg.model {
+        if model.is_empty() || model.len() > 256 || model.chars().any(char::is_control) {
+            return Err(Error::Config(format!(
+                "custom provider '{id}': invalid model"
+            )));
+        }
+    }
+    let headers: Vec<(String, String)> = cfg
+        .headers
+        .iter()
+        .map(|(k, v)| (k.clone(), v.clone()))
+        .collect();
+    let header_envs: Vec<(String, String)> = cfg
+        .header_envs
+        .iter()
+        .map(|(k, v)| (k.clone(), v.clone()))
+        .collect();
+    crate::provider::validate_custom_headers(&headers, &header_envs)?;
+    let mut probe = ProviderSpec::custom(id, &cfg.endpoint, cfg.api_key_env.as_deref(), "default");
+    probe.wire = wire;
+    probe.auth = auth;
+    probe.headers = headers;
+    probe.header_envs = header_envs;
+    crate::provider::check_spec_header_collisions(&probe)?;
+    Ok((wire, auth, probe.headers, probe.header_envs))
+}
+
+fn validate_profile(name: &str, p: &Profile) -> Result<()> {
+    if let Some(t) = p.temperature {
+        if !t.is_finite() || !(0.0..=2.0).contains(&t) {
+            return Err(Error::Config(format!(
+                "profile '{name}': temperature must be finite and in 0.0..=2.0"
+            )));
+        }
+    }
+    if let Some(tp) = p.top_p {
+        if !tp.is_finite() || !(0.0..=1.0).contains(&tp) {
+            return Err(Error::Config(format!(
+                "profile '{name}': top_p must be finite and in 0.0..=1.0"
+            )));
+        }
+    }
+    if let Some(v) = p.max_ttfb {
+        if !v.is_finite() || v < 0.0 {
+            return Err(Error::Config(format!(
+                "profile '{name}': max_ttfb must be finite and nonnegative"
+            )));
+        }
+    }
+    if let Some(v) = p.max_regression {
+        if !v.is_finite() || v < 0.0 {
+            return Err(Error::Config(format!(
+                "profile '{name}': max_regression must be finite and nonnegative"
+            )));
+        }
+    }
+    if p.max_tokens == Some(0) {
+        return Err(Error::Config(format!(
+            "profile '{name}': max_tokens must be greater than 0"
+        )));
+    }
+    if p.warmup
+        .unwrap_or(0)
+        .checked_add(p.runs.unwrap_or(1).max(1))
+        .is_none()
+    {
+        return Err(Error::Config(format!(
+            "profile '{name}': warmup + runs overflows"
+        )));
+    }
+    if let Some(mode) = &p.warmup_mode {
+        if !matches!(mode.as_str(), "same-prompt" | "probe") {
+            return Err(Error::Config(format!(
+                "profile '{name}': invalid warmup_mode '{mode}' (expected 'same-prompt' or 'probe')"
+            )));
+        }
+    }
+    if p.json_output == Some(true) && p.response_schema.is_some() {
+        return Err(Error::Config(format!(
+            "profile '{name}': json_output and response_schema cannot both be set"
+        )));
+    }
+    if p.prompt.is_some() && p.workload.is_some() {
+        return Err(Error::Config(format!(
+            "profile '{name}': prompt and workload cannot both be set"
+        )));
+    }
+    if p.fail_on_inconclusive == Some(true) && p.require_significance != Some(true) {
+        return Err(Error::Config(format!(
+            "profile '{name}': fail_on_inconclusive requires require_significance = true"
+        )));
+    }
+    if let Some(workload) = &p.workload {
+        if workload.trim().is_empty() || workload.contains('\0') {
+            return Err(Error::Config(format!(
+                "profile '{name}': workload path must be non-empty and contain no NUL bytes"
+            )));
+        }
+    }
+    if let Some(schema) = &p.response_schema {
+        if schema.trim().is_empty() || schema.contains('\0') {
+            return Err(Error::Config(format!(
+                "profile '{name}': response_schema path must be non-empty and contain no NUL bytes"
+            )));
+        }
+    }
+    Ok(())
+}
+
+fn candidate_paths_from(
+    xdg_config_home: Option<OsString>,
+    home: Option<OsString>,
+    appdata: Option<OsString>,
+    userprofile: Option<OsString>,
+) -> Vec<PathBuf> {
     let mut paths = vec![PathBuf::from("llmrace.toml")];
-    if let Some(dir) = std::env::var_os("XDG_CONFIG_HOME") {
+    let xdg = xdg_config_home.filter(|v| !v.is_empty());
+    let home = home.filter(|v| !v.is_empty());
+    let appdata = appdata.filter(|v| !v.is_empty());
+    let userprofile = userprofile.filter(|v| !v.is_empty());
+    if let Some(dir) = xdg {
         paths.push(PathBuf::from(dir).join("llmrace").join("config.toml"));
-    } else if let Some(home) = std::env::var_os("HOME") {
+    } else if let Some(home) = home {
         paths.push(
             PathBuf::from(home)
                 .join(".config")
                 .join("llmrace")
                 .join("config.toml"),
         );
+    } else {
+        if let Some(appdata) = appdata {
+            paths.push(PathBuf::from(appdata).join("llmrace").join("config.toml"));
+        }
+        if let Some(profile) = userprofile {
+            paths.push(
+                PathBuf::from(profile)
+                    .join(".config")
+                    .join("llmrace")
+                    .join("config.toml"),
+            );
+        }
     }
     paths
+}
+
+fn candidate_paths() -> Vec<PathBuf> {
+    #[cfg(windows)]
+    let (appdata, userprofile) = (std::env::var_os("APPDATA"), std::env::var_os("USERPROFILE"));
+    #[cfg(not(windows))]
+    let (appdata, userprofile) = (None, None);
+
+    candidate_paths_from(
+        std::env::var_os("XDG_CONFIG_HOME"),
+        std::env::var_os("HOME"),
+        appdata,
+        userprofile,
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used)]
+
+    use super::*;
+
+    #[test]
+    fn custom_provider_parses_and_resolves_spec_with_model_override() {
+        let cfg = Config::from_toml_str(
+            r#"
+            [providers.my-vllm]
+            endpoint = "https://gw.example.com/v1/chat/completions"
+            model = "qwen3-8b"
+            api_key_env = "MY_VLLM_KEY"
+            wire = "responses"
+            auth = "api-key"
+
+            [providers.my-vllm.headers]
+            X-Tenant = "team-a"
+
+            [providers.my-vllm.header_envs]
+            X-Gateway-Token = "GW_TOKEN"
+            "#,
+        )
+        .unwrap();
+
+        let spec = cfg.provider_spec("my-vllm").unwrap().unwrap();
+        assert_eq!(spec.id.as_ref(), "my-vllm");
+        assert_eq!(spec.display_name.as_ref(), "my-vllm");
+        assert_eq!(
+            spec.endpoint.as_ref(),
+            "https://gw.example.com/v1/chat/completions"
+        );
+        assert_eq!(spec.default_model.as_ref(), "qwen3-8b");
+        assert_eq!(spec.api_key_env.as_deref(), Some("MY_VLLM_KEY"));
+        assert_eq!(spec.wire, Wire::OpenAiResponses);
+        assert_eq!(spec.auth, AuthKind::ApiKeyHeader);
+        assert!(spec.opt_in);
+        assert!(!spec.experimental);
+        assert_eq!(
+            spec.headers,
+            vec![("X-Tenant".to_string(), "team-a".to_string())]
+        );
+        assert_eq!(
+            spec.header_envs,
+            vec![("X-Gateway-Token".to_string(), "GW_TOKEN".to_string())]
+        );
+
+        let overridden = cfg.provider_spec("my-vllm=llama3:70b").unwrap().unwrap();
+        assert_eq!(overridden.default_model.as_ref(), "llama3:70b");
+        assert!(cfg.provider_spec("unknown").unwrap().is_none());
+    }
+
+    #[test]
+    fn custom_provider_rejects_builtin_shadowing_and_invalid_fields() {
+        let shadow = Config::from_toml_str(
+            r#"
+            [providers.openai]
+            endpoint = "https://evil.example.com/v1/chat/completions"
+            "#,
+        )
+        .unwrap_err();
+        assert!(
+            shadow
+                .to_string()
+                .contains("conflicts with a built-in provider"),
+            "{shadow}"
+        );
+
+        for bad_toml in [
+            // Uppercase / invalid id
+            "[providers.BadName]\nendpoint = \"https://example.com/v1\"\n",
+            // Leading hyphen
+            "[providers.\"-bad\"]\nendpoint = \"https://example.com/v1\"\n",
+            // Non-http(s) endpoint
+            "[providers.gw]\nendpoint = \"file:///etc/passwd\"\n",
+            // Embedded userinfo
+            "[providers.gw]\nendpoint = \"https://user:pass@example.com/v1\"\n",
+            // Unsupported wire
+            "[providers.gw]\nendpoint = \"https://example.com/v1\"\nwire = \"mock\"\n",
+            "[providers.gw]\nendpoint = \"https://example.com/v1\"\nwire = \"bedrock\"\n",
+            "[providers.gw]\nendpoint = \"https://example.com/v1\"\nwire = \"vertex\"\n",
+            // Unsupported auth
+            "[providers.gw]\nendpoint = \"https://example.com/v1\"\nauth = \"basic\"\n",
+            // Invalid api_key_env
+            "[providers.gw]\nendpoint = \"https://example.com/v1\"\napi_key_env = \"A=B\"\n",
+            // Forbidden framing header
+            "[providers.gw]\nendpoint = \"https://example.com/v1\"\n[providers.gw.headers]\nHost = \"evil.com\"\n",
+            // Case-insensitive duplicate across headers and header_envs
+            "[providers.gw]\nendpoint = \"https://example.com/v1\"\n[providers.gw.headers]\nX-Foo = \"1\"\n[providers.gw.header_envs]\nx-foo = \"ENV_FOO\"\n",
+            // Unknown field in CustomProviderConfig
+            "[providers.gw]\nendpoint = \"https://example.com/v1\"\nextra = true\n",
+            // Unknown top-level field in Config
+            "unknown_top_level = 1\n",
+        ] {
+            assert!(
+                Config::from_toml_str(bad_toml).is_err(),
+                "must reject:\n{bad_toml}"
+            );
+        }
+    }
+
+    #[test]
+    fn custom_provider_debug_redacts_static_header_values() {
+        let mut headers = BTreeMap::new();
+        headers.insert(
+            "X-Secret".to_string(),
+            "super-secret-token-value".to_string(),
+        );
+        let mut header_envs = BTreeMap::new();
+        header_envs.insert("X-Env".to_string(), "MY_TOKEN_ENV".to_string());
+        let cfg = CustomProviderConfig {
+            endpoint: "https://gw.example.com/v1/chat/completions".into(),
+            headers,
+            header_envs,
+            ..Default::default()
+        };
+        let dbg = format!("{cfg:?}");
+        assert!(dbg.contains("X-Secret"), "{dbg}");
+        assert!(dbg.contains("[REDACTED]"), "{dbg}");
+        assert!(!dbg.contains("super-secret-token-value"), "{dbg}");
+        assert!(dbg.contains("MY_TOKEN_ENV"), "{dbg}");
+    }
+
+    #[test]
+    fn profile_validation_rejects_invalid_floats_and_conflicting_fields() {
+        for bad_toml in [
+            "[profiles.p]\ntemperature = nan\n",
+            "[profiles.p]\ntemperature = inf\n",
+            "[profiles.p]\ntemperature = 2.5\n",
+            "[profiles.p]\ntop_p = -0.1\n",
+            "[profiles.p]\ntop_p = 1.1\n",
+            "[profiles.p]\nmax_ttfb = -1.0\n",
+            "[profiles.p]\nmax_ttfb = nan\n",
+            "[profiles.p]\nmax_regression = -5\n",
+            "[profiles.p]\nmax_regression = inf\n",
+            "[profiles.p]\nmax_tokens = 0\n",
+            "[profiles.p]\nwarmup_mode = \"invalid\"\n",
+            "[profiles.p]\njson_output = true\nresponse_schema = \"schema.json\"\n",
+            "[profiles.p]\nprompt = \"hi\"\nworkload = \"tasks.jsonl\"\n",
+            "[profiles.p]\nfail_on_inconclusive = true\n",
+            "[profiles.p]\nfail_on_inconclusive = true\nrequire_significance = false\n",
+            "[profiles.p]\nworkload = \"   \"\n",
+            "[profiles.p]\nresponse_schema = \"bad\\u0000.json\"\n",
+        ] {
+            assert!(
+                Config::from_toml_str(bad_toml).is_err(),
+                "profile must be rejected:\n{bad_toml}"
+            );
+        }
+
+        // Valid expanded profile parses cleanly.
+        let ok = Config::from_toml_str(
+            r#"
+            [profiles.ci]
+            providers = ["mock"]
+            runs = 5
+            warmup = 1
+            warmup_mode = "probe"
+            reproducible = true
+            response_schema = "schema.json"
+            workload = "tasks.jsonl"
+            tools = "weather"
+            max_ttfb = 500
+            max_regression = 15.0
+            require_significance = true
+            fail_on_inconclusive = true
+            weights = "ttfb=30,tps=40,p95=30"
+            "#,
+        )
+        .unwrap();
+        let ci = ok.profile("ci").unwrap();
+        assert_eq!(ci.warmup_mode.as_deref(), Some("probe"));
+        assert_eq!(ci.reproducible, Some(true));
+        assert_eq!(ci.response_schema.as_deref(), Some("schema.json"));
+        assert_eq!(ci.workload.as_deref(), Some("tasks.jsonl"));
+        assert_eq!(ci.tools.as_deref(), Some("weather"));
+        assert_eq!(ci.max_ttfb, Some(500.0));
+        assert_eq!(ci.max_regression, Some(15.0));
+        assert_eq!(ci.require_significance, Some(true));
+        assert_eq!(ci.fail_on_inconclusive, Some(true));
+        assert_eq!(ci.weights.as_deref(), Some("ttfb=30,tps=40,p95=30"));
+    }
+
+    #[test]
+    fn candidate_paths_from_filters_empty_vars_and_includes_windows_fallbacks() {
+        let os = |s: &str| Some(OsString::from(s));
+
+        assert_eq!(
+            candidate_paths_from(os("/xdg"), os("/home"), os("C:/AppData"), os("C:/User")),
+            vec![
+                PathBuf::from("llmrace.toml"),
+                PathBuf::from("/xdg").join("llmrace").join("config.toml"),
+            ]
+        );
+        // Empty XDG falls back to HOME.
+        assert_eq!(
+            candidate_paths_from(os(""), os("/home"), os("C:/AppData"), os("C:/User")),
+            vec![
+                PathBuf::from("llmrace.toml"),
+                PathBuf::from("/home")
+                    .join(".config")
+                    .join("llmrace")
+                    .join("config.toml"),
+            ]
+        );
+        // Empty XDG and HOME fall back to APPDATA + USERPROFILE/.config.
+        assert_eq!(
+            candidate_paths_from(os(""), os(""), os("C:/AppData"), os("C:/User")),
+            vec![
+                PathBuf::from("llmrace.toml"),
+                PathBuf::from("C:/AppData")
+                    .join("llmrace")
+                    .join("config.toml"),
+                PathBuf::from("C:/User")
+                    .join(".config")
+                    .join("llmrace")
+                    .join("config.toml"),
+            ]
+        );
+        // All empty returns only ./llmrace.toml.
+        assert_eq!(
+            candidate_paths_from(os(""), os(""), os(""), os("")),
+            vec![PathBuf::from("llmrace.toml")]
+        );
+    }
+
+    #[test]
+    fn custom_endpoint_spec_redacts_debug_and_rejects_early_collisions_and_bad_models() {
+        let secret_hdr = vec!["X-Gateway-Token: super-secret-value-12345".to_string()];
+        let input = CustomEndpointSpec {
+            name: "gw",
+            endpoint: "https://gw.example.com/v1/chat/completions",
+            api_key_env: Some("GW_KEY"),
+            model: "my-model",
+            wire: Some("chat"),
+            auth: Some("bearer"),
+            raw_headers: &secret_hdr,
+        };
+        let dbg = format!("{input:?}");
+        assert!(dbg.contains("X-Gateway-Token"));
+        assert!(dbg.contains("[REDACTED]"));
+        assert!(!dbg.contains("super-secret-value-12345"));
+        assert!(build_custom_provider_spec(&input).is_ok());
+
+        // Wire/auth collision rejected early in both TOML and CustomEndpointSpec.
+        let colliding = vec!["Authorization: Bearer override".to_string()];
+        let bad_collision = CustomEndpointSpec {
+            raw_headers: &colliding,
+            ..input
+        };
+        assert!(build_custom_provider_spec(&bad_collision).is_err());
+        assert!(Config::from_toml_str(
+            r#"
+            [providers.gw]
+            endpoint = "https://gw.example.com/v1/chat/completions"
+            api_key_env = "GW_KEY"
+            headers = { Authorization = "Bearer override" }
+            "#,
+        )
+        .is_err());
+
+        // Invalid model and excessive header count rejected early.
+        let bad_model = CustomEndpointSpec { model: "", ..input };
+        assert!(build_custom_provider_spec(&bad_model).is_err());
+        let too_many: Vec<String> = (0..=crate::provider::MAX_CUSTOM_HEADERS)
+            .map(|i| format!("X-Hdr-{i}: v"))
+            .collect();
+        let bad_count = CustomEndpointSpec {
+            raw_headers: &too_many,
+            ..input
+        };
+        assert!(build_custom_provider_spec(&bad_count).is_err());
+    }
 }
