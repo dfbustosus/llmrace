@@ -1427,3 +1427,251 @@ async fn ollama_native_list_models_preserves_namespaced_tags() {
         ]
     );
 }
+
+#[tokio::test]
+async fn custom_headers_and_api_key_auth_reach_completion_and_list_models() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+    let addr = listener.local_addr().expect("addr");
+    let captured = Arc::new(std::sync::Mutex::new(Vec::<(String, String)>::new()));
+    let cap_clone = Arc::clone(&captured);
+
+    let server = tokio::spawn(async move {
+        for _ in 0..3 {
+            let mut socket = accept_with_timeout(&listener).await;
+            let raw = read_http_request(&mut socket).await;
+            let head_end = find_header_end(&raw).unwrap_or(raw.len());
+            let head = String::from_utf8_lossy(&raw[..head_end]).to_string();
+            let request_line = head.lines().next().unwrap_or_default().to_string();
+            let head_lower = head.to_ascii_lowercase();
+            cap_clone
+                .lock()
+                .expect("capture lock")
+                .push((request_line.clone(), head_lower));
+
+            if request_line.starts_with("GET /v1/models ") {
+                let body = r#"{"data":[{"id":"gw-model"}]}"#;
+                socket
+                    .write_all(
+                        format!(
+                            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                            body.len(),
+                            body
+                        )
+                        .as_bytes(),
+                    )
+                    .await
+                    .expect("write models response");
+            } else {
+                respond(
+                    &mut socket,
+                    Script::Sse {
+                        events: openai_events(),
+                        chunk_size: 1024,
+                    },
+                )
+                .await;
+            }
+            socket.shutdown().await.ok();
+        }
+    });
+
+    let cfg = llmrace::config::Config::from_toml_str(&format!(
+        r#"
+        [providers.gw]
+        endpoint = "http://{addr}/v1/chat/completions"
+        model = "gw-model"
+        auth = "api-key"
+
+        [providers.gw.headers]
+        X-Gateway-Route = "canary"
+        "#
+    ))
+    .expect("parse custom gateway config");
+    let spec = cfg
+        .provider_spec("gw")
+        .expect("resolve spec")
+        .expect("gw exists");
+    assert_eq!(spec.auth, llmrace::provider::AuthKind::ApiKeyHeader);
+    assert!(spec.api_key_env.is_none());
+
+    // 1. Direct stream_completion sends custom header.
+    let mut stream = stream_completion(
+        &test_client(),
+        &spec,
+        &CompletionRequest {
+            model: "gw-model",
+            prompt: "hi",
+            max_tokens: 16,
+            tools: false,
+            tool_task: None,
+            sampling: llmrace::provider::Sampling::default(),
+            messages: &[],
+            tool: None,
+        },
+    )
+    .await
+    .expect("stream start");
+    let mut text = String::new();
+    while let Some(ev) = stream.next().await {
+        if let Some(tok) = ev.expect("stream event").token {
+            text.push_str(&tok);
+        }
+    }
+    assert_eq!(text, "Hello world!");
+
+    // 2. list_models also sends custom header.
+    let models = llmrace::provider::list_models(&test_client(), &spec)
+        .await
+        .expect("list_models");
+    assert_eq!(models, vec!["gw-model"]);
+
+    // 3. High-level Race::new([spec]).client(test_client()) succeeds end-to-end.
+    let outcome = llmrace::race::Race::new([spec])
+        .client(test_client())
+        .runs(1)
+        .warmup(0)
+        .run()
+        .await
+        .expect("race succeeds");
+    assert_eq!(outcome.summaries.len(), 1);
+    assert!(
+        outcome.summaries[0].successful(),
+        "race lane failed: {:?}",
+        outcome.summaries[0].error
+    );
+
+    server.await.expect("server task");
+    let requests = captured.lock().expect("capture lock");
+    assert_eq!(requests.len(), 3);
+    assert!(
+        requests[0].0.starts_with("POST /v1/chat/completions "),
+        "{:?}",
+        requests[0].0
+    );
+    assert!(
+        requests[1].0.starts_with("GET /v1/models "),
+        "{:?}",
+        requests[1].0
+    );
+    assert!(
+        requests[2].0.starts_with("POST /v1/chat/completions "),
+        "{:?}",
+        requests[2].0
+    );
+    for (line, headers) in requests.iter() {
+        assert!(
+            headers.contains("x-gateway-route: canary"),
+            "missing custom header on {line}: {headers}"
+        );
+        assert!(
+            !headers.contains("authorization:"),
+            "unexpected bearer auth on {line}: {headers}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn multi_endpoint_toml_providers_race_head_to_head() {
+    async fn spawn_header_capturing_sse() -> (
+        String,
+        Arc<std::sync::Mutex<String>>,
+        tokio::task::JoinHandle<()>,
+    ) {
+        let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+        let addr = listener.local_addr().expect("addr");
+        let captured = Arc::new(std::sync::Mutex::new(String::new()));
+        let cap_clone = Arc::clone(&captured);
+        let handle = tokio::spawn(async move {
+            let mut socket = accept_with_timeout(&listener).await;
+            let raw = read_http_request(&mut socket).await;
+            let head_end = find_header_end(&raw).unwrap_or(raw.len());
+            *cap_clone.lock().expect("capture lock") =
+                String::from_utf8_lossy(&raw[..head_end]).to_ascii_lowercase();
+            respond(
+                &mut socket,
+                Script::Sse {
+                    events: openai_events(),
+                    chunk_size: 1024,
+                },
+            )
+            .await;
+            socket.shutdown().await.ok();
+        });
+        (
+            format!("http://{addr}/v1/chat/completions"),
+            captured,
+            handle,
+        )
+    }
+
+    let (endpoint_a, headers_a, server_a) = spawn_header_capturing_sse().await;
+    let (endpoint_b, headers_b, server_b) = spawn_header_capturing_sse().await;
+
+    let cfg = llmrace::config::Config::from_toml_str(&format!(
+        r#"
+        [providers.gw-a]
+        endpoint = "{endpoint_a}"
+        model = "model-a"
+
+        [providers.gw-a.headers]
+        X-Lane = "alpha"
+
+        [providers.gw-b]
+        endpoint = "{endpoint_b}"
+        model = "model-b"
+
+        [providers.gw-b.headers]
+        X-Lane = "beta"
+        "#
+    ))
+    .expect("parse multi-endpoint config");
+
+    let spec_a = cfg
+        .provider_spec("gw-a")
+        .expect("resolve gw-a")
+        .expect("gw-a exists");
+    let spec_b = cfg
+        .provider_spec("gw-b")
+        .expect("resolve gw-b")
+        .expect("gw-b exists");
+
+    let outcome = llmrace::race::Race::new([spec_a, spec_b])
+        .client(test_client())
+        .runs(1)
+        .warmup(0)
+        .run()
+        .await
+        .expect("multi-endpoint race succeeds");
+
+    server_a.await.expect("server_a");
+    server_b.await.expect("server_b");
+
+    assert_eq!(outcome.summaries.len(), 2);
+    for lane in &outcome.summaries {
+        assert!(
+            lane.successful(),
+            "lane {} failed: {:?}",
+            lane.name,
+            lane.error
+        );
+    }
+
+    let seen_a = headers_a.lock().expect("lock a").clone();
+    let seen_b = headers_b.lock().expect("lock b").clone();
+    assert!(
+        seen_a.contains("x-lane: alpha"),
+        "gw-a must receive its own header: {seen_a}"
+    );
+    assert!(
+        !seen_a.contains("beta"),
+        "gw-a must never receive gw-b's header: {seen_a}"
+    );
+    assert!(
+        seen_b.contains("x-lane: beta"),
+        "gw-b must receive its own header: {seen_b}"
+    );
+    assert!(
+        !seen_b.contains("alpha"),
+        "gw-b must never receive gw-a's header: {seen_b}"
+    );
+}
