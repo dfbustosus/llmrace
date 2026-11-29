@@ -25,6 +25,13 @@ doc = false
 bench = false
 
 [[bin]]
+name = "ndjson_parser"
+path = "fuzz_targets/ndjson_parser.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "decode_payload"
 path = "fuzz_targets/decode_payload.rs"
 test = false
