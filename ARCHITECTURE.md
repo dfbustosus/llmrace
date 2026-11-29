@@ -12,12 +12,13 @@ main.rs            CLI (clap), profile/provider resolution, exit codes
 ├── modes          standalone CLI modes (--init, --doctor, --compare, --merge, --suite)
 ├── run/           multi-lane race, --ramp saturation curve, --watch loop, report I/O
 └── lib.rs
-    ├── config     llmrace.toml profiles (defaults < profile < CLI)
+    ├── config     llmrace.toml profiles and [providers.<name>] custom gateways (defaults < profile < CLI)
     ├── variants   built-in and custom prompt shapes for --sweep
-    ├── workload   shared JSONL prompt workloads (exact / contains / regex)
-    ├── tools      tool-call tasks, schemas, and answer validation
-    ├── provider   registry + wire protocols + ndjson / SigV4 / OAuth / streaming plumbing
+    ├── workload   shared JSONL prompt workloads (exact / contains / regex / json_schema)
+    ├── tools/     tool-call tasks, schemas, and answer validation (`mod`, `schema`, `match_eval`)
+    ├── provider/  registry (`spec`), `request/{mod,body,models}`, `stream/{mod,decode,sse,bedrock,mock}`, `ndjson`, SigV4, OAuth, binary event-stream
     ├── sse        incremental SSE byte-stream parser (bounded 1 MiB buffer)
+    ├── util       HTML/XML/Markdown escaping, URL redaction, bounded readers (`read_regular_file_bounded`, `read_utf8_bounded`)
     ├── bench      per-request attempts, rounds, retries, concurrency, RunMetrics / LaneSummary
     ├── stats      Sample: percentiles (linear interp), t-CI, Welch t-test, 3σ outliers
     ├── cost       per-model pricing, cache discounts, and rate overrides
@@ -117,6 +118,11 @@ lines); adding a new protocol is a `Wire` variant plus request/stream arms.
 - The SSE (`SseParser`) and NDJSON (`NdjsonParser`) parsers buffer at most 1 MiB
   without a separator/newline, then error with `Error::Protocol`; workload answer
   regexes cap compiled DFA size at 1 MiB.
+- File reads for configs, prompts, workloads, suites, and response schemas go
+  through `util::read_regular_file_bounded`, which opens with `O_NONBLOCK` on
+  Unix, verifies `fstat` regular-file status (rejecting FIFOs, devices, sockets,
+  and directories without blocking or TOCTOU races), and enforces a hard byte
+  cap.
 - Parsers are fuzzed (`fuzz/`, scheduled CI bursts) and exhaustively unit
   tested across chunk split boundaries.
 - `#![forbid(unsafe_code)]` and `#![deny(clippy::unwrap_used)]` across the
