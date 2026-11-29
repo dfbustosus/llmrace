@@ -1435,3 +1435,139 @@ fn duration_html_report_uses_actual_runs_not_sentinel() {
     assert!(html.contains("Podium"), "{html}");
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn list_json_and_doctor_json_cover_ollama_native_sambanova_and_vllm() {
+    let list = Command::new(env!("CARGO_BIN_EXE_llmrace"))
+        .args(["--list", "--json"])
+        .output()
+        .expect("spawn llmrace --list --json");
+    assert!(
+        list.status.success(),
+        "{}",
+        String::from_utf8_lossy(&list.stderr)
+    );
+    let providers: serde_json::Value = serde_json::from_slice(&list.stdout).expect("valid json");
+    let list_arr = providers.as_array().expect("providers array");
+
+    let find = |id: &str| {
+        list_arr
+            .iter()
+            .find(|p| p["id"] == id)
+            .unwrap_or_else(|| panic!("missing provider '{id}' in --list --json"))
+    };
+
+    let ollama_native = find("ollama-native");
+    assert_eq!(ollama_native["opt_in"], true);
+    assert!(ollama_native["api_key_env"].is_null());
+    assert_eq!(ollama_native["default_model"], "llama3.2");
+    assert_eq!(ollama_native["endpoint"], "http://localhost:11434/api/chat");
+
+    let sambanova = find("sambanova");
+    assert_eq!(sambanova["opt_in"], false);
+    assert_eq!(sambanova["api_key_env"], "SAMBANOVA_API_KEY");
+    assert_eq!(sambanova["default_model"], "Meta-Llama-3.3-70B-Instruct");
+
+    let vllm = find("vllm");
+    assert_eq!(vllm["opt_in"], true);
+    assert!(vllm["api_key_env"].is_null());
+    assert_eq!(vllm["default_model"], "default");
+
+    let doctor = Command::new(env!("CARGO_BIN_EXE_llmrace"))
+        .args(["--doctor", "--json"])
+        .env_remove("OPENAI_API_KEY")
+        .env_remove("ANTHROPIC_API_KEY")
+        .env_remove("GEMINI_API_KEY")
+        .env_remove("GROQ_API_KEY")
+        .env_remove("SAMBANOVA_API_KEY")
+        .output()
+        .expect("spawn llmrace --doctor --json");
+    assert!(
+        doctor.status.success(),
+        "{}",
+        String::from_utf8_lossy(&doctor.stderr)
+    );
+    let checks: serde_json::Value = serde_json::from_slice(&doctor.stdout).expect("valid json");
+    let names: Vec<&str> = checks
+        .as_array()
+        .expect("checks array")
+        .iter()
+        .map(|c| c["name"].as_str().expect("check name"))
+        .collect();
+    assert!(
+        !names.contains(&"openai-responses"),
+        "doctor must not emit an openai-responses check: {names:?}"
+    );
+    assert_eq!(
+        names.iter().filter(|&&n| n == "ollama").count(),
+        1,
+        "doctor must emit exactly one ollama check: {names:?}"
+    );
+    assert!(
+        !names.contains(&"ollama-native"),
+        "doctor must not duplicate ollama as ollama-native: {names:?}"
+    );
+    assert!(
+        names.contains(&"sambanova"),
+        "doctor should check sambanova: {names:?}"
+    );
+    assert!(
+        names.contains(&"vllm"),
+        "doctor should check local vllm daemon: {names:?}"
+    );
+}
+
+#[test]
+fn wire_ollama_flag_parses_cleanly_on_custom_endpoint() {
+    let dir = unique_temp_dir("wire-ollama");
+    let out = Command::new(env!("CARGO_BIN_EXE_llmrace"))
+        .current_dir(&dir)
+        .args([
+            "--endpoint",
+            "http://127.0.0.1:1/api/chat",
+            "--provider-name",
+            "local",
+            "--wire",
+            "ollama",
+            "--no-tui",
+            "-n",
+            "1",
+            "--warmup",
+            "0",
+            "--timeout",
+            "1",
+        ])
+        .output()
+        .expect("spawn llmrace --wire ollama");
+    // Clap rejects invalid arguments with exit code 2 and a Usage block;
+    // accepting `--wire ollama` proceeds to runtime execution against the closed port.
+    assert_ne!(
+        out.status.code(),
+        Some(2),
+        "clap must accept --wire ollama: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        !stderr.contains("invalid value") && !stderr.contains("Usage:"),
+        "unexpected clap parse error: {stderr}"
+    );
+
+    // Invalid wire value must still be rejected by clap, listing `ollama`.
+    let bad = Command::new(env!("CARGO_BIN_EXE_llmrace"))
+        .current_dir(&dir)
+        .args([
+            "--endpoint",
+            "http://127.0.0.1:1/api/chat",
+            "--provider-name",
+            "local",
+            "--wire",
+            "bogus",
+        ])
+        .output()
+        .expect("spawn llmrace --wire bogus");
+    assert_eq!(bad.status.code(), Some(2));
+    let bad_stderr = String::from_utf8_lossy(&bad.stderr);
+    assert!(bad_stderr.contains("ollama"), "{bad_stderr}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
