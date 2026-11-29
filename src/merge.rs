@@ -145,8 +145,11 @@ pub fn render_table(lanes: &[MergedLane]) -> String {
 pub fn load_files(paths: &[std::path::PathBuf]) -> Result<Vec<MergedLane>> {
     let mut all = Vec::new();
     for path in paths {
-        let raw = std::fs::read_to_string(path)
-            .map_err(|e| Error::Config(format!("reading {}: {e}", path.display())))?;
+        let raw = crate::util::read_regular_file_bounded(path, 10 * 1024 * 1024, "report")
+            .map_err(|e| match e {
+                Error::Io(io) => Error::Config(format!("reading {}: {io}", path.display())),
+                other => other,
+            })?;
         let stem = path
             .file_stem()
             .and_then(|s| s.to_str())
