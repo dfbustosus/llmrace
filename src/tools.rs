@@ -197,7 +197,7 @@ pub fn tool_schema(task: &ToolTask, wire: Wire) -> Value {
 #[must_use]
 pub fn tool_body(wire: Wire, tool: &ToolDefinition) -> Value {
     match wire {
-        Wire::OpenAiCompat | Wire::Cohere => json!([{
+        Wire::OpenAiCompat | Wire::Cohere | Wire::Ollama => json!([{
             "type": "function",
             "function": {
                 "name": tool.name,
