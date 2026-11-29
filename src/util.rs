@@ -129,6 +129,100 @@ pub(crate) async fn read_body_capped(
     Ok(String::from_utf8_lossy(&buf).into_owned())
 }
 
+#[allow(clippy::manual_is_multiple_of)]
+fn format_byte_limit(bytes: u64) -> String {
+    const MIB: u64 = 1024 * 1024;
+    const KIB: u64 = 1024;
+    if bytes >= MIB && bytes % MIB == 0 {
+        format!("{} MiB ({bytes} bytes)", bytes / MIB)
+    } else if bytes >= KIB && bytes % KIB == 0 {
+        format!("{} KiB ({bytes} bytes)", bytes / KIB)
+    } else {
+        format!("{bytes} bytes")
+    }
+}
+
+/// Reads UTF-8 text from `reader`, failing if the stream exceeds `max_bytes`
+/// or contains invalid UTF-8.
+///
+/// Pre-allocates at most 64 KiB so a large `max_bytes` cap never causes an
+/// upfront memory spike, and reads at most `max_bytes + 1` bytes so unbounded
+/// streams (such as stdin pipes) cannot exhaust memory.
+pub fn read_utf8_bounded<R: std::io::Read>(
+    reader: R,
+    max_bytes: u64,
+    label: &str,
+) -> crate::error::Result<String> {
+    use std::io::Read as _;
+
+    let initial_cap = usize::try_from(max_bytes)
+        .unwrap_or(usize::MAX)
+        .min(64 * 1024);
+    let mut buf = Vec::with_capacity(initial_cap);
+    reader
+        .take(max_bytes.saturating_add(1))
+        .read_to_end(&mut buf)?;
+    if (buf.len() as u64) > max_bytes {
+        return Err(crate::error::Error::Config(format!(
+            "{label} exceeds maximum size of {}",
+            format_byte_limit(max_bytes)
+        )));
+    }
+    String::from_utf8(buf)
+        .map_err(|e| crate::error::Error::Config(format!("{label} is not valid UTF-8: {e}")))
+}
+
+/// Reads a regular UTF-8 file from disk with a hard `max_bytes` cap.
+///
+/// On Unix, opens the path with `O_NONBLOCK` before checking `fstat`
+/// (`File::metadata`) so POSIX FIFOs, devices, sockets, and directories are
+/// rejected without blocking or TOCTOU races while symlinks to regular files
+/// remain supported. Missing files return [`crate::error::Error::Io`] with
+/// [`std::io::ErrorKind::NotFound`].
+pub fn read_regular_file_bounded(
+    path: &std::path::Path,
+    max_bytes: usize,
+    label: &str,
+) -> crate::error::Result<String> {
+    #[cfg(unix)]
+    let file = {
+        use std::os::unix::fs::OpenOptionsExt as _;
+        std::fs::OpenOptions::new()
+            .read(true)
+            .custom_flags(libc::O_NONBLOCK)
+            .open(path)?
+    };
+    #[cfg(not(unix))]
+    let file = {
+        let meta = std::fs::metadata(path)?;
+        if !meta.is_file() {
+            return Err(crate::error::Error::Config(format!(
+                "{label} '{}' must be a regular file",
+                path.display()
+            )));
+        }
+        std::fs::File::open(path)?
+    };
+
+    let fmeta = file.metadata()?;
+    if !fmeta.is_file() {
+        return Err(crate::error::Error::Config(format!(
+            "{label} '{}' must be a regular file",
+            path.display()
+        )));
+    }
+    let limit = max_bytes as u64;
+    if fmeta.len() > limit {
+        return Err(crate::error::Error::Config(format!(
+            "{label} '{}' exceeds maximum size of {}",
+            path.display(),
+            format_byte_limit(limit)
+        )));
+    }
+    let full_label = format!("{label} '{}'", path.display());
+    read_utf8_bounded(file, limit, &full_label)
+}
+
 /// Quotes a CSV field when it contains a comma, quote or newline
 /// (RFC 4180).
 #[must_use]
@@ -245,5 +339,112 @@ mod tests {
         assert!(append_capped(&mut utf8, "€€".as_bytes(), 2));
         let lossy = String::from_utf8_lossy(&utf8);
         assert_eq!(lossy, "\u{FFFD}");
+    }
+
+    #[test]
+    fn read_utf8_bounded_enforces_limit_and_validates_utf8() {
+        let ok = read_utf8_bounded(&b"hello"[..], 5, "stdin").unwrap();
+        assert_eq!(ok, "hello");
+
+        let exact_zero = read_utf8_bounded(&b""[..], 0, "stdin").unwrap();
+        assert_eq!(exact_zero, "");
+
+        let over = read_utf8_bounded(&b"hello!"[..], 5, "stdin").unwrap_err();
+        assert!(
+            over.to_string().contains("exceeds maximum size of 5 bytes"),
+            "{over}"
+        );
+
+        let kib =
+            read_utf8_bounded(&vec![b'a'; 256 * 1024 + 1][..], 256 * 1024, "schema").unwrap_err();
+        assert!(kib.to_string().contains("256 KiB (262144 bytes)"), "{kib}");
+
+        let invalid = read_utf8_bounded(&[0xff, 0xfe][..], 16, "stdin").unwrap_err();
+        assert!(invalid.to_string().contains("not valid UTF-8"), "{invalid}");
+    }
+
+    #[test]
+    fn read_regular_file_bounded_validates_type_size_and_utf8() {
+        use std::sync::atomic::{AtomicU64, Ordering};
+        static SEQ: AtomicU64 = AtomicU64::new(0);
+        let dir = std::env::temp_dir().join(format!(
+            "llmrace-util-bounded-{}-{}",
+            std::process::id(),
+            SEQ.fetch_add(1, Ordering::Relaxed)
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+
+        // Missing file returns Error::Io(NotFound).
+        let missing = dir.join("missing.txt");
+        let missing_err = read_regular_file_bounded(&missing, 64, "config").unwrap_err();
+        assert!(
+            matches!(
+                missing_err,
+                crate::error::Error::Io(ref e) if e.kind() == std::io::ErrorKind::NotFound
+            ),
+            "{missing_err:?}"
+        );
+
+        // Directory is rejected as non-regular file.
+        let dir_err = read_regular_file_bounded(&dir, 64, "config").unwrap_err();
+        assert!(
+            dir_err.to_string().contains("must be a regular file"),
+            "{dir_err}"
+        );
+
+        // Regular UTF-8 file within limit succeeds.
+        let ok_file = dir.join("ok.txt");
+        std::fs::write(&ok_file, "hello world").unwrap();
+        assert_eq!(
+            read_regular_file_bounded(&ok_file, 11, "config").unwrap(),
+            "hello world"
+        );
+
+        // Regular file over limit is rejected.
+        let big_err = read_regular_file_bounded(&ok_file, 10, "config").unwrap_err();
+        assert!(
+            big_err
+                .to_string()
+                .contains("exceeds maximum size of 10 bytes"),
+            "{big_err}"
+        );
+
+        // Invalid UTF-8 file is rejected.
+        let bad_utf8 = dir.join("bad.bin");
+        std::fs::write(&bad_utf8, [0xff, 0xfe, 0xfd]).unwrap();
+        let utf8_err = read_regular_file_bounded(&bad_utf8, 64, "config").unwrap_err();
+        assert!(
+            utf8_err.to_string().contains("not valid UTF-8"),
+            "{utf8_err}"
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn read_regular_file_bounded_rejects_fifo_without_blocking() {
+        use std::sync::atomic::{AtomicU64, Ordering};
+        static SEQ: AtomicU64 = AtomicU64::new(0);
+        let dir = std::env::temp_dir().join(format!(
+            "llmrace-util-fifo-{}-{}",
+            std::process::id(),
+            SEQ.fetch_add(1, Ordering::Relaxed)
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+
+        let fifo = dir.join("pipe");
+        let status = std::process::Command::new("mkfifo").arg(&fifo).status();
+        if status.is_ok_and(|s| s.success()) {
+            let err = read_regular_file_bounded(&fifo, 1024, "config").unwrap_err();
+            assert!(
+                err.to_string().contains("must be a regular file"),
+                "expected non-blocking regular-file error, got: {err}"
+            );
+        }
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
