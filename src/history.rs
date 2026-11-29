@@ -64,11 +64,41 @@ pub struct HistoryRecord {
 }
 
 /// Default history file location: `$XDG_DATA_HOME/llmrace/history.jsonl`,
-/// falling back to `~/.local/share/llmrace/history.jsonl`.
+/// falling back to `~/.local/share/llmrace/history.jsonl` (and on Windows
+/// `%LOCALAPPDATA%`, `%APPDATA%`, or `%USERPROFILE%\.local\share`).
 pub fn history_path() -> PathBuf {
-    let base = std::env::var_os("XDG_DATA_HOME")
+    #[cfg(windows)]
+    let (localappdata, appdata, userprofile) = (
+        std::env::var_os("LOCALAPPDATA"),
+        std::env::var_os("APPDATA"),
+        std::env::var_os("USERPROFILE"),
+    );
+    #[cfg(not(windows))]
+    let (localappdata, appdata, userprofile) = (None, None, None);
+
+    history_path_from(
+        std::env::var_os("XDG_DATA_HOME"),
+        std::env::var_os("HOME"),
+        localappdata,
+        appdata,
+        userprofile,
+    )
+}
+
+fn history_path_from(
+    xdg_data_home: Option<std::ffi::OsString>,
+    home: Option<std::ffi::OsString>,
+    localappdata: Option<std::ffi::OsString>,
+    appdata: Option<std::ffi::OsString>,
+    userprofile: Option<std::ffi::OsString>,
+) -> PathBuf {
+    let non_empty = |v: Option<std::ffi::OsString>| v.filter(|s| !s.is_empty());
+    let base = non_empty(xdg_data_home)
         .map(PathBuf::from)
-        .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".local").join("share")))
+        .or_else(|| non_empty(home).map(|h| PathBuf::from(h).join(".local").join("share")))
+        .or_else(|| non_empty(localappdata).map(PathBuf::from))
+        .or_else(|| non_empty(appdata).map(PathBuf::from))
+        .or_else(|| non_empty(userprofile).map(|u| PathBuf::from(u).join(".local").join("share")))
         .unwrap_or_else(|| PathBuf::from("."));
     base.join("llmrace").join("history.jsonl")
 }
@@ -400,6 +430,60 @@ mod tests {
         assert_eq!(
             sqlite.file_name().and_then(|n| n.to_str()),
             Some("history.sqlite3")
+        );
+    }
+
+    #[test]
+    fn history_path_from_honors_precedence_empty_vars_and_windows_fallbacks() {
+        use std::ffi::OsString;
+        let os = |s: &str| Some(OsString::from(s));
+
+        assert_eq!(
+            history_path_from(
+                os("/xdg"),
+                os("/home"),
+                os("C:/Local"),
+                os("C:/App"),
+                os("C:/User")
+            ),
+            PathBuf::from("/xdg").join("llmrace").join("history.jsonl")
+        );
+        // Empty XDG_DATA_HOME falls through to HOME.
+        assert_eq!(
+            history_path_from(os(""), os("/home"), os("C:/Local"), None, None),
+            PathBuf::from("/home")
+                .join(".local")
+                .join("share")
+                .join("llmrace")
+                .join("history.jsonl")
+        );
+        // Empty XDG and HOME fall through to LOCALAPPDATA.
+        assert_eq!(
+            history_path_from(os(""), os(""), os("C:/Local"), os("C:/App"), os("C:/User")),
+            PathBuf::from("C:/Local")
+                .join("llmrace")
+                .join("history.jsonl")
+        );
+        // Empty LOCALAPPDATA falls through to APPDATA.
+        assert_eq!(
+            history_path_from(None, None, os(""), os("C:/App"), os("C:/User")),
+            PathBuf::from("C:/App")
+                .join("llmrace")
+                .join("history.jsonl")
+        );
+        // Empty APPDATA falls through to USERPROFILE/.local/share.
+        assert_eq!(
+            history_path_from(None, None, None, os(""), os("C:/User")),
+            PathBuf::from("C:/User")
+                .join(".local")
+                .join("share")
+                .join("llmrace")
+                .join("history.jsonl")
+        );
+        // All unset/empty falls back to current directory.
+        assert_eq!(
+            history_path_from(None, os(""), None, None, os("")),
+            PathBuf::from(".").join("llmrace").join("history.jsonl")
         );
     }
 }
