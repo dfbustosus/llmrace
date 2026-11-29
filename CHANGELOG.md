@@ -7,6 +7,30 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.45.0] - 2026-11-29
+
+Native Ollama NDJSON streaming wire protocol (`Wire::Ollama`), SambaNova Cloud and local vLLM registry entries, NDJSON fuzzing, and `--doctor`/`--models` hardening.
+
+### Added
+
+- **Native Ollama `/api/chat` NDJSON wire (`Wire::Ollama`, `NdjsonParser`, `NdjsonStream`, `EventStream::Ndjson`)**:
+  - Bounded `NdjsonParser` (1 MiB `MAX_BUFFER_BYTES` enforced pre-allocation, $O(n)$ `scanned` cursor, CRLF/LF trimming, strict UTF-8 validation per line, >64 KiB compaction) and `NdjsonStream` transport in `src/provider/ndjson.rs`
+  - Full request/stream parity: `options` (`num_predict`, `temperature`, `top_p`, `seed`), prepended `system` messages, native structured outputs (`format: "json"` and `format: <schema>`), OpenAI-style `tools`, `message.thinking` (`reasoning_seen` without starting TTFT), `message.tool_calls` (object and string arguments), `done: true` completion markers with `prompt_eval_count`, `eval_count`, and bounded `total_duration` → `server_total_ms`, `/api/tags` model discovery preserving namespaced tags verbatim, and `--wire ollama` for custom endpoints
+- **Three new built-in providers (`ProviderSpec::registry()`)**:
+  - `ollama-native` (`ProviderSpec::ollama_native()`, opt-in local `http://localhost:11434/api/chat` on `Wire::Ollama`, leaving legacy `ollama` untouched)
+  - `sambanova` (`ProviderSpec::sambanova()`, `SAMBANOVA_API_KEY`, `Meta-Llama-3.3-70B-Instruct`, with published `$0.60 / $1.20` per-1M pricing in `src/cost.rs`)
+  - `vllm` (`ProviderSpec::vllm()`, opt-in local `http://localhost:8000/v1/chat/completions`)
+- **NDJSON & Ollama fuzzing and loopback tests**:
+  - New `fuzz/fuzz_targets/ndjson_parser.rs` target registered in `fuzz/Cargo.toml` and `.github/workflows/fuzz.yml` (7 fuzz targets total), plus `Wire::Ollama` and `StreamEvent` invariant checks in `fuzz/fuzz_targets/decode_payload.rs`
+  - End-to-end loopback HTTP tests in `tests/sse_server.rs` covering chunked NDJSON streaming, thinking-frame TTFT isolation, `server_total_ms`, truncation/error/404-hint handling, and `/api/tags` namespaced model preservation
+
+### Fixed
+
+- Shared custom-provider construction across `resolve_providers` and `modes::models_for_cli` so `llmrace --models ... --endpoint ... --wire ollama` routes to `/api/tags` instead of `/models`
+- Restricted `list_models` `/` path stripping to `Wire::Gemini | Wire::Vertex` so namespaced Ollama tags (e.g. `hf.co/org/model:tag`) are preserved verbatim, and sanitized control characters in `modes::models` output and error messages
+- Tightened `modes::doctor` local-daemon probes to opt-in keyless `Wire::OpenAiCompat` providers and skipped keyless local specs in `doctor::check_providers` so `openai-responses` is not probed as a local daemon and `ollama` is not double-probed
+- Made `is_sensitive_header` ASCII case-insensitive and eliminated remaining wildcard `Wire` matches in `src/provider/request.rs` and `src/provider/stream.rs`
+
 ## [1.44.0] - 2026-11-28
 
 Expanded fuzzing coverage across untrusted parsers, end-to-end MCP/SQLite/musl consumer contracts, and fast-fail loopback tests.
