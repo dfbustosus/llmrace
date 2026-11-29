@@ -176,6 +176,23 @@ pub(crate) struct Cli {
     #[arg(help_heading = "Custom endpoint", long, value_parser = ["chat", "responses", "ollama"], requires = "endpoint")]
     wire: Option<String>,
 
+    /// Authentication header style for the custom endpoint: `bearer`
+    /// (`Authorization: Bearer <key>`, the default) or `api-key`
+    /// (`api-key: <key>`, e.g. Azure OpenAI).
+    #[arg(help_heading = "Custom endpoint", long = "auth-header", value_parser = ["bearer", "api-key"], requires = "endpoint")]
+    auth_header: Option<String>,
+
+    /// Additional HTTP header (`KEY:VALUE`) sent to the custom endpoint.
+    /// Repeatable. For secret values, prefer `header_envs` in `llmrace.toml`
+    /// so credentials do not appear in process arguments.
+    #[arg(
+        help_heading = "Custom endpoint",
+        long = "header",
+        value_name = "KEY:VALUE",
+        requires = "endpoint"
+    )]
+    headers: Vec<String>,
+
     /// Disable the live TUI (CI-friendly).
     #[arg(help_heading = "Output", long)]
     no_tui: bool,
@@ -363,14 +380,21 @@ async fn main() -> Result<()> {
         |id: &str| matches.value_source(id) == Some(clap::parser::ValueSource::CommandLine);
     let mut cli = <Cli as clap::FromArgMatches>::from_arg_matches(&matches)?;
     if let Some(source) = &cli.prompt_file {
+        const MAX_PROMPT_BYTES: usize = 4 * 1024 * 1024;
         let content = if source == "-" {
-            use std::io::Read;
-            let mut buf = String::new();
-            std::io::stdin().read_to_string(&mut buf)?;
-            buf
+            llmrace::util::read_utf8_bounded(
+                std::io::stdin().lock(),
+                MAX_PROMPT_BYTES as u64,
+                "stdin",
+            )
+            .with_context(|| "reading prompt from stdin")?
         } else {
-            std::fs::read_to_string(source)
-                .with_context(|| format!("reading prompt file {source}"))?
+            llmrace::util::read_regular_file_bounded(
+                std::path::Path::new(source),
+                MAX_PROMPT_BYTES,
+                "prompt file",
+            )
+            .with_context(|| format!("reading prompt file {source}"))?
         };
         cli.prompt = content;
     }
@@ -380,11 +404,7 @@ async fn main() -> Result<()> {
         cli.top_p.get_or_insert(1.0);
         cli.seed.get_or_insert(0);
     }
-    let custom_variants = config
-        .as_ref()
-        .map(|c| c.variants.clone())
-        .unwrap_or_default();
-    let code = dispatch(cli, custom_variants).await?;
+    let code = dispatch(cli, config).await?;
     if code != 0 {
         use std::io::Write as _;
         let _ = std::io::stdout().flush();
@@ -394,39 +414,15 @@ async fn main() -> Result<()> {
     Ok(())
 }
 
-const MAX_RESPONSE_SCHEMA_BYTES: u64 = 256 * 1024;
+const MAX_RESPONSE_SCHEMA_BYTES: usize = 256 * 1024;
 
 fn read_response_schema_file(path: &str) -> Result<String> {
-    use std::io::Read as _;
-    // Stat before open so POSIX FIFOs are rejected without blocking on open().
-    let meta =
-        std::fs::metadata(path).with_context(|| format!("reading response schema {path}"))?;
-    if !meta.is_file() {
-        anyhow::bail!("response schema {path} must be a regular file");
-    }
-    let file =
-        std::fs::File::open(path).with_context(|| format!("reading response schema {path}"))?;
-    let fmeta = file
-        .metadata()
-        .with_context(|| format!("reading response schema {path}"))?;
-    if !fmeta.is_file() {
-        anyhow::bail!("response schema {path} must be a regular file");
-    }
-    if fmeta.len() > MAX_RESPONSE_SCHEMA_BYTES {
-        anyhow::bail!(
-            "response schema {path} exceeds {MAX_RESPONSE_SCHEMA_BYTES} byte (256 KiB) limit"
-        );
-    }
-    let mut buf = Vec::new();
-    file.take(MAX_RESPONSE_SCHEMA_BYTES.saturating_add(1))
-        .read_to_end(&mut buf)
-        .with_context(|| format!("reading response schema {path}"))?;
-    if buf.len() as u64 > MAX_RESPONSE_SCHEMA_BYTES {
-        anyhow::bail!(
-            "response schema {path} exceeds {MAX_RESPONSE_SCHEMA_BYTES} byte (256 KiB) limit"
-        );
-    }
-    String::from_utf8(buf).with_context(|| format!("reading response schema {path}: invalid UTF-8"))
+    llmrace::util::read_regular_file_bounded(
+        std::path::Path::new(path),
+        MAX_RESPONSE_SCHEMA_BYTES,
+        "response schema",
+    )
+    .map_err(|e| anyhow::anyhow!("reading response schema {path}: {e}"))
 }
 
 /// Routes to a standalone mode or the race; returns the process exit code.
@@ -452,10 +448,7 @@ pub(crate) fn sampling_from_cli(cli: &Cli) -> Result<llmrace::provider::Sampling
     .map_err(|e| anyhow::anyhow!("{e}"))
 }
 
-async fn dispatch(
-    cli: Cli,
-    custom_variants: std::collections::BTreeMap<String, String>,
-) -> Result<i32> {
+async fn dispatch(cli: Cli, config: Option<llmrace::config::Config>) -> Result<i32> {
     // Reject impossible sampling before any mode, including --suite.
     let _ = sampling_from_cli(&cli)?;
     if !cli.max_regression.is_finite() || cli.max_regression < 0.0 {
@@ -467,13 +460,16 @@ async fn dispatch(
     {
         anyhow::bail!("--max-ttfb must be finite and nonnegative");
     }
+    if cli.fail_on_inconclusive && !cli.require_significance {
+        anyhow::bail!("--fail-on-inconclusive requires --require-significance");
+    }
     if cli.max_tokens == 0 || cli.warmup.checked_add(cli.runs).is_none() {
         anyhow::bail!("max-tokens must be positive and round counts must not overflow");
     }
     if let Some(suite_path) = &cli.suite {
         let suite = llmrace::suite::load(std::path::Path::new(suite_path))
             .map_err(|e| anyhow::anyhow!("{e}"))?;
-        return modes::run_suite(suite, &cli).await;
+        return modes::run_suite(suite, &cli, config.as_ref()).await;
     }
 
     if cli.init {
@@ -499,16 +495,10 @@ async fn dispatch(
         return modes::list(cli.json).map(|_| 0);
     }
     if let Some(target) = &cli.models {
-        return modes::models_for_cli(
-            target,
-            cli.endpoint.as_deref(),
-            cli.provider_name.as_deref(),
-            cli.api_key_env.as_deref(),
-            cli.wire.as_deref(),
-            &cli.model,
-        )
-        .await
-        .map(|_| 0);
+        let custom = cli.custom_endpoint_args();
+        return modes::models_for_cli(target, custom.as_ref(), &cli.model, config.as_ref())
+            .await
+            .map(|_| 0);
     }
     if cli.dashboard {
         return modes::dashboard(cli.days, &cli.out, &cli.storage).map(|_| 0);
@@ -549,7 +539,7 @@ async fn dispatch(
         llmrace::cost::set_rate_overrides(parsed);
     }
 
-    let cfg = build_run_config(cli, custom_variants)?;
+    let cfg = build_run_config(cli, config.as_ref())?;
     if let Some(spec) = &cfg.ramp {
         let levels = run::parse_ramp_levels(spec)?;
         run::ramp_race(cfg, &levels).await
@@ -568,6 +558,24 @@ impl Cli {
         } else {
             llmrace::bench::WarmupMode::SamePrompt
         }
+    }
+
+    /// Borrowed custom endpoint flags when both `--endpoint` and
+    /// `--provider-name` were given.
+    pub(crate) fn custom_endpoint_args(&self) -> Option<CustomEndpointArgs<'_>> {
+        let (Some(endpoint), Some(name)) =
+            (self.endpoint.as_deref(), self.provider_name.as_deref())
+        else {
+            return None;
+        };
+        Some(CustomEndpointArgs {
+            endpoint,
+            name,
+            api_key_env: self.api_key_env.as_deref(),
+            wire: self.wire.as_deref(),
+            auth_header: self.auth_header.as_deref(),
+            headers: &self.headers,
+        })
     }
 }
 
@@ -600,11 +608,22 @@ pub(crate) fn check_provider_credentials(selected: &[ProviderSpec]) -> Result<()
 }
 
 /// Resolves the CLI into the plain data the race path needs.
-fn build_run_config(
+pub(crate) fn build_run_config(
     cli: Cli,
-    custom_variants: std::collections::BTreeMap<String, String>,
+    config: Option<&llmrace::config::Config>,
 ) -> Result<RunConfig> {
-    let selected = resolve_providers(&cli)?;
+    let discovered = match config {
+        Some(_) => None,
+        None if !cli.providers.is_empty() || cli.sweep.is_some() => {
+            Some(llmrace::config::Config::discover().with_context(|| "loading llmrace.toml")?)
+        }
+        None => None,
+    };
+    let effective_config = config.or(discovered.as_ref());
+    let selected = resolve_providers(&cli, effective_config)?;
+    let custom_variants = effective_config
+        .map(|c| c.variants.clone())
+        .unwrap_or_default();
 
     // pre-flight: fail fast on experimental providers missing credentials
     // (better than starting the race and failing on the first request)
@@ -719,43 +738,59 @@ pub(crate) fn report_sibling(out: &str, ext: &str) -> String {
     }
 }
 
-pub(crate) fn build_custom_provider(
-    endpoint: &str,
-    name: &str,
-    api_key_env: Option<&str>,
-    model: &str,
-    wire: Option<&str>,
-) -> ProviderSpec {
-    let mut spec = ProviderSpec::custom(name, endpoint, api_key_env, model);
-    spec.wire = match wire {
-        Some("responses") => llmrace::provider::Wire::OpenAiResponses,
-        Some("ollama") => llmrace::provider::Wire::Ollama,
-        _ => llmrace::provider::Wire::OpenAiCompat,
-    };
-    spec
+/// Borrowed custom endpoint CLI arguments shared across race and `--models`.
+pub(crate) struct CustomEndpointArgs<'a> {
+    pub(crate) endpoint: &'a str,
+    pub(crate) name: &'a str,
+    pub(crate) api_key_env: Option<&'a str>,
+    pub(crate) wire: Option<&'a str>,
+    pub(crate) auth_header: Option<&'a str>,
+    pub(crate) headers: &'a [String],
 }
 
-fn resolve_providers(cli: &Cli) -> Result<Vec<ProviderSpec>> {
+pub(crate) fn build_custom_provider(
+    args: &CustomEndpointArgs<'_>,
+    model: &str,
+) -> Result<ProviderSpec> {
+    llmrace::config::build_custom_provider_spec(&llmrace::config::CustomEndpointSpec {
+        name: args.name,
+        endpoint: args.endpoint,
+        api_key_env: args.api_key_env,
+        model,
+        wire: args.wire,
+        auth: args.auth_header,
+        raw_headers: args.headers,
+    })
+    .map_err(|e| anyhow::anyhow!("{e}"))
+}
+
+pub(crate) fn resolve_provider_arg(
+    arg: &str,
+    config: Option<&llmrace::config::Config>,
+) -> Result<ProviderSpec> {
+    if let Some(cfg) = config {
+        if let Some(spec) = cfg.provider_spec(arg).map_err(|e| anyhow::anyhow!("{e}"))? {
+            return Ok(spec);
+        }
+    }
+    ProviderSpec::parse(arg).with_context(|| format!("unknown provider '{arg}' (try --list)"))
+}
+
+fn resolve_providers(
+    cli: &Cli,
+    config: Option<&llmrace::config::Config>,
+) -> Result<Vec<ProviderSpec>> {
     let mut out: Vec<ProviderSpec> = Vec::new();
-    if let (Some(endpoint), Some(name)) = (&cli.endpoint, &cli.provider_name) {
+    if let Some(custom) = cli.custom_endpoint_args() {
         let model = resolve_model(&cli.model, "custom", "default");
-        out.push(build_custom_provider(
-            endpoint,
-            name,
-            cli.api_key_env.as_deref(),
-            &model,
-            cli.wire.as_deref(),
-        ));
+        out.push(build_custom_provider(&custom, &model)?);
     }
     if !cli.providers.is_empty() {
         for arg in &cli.providers {
             // `provider=model` entries race that provider with a specific
             // model; the same provider may appear multiple times with
             // different models.
-            out.push(
-                ProviderSpec::parse(arg)
-                    .with_context(|| format!("unknown provider '{arg}' (try --list)"))?,
-            );
+            out.push(resolve_provider_arg(arg, config)?);
         }
         return Ok(out);
     }
@@ -774,19 +809,11 @@ fn resolve_providers(cli: &Cli) -> Result<Vec<ProviderSpec>> {
     Ok(out)
 }
 
-fn apply_profile(
-    mut cli: Cli,
+fn apply_profile_fields(
+    cli: &mut Cli,
+    profile: &llmrace::config::Profile,
     explicit: &dyn Fn(&str) -> bool,
-) -> Result<(Cli, Option<llmrace::config::Config>)> {
-    let Some(name) = cli.profile.clone() else {
-        return Ok((cli, None));
-    };
-    let config = llmrace::config::Config::discover().with_context(|| "loading llmrace.toml")?;
-    let profile = config
-        .profile(&name)
-        .with_context(|| format!("profile '{name}'"))?
-        .clone();
-
+) {
     if cli.providers.is_empty() && !profile.providers.is_empty() {
         cli.providers = profile.providers.clone();
     }
@@ -795,9 +822,12 @@ fn apply_profile(
             cli.model = vec![model.clone()];
         }
     }
-    if !explicit("prompt") {
+    if !explicit("prompt") && !explicit("prompt_file") && !explicit("workload") {
         if let Some(prompt) = &profile.prompt {
             cli.prompt = prompt.clone();
+        }
+        if let Some(workload) = &profile.workload {
+            cli.workload = Some(workload.clone());
         }
     }
     if !explicit("runs") {
@@ -808,6 +838,11 @@ fn apply_profile(
     if !explicit("warmup") {
         if let Some(v) = profile.warmup {
             cli.warmup = v;
+        }
+    }
+    if !explicit("warmup_mode") {
+        if let Some(v) = &profile.warmup_mode {
+            cli.warmup_mode = v.clone();
         }
     }
     if !explicit("concurrency") {
@@ -845,12 +880,76 @@ fn apply_profile(
             cli.seed = Some(v);
         }
     }
+    if !explicit("reproducible") {
+        if let Some(v) = profile.reproducible {
+            cli.reproducible = v;
+        }
+    }
     if !explicit("system") {
         if let Some(v) = &profile.system {
             cli.system = Some(v.clone());
         }
     }
-    println!("\u{2699}  profile '{name}' loaded");
+    if !explicit("json_output") && !explicit("response_schema") {
+        if let Some(v) = profile.json_output {
+            cli.json_output = v;
+        }
+        if let Some(v) = &profile.response_schema {
+            cli.response_schema = Some(v.clone());
+        }
+    }
+    if !explicit("tools") && !explicit("sweep") {
+        if let Some(v) = &profile.tools {
+            cli.tools = Some(v.clone());
+        }
+    }
+    if !explicit("max_ttfb") {
+        if let Some(v) = profile.max_ttfb {
+            cli.max_ttfb = Some(v);
+        }
+    }
+    if !explicit("max_regression") {
+        if let Some(v) = profile.max_regression {
+            cli.max_regression = v;
+        }
+    }
+    if !explicit("require_significance") {
+        if let Some(v) = profile.require_significance {
+            cli.require_significance = v;
+        }
+    }
+    if !explicit("fail_on_inconclusive") {
+        if let Some(v) = profile.fail_on_inconclusive {
+            cli.fail_on_inconclusive = v;
+        }
+    }
+    if !explicit("weights") {
+        if let Some(v) = &profile.weights {
+            cli.weights = Some(v.clone());
+        }
+    }
+}
+
+fn apply_profile(
+    mut cli: Cli,
+    explicit: &dyn Fn(&str) -> bool,
+) -> Result<(Cli, Option<llmrace::config::Config>)> {
+    let Some(name) = cli.profile.clone() else {
+        return Ok((cli, None));
+    };
+    let config = llmrace::config::Config::discover().with_context(|| "loading llmrace.toml")?;
+    let profile = config
+        .profile(&name)
+        .with_context(|| format!("profile '{name}'"))?
+        .clone();
+
+    apply_profile_fields(&mut cli, &profile, explicit);
+    if !cli.quiet && !cli.mcp {
+        eprintln!(
+            "\u{2699}  profile '{}' loaded",
+            llmrace::util::sanitize_control_chars(&name)
+        );
+    }
     Ok((cli, Some(config)))
 }
 
@@ -879,21 +978,17 @@ mod tests {
         );
 
         let exact_file = dir.join("exact.json");
-        let exact_body = " ".repeat(MAX_RESPONSE_SCHEMA_BYTES as usize);
+        let exact_body = " ".repeat(MAX_RESPONSE_SCHEMA_BYTES);
         std::fs::write(&exact_file, &exact_body).unwrap();
         assert_eq!(
             read_response_schema_file(exact_file.to_str().unwrap())
                 .unwrap()
                 .len(),
-            MAX_RESPONSE_SCHEMA_BYTES as usize
+            MAX_RESPONSE_SCHEMA_BYTES
         );
 
         let big_file = dir.join("big.json");
-        std::fs::write(
-            &big_file,
-            "a".repeat(MAX_RESPONSE_SCHEMA_BYTES as usize + 1),
-        )
-        .unwrap();
+        std::fs::write(&big_file, "a".repeat(MAX_RESPONSE_SCHEMA_BYTES + 1)).unwrap();
         let big_err = read_response_schema_file(big_file.to_str().unwrap())
             .unwrap_err()
             .to_string();
@@ -903,41 +998,156 @@ mod tests {
     }
 
     #[test]
-    fn build_custom_provider_maps_wire_values() {
+    fn build_custom_provider_maps_wire_auth_and_headers() {
         let default_spec = build_custom_provider(
-            "http://localhost:8000/v1/chat/completions",
-            "local",
-            None,
+            &CustomEndpointArgs {
+                endpoint: "http://localhost:8000/v1/chat/completions",
+                name: "local",
+                api_key_env: None,
+                wire: None,
+                auth_header: None,
+                headers: &[],
+            },
             "m",
-            None,
-        );
+        )
+        .unwrap();
         assert_eq!(default_spec.wire, llmrace::provider::Wire::OpenAiCompat);
+        assert_eq!(default_spec.auth, llmrace::provider::AuthKind::Bearer);
 
         let chat = build_custom_provider(
-            "http://localhost:8000/v1/chat/completions",
-            "local",
-            None,
+            &CustomEndpointArgs {
+                endpoint: "http://localhost:8000/v1/chat/completions",
+                name: "local",
+                api_key_env: None,
+                wire: Some("chat"),
+                auth_header: Some("api-key"),
+                headers: &["X-Org: acme".to_string()],
+            },
             "m",
-            Some("chat"),
-        );
+        )
+        .unwrap();
         assert_eq!(chat.wire, llmrace::provider::Wire::OpenAiCompat);
+        assert_eq!(chat.auth, llmrace::provider::AuthKind::ApiKeyHeader);
+        assert_eq!(
+            chat.headers,
+            vec![("X-Org".to_string(), "acme".to_string())]
+        );
 
         let responses = build_custom_provider(
-            "https://api.example.com/v1/responses",
-            "resp",
-            Some("KEY"),
+            &CustomEndpointArgs {
+                endpoint: "https://api.example.com/v1/responses",
+                name: "resp",
+                api_key_env: Some("KEY"),
+                wire: Some("responses"),
+                auth_header: None,
+                headers: &[],
+            },
             "m",
-            Some("responses"),
-        );
+        )
+        .unwrap();
         assert_eq!(responses.wire, llmrace::provider::Wire::OpenAiResponses);
 
         let ollama = build_custom_provider(
-            "http://localhost:11434/api/chat",
-            "my-ollama",
-            None,
+            &CustomEndpointArgs {
+                endpoint: "http://localhost:11434/api/chat",
+                name: "my-ollama",
+                api_key_env: None,
+                wire: Some("ollama"),
+                auth_header: None,
+                headers: &[],
+            },
             "llama3.2",
-            Some("ollama"),
-        );
+        )
+        .unwrap();
         assert_eq!(ollama.wire, llmrace::provider::Wire::Ollama);
+
+        // Bad URL and bad/forbidden header are rejected.
+        assert!(build_custom_provider(
+            &CustomEndpointArgs {
+                endpoint: "file:///etc/passwd",
+                name: "bad",
+                api_key_env: None,
+                wire: None,
+                auth_header: None,
+                headers: &[],
+            },
+            "m",
+        )
+        .is_err());
+
+        assert!(build_custom_provider(
+            &CustomEndpointArgs {
+                endpoint: "https://api.example.com/v1/chat/completions",
+                name: "bad",
+                api_key_env: None,
+                wire: None,
+                auth_header: None,
+                headers: &["Host: evil.com".to_string()],
+            },
+            "m",
+        )
+        .is_err());
+    }
+
+    #[test]
+    fn resolve_provider_arg_prefers_config_custom_providers_then_builtins() {
+        let cfg = llmrace::config::Config::from_toml_str(
+            r#"
+            [providers.local-gw]
+            endpoint = "http://localhost:8000/v1/chat/completions"
+            model = "llama3"
+            "#,
+        )
+        .unwrap();
+
+        let custom = resolve_provider_arg("local-gw=qwen3", Some(&cfg)).unwrap();
+        assert_eq!(custom.id.as_ref(), "local-gw");
+        assert_eq!(custom.default_model.as_ref(), "qwen3");
+
+        let builtin = resolve_provider_arg("mock", Some(&cfg)).unwrap();
+        assert_eq!(builtin.id.as_ref(), "mock");
+
+        assert!(resolve_provider_arg("does-not-exist", Some(&cfg)).is_err());
+    }
+
+    #[test]
+    fn apply_profile_fields_merges_expanded_options_and_respects_conflict_guards() {
+        let profile = llmrace::config::Profile {
+            warmup_mode: Some("probe".into()),
+            reproducible: Some(true),
+            response_schema: Some("schema.json".into()),
+            workload: Some("tasks.jsonl".into()),
+            tools: Some("math".into()),
+            max_ttfb: Some(250.0),
+            max_regression: Some(10.0),
+            require_significance: Some(true),
+            fail_on_inconclusive: Some(true),
+            weights: Some("ttfb=50,tps=50".into()),
+            ..Default::default()
+        };
+
+        // Without explicit CLI overrides, all profile fields apply.
+        let mut cli = Cli::parse_from(["llmrace", "mock"]);
+        apply_profile_fields(&mut cli, &profile, &|_| false);
+        assert_eq!(cli.warmup_mode, "probe");
+        assert!(cli.reproducible);
+        assert_eq!(cli.response_schema.as_deref(), Some("schema.json"));
+        assert_eq!(cli.workload.as_deref(), Some("tasks.jsonl"));
+        assert_eq!(cli.tools.as_deref(), Some("math"));
+        assert_eq!(cli.max_ttfb, Some(250.0));
+        assert_eq!(cli.max_regression, 10.0);
+        assert!(cli.require_significance);
+        assert!(cli.fail_on_inconclusive);
+        assert_eq!(cli.weights.as_deref(), Some("ttfb=50,tps=50"));
+
+        // Explicit --prompt-file blocks profile.workload; explicit --json-output blocks profile.response_schema.
+        let mut guarded =
+            Cli::parse_from(["llmrace", "--prompt-file", "p.txt", "--json-output", "mock"]);
+        apply_profile_fields(&mut guarded, &profile, &|id| {
+            matches!(id, "prompt_file" | "json_output")
+        });
+        assert!(guarded.workload.is_none());
+        assert!(guarded.json_output);
+        assert!(guarded.response_schema.is_none());
     }
 }
