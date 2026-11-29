@@ -44,3 +44,26 @@ runs = 3
 warmup = 1
 # One retry keeps transient blips from failing the gate.
 retries = 1
+
+# Custom providers / enterprise gateways (opt-in: race by name, e.g. `llmrace azure gateway`).
+# Prefer `header_envs` over `headers` for secret values so credentials stay out of `llmrace.toml`.
+#
+# [providers.azure]
+# endpoint = "https://YOUR-RESOURCE.openai.azure.com/openai/deployments/gpt-4o-mini/chat/completions?api-version=2024-10-21"
+# model = "gpt-4o-mini"
+# api_key_env = "AZURE_OPENAI_API_KEY"
+# wire = "chat"           # chat | openai | responses | anthropic | gemini | cohere | ollama
+# auth = "api-key"        # bearer (default) | api-key
+#
+# [providers.gateway]
+# endpoint = "https://gateway.internal.example/v1/chat/completions"
+# model = "gpt-4o-mini"
+# api_key_env = "GATEWAY_API_KEY"
+# wire = "chat"
+# auth = "bearer"
+#
+# [providers.gateway.headers]
+# X-Gateway-Route = "canary"
+#
+# [providers.gateway.header_envs]
+# X-Org-Token = "GATEWAY_ORG_TOKEN"
