@@ -83,13 +83,16 @@ async fn probe(client: &reqwest::Client, endpoint: &str) -> Result<(), String> {
 }
 
 fn host(endpoint: &str) -> String {
-    endpoint
-        .trim_start_matches("https://")
-        .trim_start_matches("http://")
-        .split('/')
-        .next()
-        .unwrap_or(endpoint)
-        .to_string()
+    match reqwest::Url::parse(endpoint) {
+        Ok(parsed) => match parsed.host_str() {
+            Some(host) => match parsed.port() {
+                Some(port) => format!("{host}:{port}"),
+                None => host.to_string(),
+            },
+            None => "[invalid-url]".to_string(),
+        },
+        Err(_) => "[invalid-url]".to_string(),
+    }
 }
 
 /// Checks the local Ollama daemon via `/api/tags`.
@@ -196,49 +199,67 @@ pub async fn check_local_daemon(client: &reqwest::Client, name: &str, endpoint: 
         .timeout(std::time::Duration::from_secs(2))
         .send()
         .await;
-    let host_of = || {
-        models_url
-            .split("//")
-            .nth(1)
-            .and_then(|rest| rest.split('/').next())
-            .unwrap_or("localhost")
-            .to_string()
-    };
+    let host_label = host(&models_url);
     match resp {
         Ok(r) if r.status().is_success() => Check {
             name: name.into(),
             status: Status::Pass,
-            detail: format!("daemon reachable at {}", host_of()),
+            detail: format!("daemon reachable at {host_label}"),
         },
         Ok(r) => Check {
             name: name.into(),
             status: Status::Warn,
-            detail: format!("answered HTTP {} at {}", r.status(), host_of()),
+            detail: format!("answered HTTP {} at {host_label}", r.status()),
         },
         Err(_) => Check {
             name: name.into(),
             status: Status::Warn,
-            detail: format!("not running at {} (fine — opt-in provider)", host_of()),
+            detail: format!("not running at {host_label} (fine — opt-in provider)"),
         },
     }
 }
 
-/// Checks config discovery: which file wins and how many profiles it holds.
+fn format_config_detail(config: &Config) -> String {
+    let mut parts = Vec::new();
+    if !config.profiles.is_empty() {
+        parts.push(format!(
+            "{} profile(s): {}",
+            config.profiles.len(),
+            config.available()
+        ));
+    }
+    if !config.providers.is_empty() {
+        let names: Vec<&str> = config.providers.keys().map(String::as_str).collect();
+        parts.push(format!(
+            "{} custom provider(s): {}",
+            config.providers.len(),
+            names.join(", ")
+        ));
+    }
+    if !config.variants.is_empty() {
+        parts.push(format!("{} variant(s)", config.variants.len()));
+    }
+    parts.join("; ")
+}
+
+/// Checks config discovery: which file wins and how many profiles/providers it holds.
 pub fn check_config() -> Check {
     match Config::discover() {
-        Ok(config) if config.profiles.is_empty() => Check {
-            name: "config".into(),
-            status: Status::Warn,
-            detail: "no llmrace.toml found (optional)".into(),
-        },
+        Ok(config)
+            if config.profiles.is_empty()
+                && config.providers.is_empty()
+                && config.variants.is_empty() =>
+        {
+            Check {
+                name: "config".into(),
+                status: Status::Warn,
+                detail: "no llmrace.toml found (optional)".into(),
+            }
+        }
         Ok(config) => Check {
             name: "config".into(),
             status: Status::Pass,
-            detail: format!(
-                "{} profile(s): {}",
-                config.profiles.len(),
-                config.available()
-            ),
+            detail: format_config_detail(&config),
         },
         Err(e) => Check {
             name: "config".into(),
@@ -579,5 +600,43 @@ mod tests {
         let names: Vec<&str> = checks.iter().map(|c| c.name.as_str()).collect();
         assert_eq!(names, vec!["sambanova"]);
         assert_eq!(checks[0].status, Status::Warn);
+    }
+
+    #[test]
+    fn host_strips_userinfo_preserves_port_and_handles_invalid_urls() {
+        assert_eq!(
+            host("https://user:secret@api.example.com:8443/v1/chat/completions?k=1"),
+            "api.example.com:8443"
+        );
+        assert_eq!(
+            host("https://api.openai.com/v1/chat/completions"),
+            "api.openai.com"
+        );
+        assert_eq!(host("http://127.0.0.1:11434/api/chat"), "127.0.0.1:11434");
+        assert_eq!(host("not a valid url"), "[invalid-url]");
+        assert_eq!(host("file:///etc/passwd"), "[invalid-url]");
+    }
+
+    #[test]
+    fn format_config_detail_includes_profiles_custom_providers_and_variants() {
+        let mut config = Config::default();
+        config.providers.insert(
+            "my-vllm".into(),
+            crate::config::CustomProviderConfig {
+                endpoint: "http://localhost:8000/v1/chat/completions".into(),
+                ..Default::default()
+            },
+        );
+        assert_eq!(
+            format_config_detail(&config),
+            "1 custom provider(s): my-vllm"
+        );
+
+        config.profiles.insert("fast".into(), Default::default());
+        config.variants.insert("tiny".into(), "hi".into());
+        assert_eq!(
+            format_config_detail(&config),
+            "1 profile(s): fast; 1 custom provider(s): my-vllm; 1 variant(s)"
+        );
     }
 }
