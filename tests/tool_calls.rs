@@ -20,6 +20,7 @@ fn tool_schemas_per_wire() {
         Wire::Anthropic,
         Wire::Gemini,
         Wire::Cohere,
+        Wire::Ollama,
     ] {
         let schema = weather_tool(wire);
         let text = schema.to_string();
@@ -108,6 +109,28 @@ fn gemini_function_call_decodes() {
     .unwrap();
     let args = frag.tool_args.unwrap();
     assert!(validate_args(&args));
+}
+
+#[test]
+fn ollama_tool_call_arguments_decode() {
+    let obj_frag = decode_payload(
+        r#"{"message":{"role":"assistant","content":"","tool_calls":[{"function":{"name":"get_weather","arguments":{"city":"Paris","units":"celsius"}}}]},"done":false}"#,
+        Wire::Ollama,
+    )
+    .unwrap();
+    assert!(obj_frag.token.is_none());
+    let obj_args = obj_frag.tool_args.unwrap();
+    assert!(validate_args(&obj_args), "{obj_args}");
+
+    let str_frag = decode_payload(
+        r#"{"message":{"role":"assistant","content":"","tool_calls":[{"function":{"name":"get_weather","arguments":"{\"city\":\"Paris\"}"}}]},"done":false}"#,
+        Wire::Ollama,
+    )
+    .unwrap();
+    assert!(str_frag.token.is_none());
+    let str_args = str_frag.tool_args.unwrap();
+    assert_eq!(str_args, r#"{"city":"Paris"}"#);
+    assert!(validate_args(&str_args), "{str_args}");
 }
 
 #[tokio::test]
@@ -218,6 +241,7 @@ fn tool_task_registry_has_three_tasks_with_valid_schemas() {
             Wire::Anthropic,
             Wire::Gemini,
             Wire::Cohere,
+            Wire::Ollama,
         ] {
             let schema = llmrace::tools::tool_schema(task, wire);
             let text = schema.to_string();
