@@ -32,13 +32,93 @@ pub enum JsonOutput {
     Schema(serde_json::Value),
 }
 
+/// Reasoning effort level for models that support configurable thinking.
+///
+/// Leaving [`Sampling::reasoning_effort`] unset (`None`) omits reasoning
+/// controls so the provider default applies. Setting `Some(Self::Off)`
+/// explicitly disables reasoning where supported, which is distinct from
+/// omitting the control.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum ReasoningEffort {
+    /// Explicitly disable reasoning / thinking (`"off"`).
+    Off,
+    /// Minimal reasoning effort (`"minimal"`).
+    Minimal,
+    /// Low reasoning effort (`"low"`).
+    Low,
+    /// Medium reasoning effort (`"medium"`).
+    Medium,
+    /// High reasoning effort (`"high"`).
+    High,
+}
+
+impl ReasoningEffort {
+    /// Canonical lowercase wire and report name.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Off => "off",
+            Self::Minimal => "minimal",
+            Self::Low => "low",
+            Self::Medium => "medium",
+            Self::High => "high",
+        }
+    }
+
+    /// Parses a reasoning effort level (`off`, `minimal`, `low`, `medium`,
+    /// `high`) ASCII case-insensitively.
+    #[must_use]
+    pub fn parse(s: &str) -> Option<Self> {
+        let s = s.trim();
+        if s.eq_ignore_ascii_case("off") {
+            Some(Self::Off)
+        } else if s.eq_ignore_ascii_case("minimal") {
+            Some(Self::Minimal)
+        } else if s.eq_ignore_ascii_case("low") {
+            Some(Self::Low)
+        } else if s.eq_ignore_ascii_case("medium") {
+            Some(Self::Medium)
+        } else if s.eq_ignore_ascii_case("high") {
+            Some(Self::High)
+        } else {
+            None
+        }
+    }
+
+    /// `true` when this effort level contradicts `budget` — disabling
+    /// reasoning (`Off`) with a positive token budget, or enabling reasoning
+    /// (`Minimal`..=`High`) with a zero token budget.
+    #[must_use]
+    pub const fn conflicts_with_budget(self, budget: u64) -> bool {
+        (matches!(self, Self::Off) && budget > 0) || (!matches!(self, Self::Off) && budget == 0)
+    }
+}
+
+impl std::fmt::Display for ReasoningEffort {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+impl std::str::FromStr for ReasoningEffort {
+    type Err = String;
+
+    fn from_str(s: &str) -> std::result::Result<Self, Self::Err> {
+        Self::parse(s).ok_or_else(|| {
+            format!(
+                "invalid reasoning effort '{s}': expected one of off, minimal, low, medium, high"
+            )
+        })
+    }
+}
+
 /// Optional sampling controls shared by every wire.
 ///
 /// Unset fields are omitted from the request, so a race that does not pass
 /// them measures the provider default — the same request earlier versions
 /// sent. Set fields are encoded per wire (`top_p` vs Cohere's `p` vs native
 /// Ollama's `options`, a system message vs Anthropic's `system` field vs
-/// Gemini's `systemInstruction`).
+/// Gemini's `systemInstruction`, and per-wire reasoning/thinking controls).
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct Sampling {
     /// Passed through as `temperature` where the wire has one.
@@ -58,9 +138,21 @@ pub struct Sampling {
     /// schemas; Anthropic has no schema-less `json_object` mode) wires;
     /// Bedrock and Mock ignore it.
     pub json_output: Option<JsonOutput>,
+    /// Reasoning effort level (`off`, `minimal`, `low`, `medium`, `high`).
+    /// Encoded natively on OpenAI Chat, OpenAI Responses, Anthropic, Gemini,
+    /// Vertex, Bedrock (Claude), and native Ollama; ignored by Cohere and Mock.
+    pub reasoning_effort: Option<ReasoningEffort>,
+    /// Explicit thinking token budget (`0` disables thinking where supported).
+    /// Encoded natively on Anthropic, Bedrock (Claude), Gemini, and Vertex;
+    /// mapped to disable (`0`) or boolean enable on Ollama, and disable (`0`)
+    /// on OpenAI wires.
+    pub thinking_budget: Option<u64>,
 }
 
 impl Sampling {
+    /// Upper bound accepted for [`Self::thinking_budget`].
+    pub const MAX_THINKING_BUDGET: u64 = 1_000_000;
+
     /// `true` when every control is unset or the system prompt is blank.
     #[must_use]
     pub fn is_unset(&self) -> bool {
@@ -69,13 +161,17 @@ impl Sampling {
             && self.seed.is_none()
             && self.system.as_deref().is_none_or(str::is_empty)
             && self.json_output.is_none()
+            && self.reasoning_effort.is_none()
+            && self.thinking_budget.is_none()
     }
 
     /// Rejects values no major provider will accept.
     ///
     /// Temperature uses the OpenAI/Gemini range `0.0..=2.0`. Anthropic's
     /// tighter `0..=1` is left to the provider, which answers HTTP 400
-    /// with its own message. `top_p` is `0.0..=1.0`.
+    /// with its own message. `top_p` is `0.0..=1.0`. `thinking_budget` is
+    /// capped at [`Self::MAX_THINKING_BUDGET`] and must not contradict
+    /// `reasoning_effort`.
     pub fn checked(self) -> std::result::Result<Self, String> {
         if let Some(t) = self.temperature {
             if !t.is_finite() || !(0.0..=2.0).contains(&t) {
@@ -108,6 +204,21 @@ impl Sampling {
             {
                 return Err(format!(
                     "response schema exceeds {MAX_RESPONSE_SCHEMA_BYTES} bytes"
+                ));
+            }
+        }
+        if let Some(budget) = self.thinking_budget {
+            if budget > Self::MAX_THINKING_BUDGET {
+                return Err(format!(
+                    "thinking_budget exceeds maximum of {} tokens, got {budget}",
+                    Self::MAX_THINKING_BUDGET
+                ));
+            }
+        }
+        if let (Some(effort), Some(budget)) = (self.reasoning_effort, self.thinking_budget) {
+            if effort.conflicts_with_budget(budget) {
+                return Err(format!(
+                    "reasoning_effort '{effort}' conflicts with thinking_budget {budget}"
                 ));
             }
         }
@@ -610,6 +721,11 @@ async fn check_status(spec: &ProviderSpec, resp: reqwest::Response) -> Result<re
             spec.id
         ));
     }
+    if status.as_u16() == 400 && body.contains("budget_tokens") {
+        body.push_str(
+            " — Anthropic/Bedrock require --max-tokens > --thinking-budget (and budget >= 1024)",
+        );
+    }
     Err(Error::Http {
         provider: spec.id.to_string(),
         status: status.as_u16(),
@@ -765,6 +881,111 @@ mod tests {
             seed: Some(7),
             system: Some("Be brief.".into()),
             json_output: None,
+            reasoning_effort: None,
+            thinking_budget: None,
+        }
+    }
+
+    #[test]
+    fn reasoning_effort_parse_display_from_str_and_budget_conflicts() {
+        let cases = [
+            (ReasoningEffort::Off, "off", "OFF"),
+            (ReasoningEffort::Minimal, "minimal", "MiNiMaL"),
+            (ReasoningEffort::Low, "low", "Low"),
+            (ReasoningEffort::Medium, "medium", "MEDIUM"),
+            (ReasoningEffort::High, "high", "HiGh"),
+        ];
+        for (variant, canonical, mixed) in cases {
+            assert_eq!(variant.as_str(), canonical);
+            assert_eq!(variant.to_string(), canonical);
+            assert_eq!(ReasoningEffort::parse(canonical), Some(variant));
+            assert_eq!(ReasoningEffort::parse(mixed), Some(variant));
+            assert_eq!(mixed.parse::<ReasoningEffort>(), Ok(variant));
+        }
+        assert_eq!(ReasoningEffort::parse("none"), None);
+        assert_eq!(ReasoningEffort::parse(""), None);
+        assert!("ultra".parse::<ReasoningEffort>().is_err());
+
+        // Conflicts: Off contradicts > 0; non-Off contradicts 0.
+        assert!(!ReasoningEffort::Off.conflicts_with_budget(0));
+        assert!(ReasoningEffort::Off.conflicts_with_budget(1));
+        assert!(ReasoningEffort::Off.conflicts_with_budget(1024));
+        for active in [
+            ReasoningEffort::Minimal,
+            ReasoningEffort::Low,
+            ReasoningEffort::Medium,
+            ReasoningEffort::High,
+        ] {
+            assert!(active.conflicts_with_budget(0));
+            assert!(!active.conflicts_with_budget(1));
+            assert!(!active.conflicts_with_budget(2048));
+        }
+    }
+
+    #[test]
+    fn sampling_is_unset_distinguishes_explicit_disable_from_unset() {
+        assert!(Sampling::default().is_unset());
+        let off = Sampling {
+            reasoning_effort: Some(ReasoningEffort::Off),
+            ..Sampling::default()
+        };
+        assert!(!off.is_unset(), "Some(Off) must not be treated as unset");
+
+        let zero_budget = Sampling {
+            thinking_budget: Some(0),
+            ..Sampling::default()
+        };
+        assert!(
+            !zero_budget.is_unset(),
+            "Some(0) thinking_budget must not be treated as unset"
+        );
+    }
+
+    #[test]
+    fn sampling_checked_validates_thinking_budget_and_effort_conflicts() {
+        let valid_off = Sampling {
+            reasoning_effort: Some(ReasoningEffort::Off),
+            thinking_budget: Some(0),
+            ..Sampling::default()
+        };
+        assert!(valid_off.checked().is_ok());
+
+        let valid_max = Sampling {
+            reasoning_effort: Some(ReasoningEffort::High),
+            thinking_budget: Some(Sampling::MAX_THINKING_BUDGET),
+            ..Sampling::default()
+        };
+        assert!(valid_max.checked().is_ok());
+
+        let over_max = Sampling {
+            thinking_budget: Some(Sampling::MAX_THINKING_BUDGET + 1),
+            ..Sampling::default()
+        };
+        let err = over_max.checked().expect_err("budget over cap must fail");
+        assert!(err.contains("thinking_budget"), "{err}");
+
+        let off_with_positive = Sampling {
+            reasoning_effort: Some(ReasoningEffort::Off),
+            thinking_budget: Some(1024),
+            ..Sampling::default()
+        };
+        assert!(off_with_positive.checked().is_err());
+
+        for active in [
+            ReasoningEffort::Minimal,
+            ReasoningEffort::Low,
+            ReasoningEffort::Medium,
+            ReasoningEffort::High,
+        ] {
+            let active_with_zero = Sampling {
+                reasoning_effort: Some(active),
+                thinking_budget: Some(0),
+                ..Sampling::default()
+            };
+            assert!(
+                active_with_zero.checked().is_err(),
+                "{active:?} + budget 0 must fail"
+            );
         }
     }
 
