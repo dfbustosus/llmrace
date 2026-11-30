@@ -23,6 +23,9 @@ pub struct JsonReportOptions<'a> {
     pub regression: Option<&'a serde_json::Value>,
     /// Optional total USD spent on LLM-as-judge calls; omitted when `None`.
     pub judge_cost_usd: Option<f64>,
+    /// Optional declarative SLO evaluation breaches stamped under `"slo_breaches"`.
+    /// Omitted when `None`; emits `[]` when an SLO policy passed with zero breaches.
+    pub slo_breaches: Option<&'a [crate::gates::SloBreach]>,
 }
 
 /// JSON object of the sampling controls that were set, suitable for
@@ -386,6 +389,9 @@ pub fn render_json_report(
         if let Some(judge_cost) = opts.judge_cost_usd.filter(|v| v.is_finite() && *v >= 0.0) {
             map.insert("judge_cost_usd".to_string(), serde_json::json!(judge_cost));
         }
+        if let Some(breaches) = opts.slo_breaches {
+            map.insert("slo_breaches".to_string(), serde_json::json!(breaches));
+        }
     }
     serde_json::to_string_pretty(&doc).unwrap_or_default()
 }
@@ -538,6 +544,7 @@ mod tests {
                 experiment: Some((&bench, &variants_borrowed)),
                 regression: Some(&verdict),
                 judge_cost_usd: None,
+                slo_breaches: None,
             },
         );
 
@@ -587,6 +594,10 @@ mod tests {
         assert!(
             !obj.contains_key("measurement_version"),
             "must not emit measurement_version without experiment"
+        );
+        assert!(
+            !obj.contains_key("slo_breaches"),
+            "must not emit slo_breaches when None"
         );
     }
 
@@ -828,5 +839,57 @@ mod tests {
         let no_judge_cost = render_json_report(&[], "hi", 1, 64, &JsonReportOptions::default());
         let doc2: serde_json::Value = serde_json::from_str(&no_judge_cost).expect("valid json");
         assert!(doc2.get("judge_cost_usd").is_none());
+    }
+
+    #[test]
+    fn json_report_surfaces_slo_breaches_and_schema_defines_it() {
+        let passed_raw = render_json_report(
+            &[],
+            "hi",
+            1,
+            32,
+            &JsonReportOptions {
+                slo_breaches: Some(&[]),
+                ..JsonReportOptions::default()
+            },
+        );
+        let passed_doc: serde_json::Value = serde_json::from_str(&passed_raw).expect("valid json");
+        assert_eq!(passed_doc["slo_breaches"], serde_json::json!([]));
+
+        let breach = crate::gates::SloBreach {
+            name: "openai".into(),
+            model: "gpt-4o-mini".into(),
+            metric: "max_ttfb_p95_ms".into(),
+            observed: Some(610.0),
+            threshold: 500.0,
+            detail: "610.0 ms exceeds max 500.0 ms".into(),
+        };
+        let failed_raw = render_json_report(
+            &[],
+            "hi",
+            1,
+            32,
+            &JsonReportOptions {
+                slo_breaches: Some(std::slice::from_ref(&breach)),
+                ..JsonReportOptions::default()
+            },
+        );
+        let failed_doc: serde_json::Value = serde_json::from_str(&failed_raw).expect("valid json");
+        assert_eq!(failed_doc["slo_breaches"][0]["name"], "openai");
+        assert_eq!(failed_doc["slo_breaches"][0]["model"], "gpt-4o-mini");
+        assert_eq!(failed_doc["slo_breaches"][0]["metric"], "max_ttfb_p95_ms");
+        assert_eq!(failed_doc["slo_breaches"][0]["observed"], 610.0);
+        assert_eq!(failed_doc["slo_breaches"][0]["threshold"], 500.0);
+        assert_eq!(
+            failed_doc["slo_breaches"][0]["detail"],
+            "610.0 ms exceeds max 500.0 ms"
+        );
+
+        let schema: serde_json::Value =
+            serde_json::from_str(&crate::schema::race_report_schema()).expect("valid schema json");
+        let item = &schema["properties"]["slo_breaches"]["items"];
+        assert_eq!(item["additionalProperties"], false);
+        assert!(item["properties"].get("observed").is_some());
+        assert!(item["properties"].get("threshold").is_some());
     }
 }
