@@ -21,6 +21,8 @@ pub struct JsonReportOptions<'a> {
     pub experiment: Option<(&'a crate::bench::BenchConfig, &'a [(&'a str, &'a str)])>,
     /// Optional regression gate verdict stamped under `"regression"`.
     pub regression: Option<&'a serde_json::Value>,
+    /// Optional total USD spent on LLM-as-judge calls; omitted when `None`.
+    pub judge_cost_usd: Option<f64>,
 }
 
 /// JSON object of the sampling controls that were set, suitable for
@@ -335,6 +337,11 @@ pub fn render_json_report(
                 None => serde_json::Value::Null,
             };
             value["task_pass_rate"] = serde_json::json!(s.task_rate());
+            value["cost_per_pass_usd"] = serde_json::json!(s.cost_per_pass_usd());
+            value["tool_selection_rate"] = serde_json::json!(s.tool_selection_rate());
+            value["judge_score"] = serde_json::json!(s.mean_judge_score());
+            value["judge_pass_rate"] = serde_json::json!(s.judge_pass_rate());
+            value["judge_errors"] = serde_json::json!(s.judge_errors);
             value["ttft_ms"] = serde_json::json!(s.mean_ttfb_ms());
             value["tpot_p50_ms"] = serde_json::json!(tpot.map(|(p50, _)| p50));
             value["tpot_p95_ms"] = serde_json::json!(tpot.map(|(_, p95)| p95));
@@ -375,6 +382,9 @@ pub fn render_json_report(
         }
         if let Some(regression) = opts.regression {
             apply_regression(map, regression);
+        }
+        if let Some(judge_cost) = opts.judge_cost_usd.filter(|v| v.is_finite() && *v >= 0.0) {
+            map.insert("judge_cost_usd".to_string(), serde_json::json!(judge_cost));
         }
     }
     serde_json::to_string_pretty(&doc).unwrap_or_default()
@@ -527,6 +537,7 @@ mod tests {
                 sampling: Some(&sampling),
                 experiment: Some((&bench, &variants_borrowed)),
                 regression: Some(&verdict),
+                judge_cost_usd: None,
             },
         );
 
@@ -748,5 +759,74 @@ mod tests {
         assert!(schema["properties"]["providers"]["items"]["properties"]
             .get("achieved_rps")
             .is_some());
+    }
+
+    #[test]
+    fn json_report_surfaces_cost_per_pass_tool_selection_and_judge_fields() {
+        let mut book = crate::cost::PriceBook::new();
+        book.insert(
+            "p/m",
+            crate::cost::TokenRates {
+                input: 1.0,
+                output: 2.0,
+                cache_read: None,
+                cache_write: None,
+                cache_write_1h: None,
+            },
+        );
+        let lane = LaneSummary {
+            name: "p".into(),
+            model: "m".into(),
+            concurrency: 1,
+            price_book: Some(book),
+            judge_errors: 1,
+            runs: vec![RunMetrics {
+                total_ms: 100.0,
+                ttfb_ms: 20.0,
+                tokens: 500,
+                prompt_tokens: 1_000,
+                tool_name: Some("get_weather".into()),
+                tool_selected_ok: Some(true),
+                task_ok: Some(true),
+                judge_pass: Some(true),
+                judge_score: Some(0.95),
+                judge_reason: Some("Accurate".into()),
+                response_text: Some("SECRET_INTERNAL_RESPONSE_NEVER_SERIALIZED".into()),
+                ..RunMetrics::default()
+            }],
+            ..LaneSummary::default()
+        };
+        let raw = render_json_report(
+            &[lane],
+            "hi",
+            1,
+            64,
+            &JsonReportOptions {
+                judge_cost_usd: Some(0.0012),
+                ..JsonReportOptions::default()
+            },
+        );
+        assert!(
+            !raw.contains("SECRET_INTERNAL_RESPONSE_NEVER_SERIALIZED"),
+            "response_text must never serialize to JSON"
+        );
+        let doc: serde_json::Value = serde_json::from_str(&raw).expect("valid json");
+        assert_eq!(doc["judge_cost_usd"].as_f64(), Some(0.0012));
+        let p = &doc["providers"][0];
+        assert!((p["cost_per_pass_usd"].as_f64().expect("cpp") - 0.002).abs() < 1e-12);
+        assert_eq!(p["tool_selection_rate"].as_f64(), Some(1.0));
+        assert_eq!(p["judge_score"].as_f64(), Some(0.95));
+        assert_eq!(p["judge_pass_rate"].as_f64(), Some(1.0));
+        assert_eq!(p["judge_errors"].as_u64(), Some(1));
+        assert_eq!(p["runs"][0]["tool_name"], "get_weather");
+        assert_eq!(p["runs"][0]["tool_selected_ok"], true);
+        assert_eq!(p["runs"][0]["judge_pass"], true);
+        assert_eq!(p["runs"][0]["judge_score"], 0.95);
+        assert_eq!(p["runs"][0]["judge_reason"], "Accurate");
+
+        // Omitting judge_cost_usd omits the key entirely
+        let no_judge_cost = render_json_report(&[], "hi", 1, 64, &JsonReportOptions::default());
+        let doc2: serde_json::Value = serde_json::from_str(&no_judge_cost).expect("valid json");
+        assert!(doc2.get("judge_cost_usd").is_none());
     }
 }
