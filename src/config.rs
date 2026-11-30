@@ -139,6 +139,12 @@ pub struct Profile {
     /// Path to a JSON Schema file for structured output.
     #[serde(default)]
     pub response_schema: Option<String>,
+    /// Unified reasoning effort tier (`off`, `minimal`, `low`, `medium`, `high`).
+    #[serde(default)]
+    pub reasoning_effort: Option<String>,
+    /// Explicit thinking token budget (`0` disables thinking where supported).
+    #[serde(default)]
+    pub thinking_budget: Option<u64>,
     /// Path to a shared JSONL workload file.
     #[serde(default)]
     pub workload: Option<String>,
@@ -530,6 +536,33 @@ fn validate_profile(name: &str, p: &Profile) -> Result<()> {
             )));
         }
     }
+    let parsed_effort = match p.reasoning_effort.as_deref() {
+        None => None,
+        Some(raw) => match crate::provider::ReasoningEffort::parse(raw) {
+            Some(effort) => Some(effort),
+            None => {
+                return Err(Error::Config(format!(
+                    "profile '{name}': invalid reasoning_effort '{raw}' (expected off, minimal, low, medium, or high)"
+                )));
+            }
+        },
+    };
+    if let Some(budget) = p.thinking_budget {
+        if budget > crate::provider::Sampling::MAX_THINKING_BUDGET {
+            return Err(Error::Config(format!(
+                "profile '{name}': thinking_budget must be at most {}, got {budget}",
+                crate::provider::Sampling::MAX_THINKING_BUDGET
+            )));
+        }
+        if let Some(effort) = parsed_effort {
+            if effort.conflicts_with_budget(budget) {
+                return Err(Error::Config(format!(
+                    "profile '{name}': reasoning_effort '{}' conflicts with thinking_budget {budget}",
+                    effort.as_str()
+                )));
+            }
+        }
+    }
     Ok(())
 }
 
@@ -856,5 +889,61 @@ mod tests {
             ..input
         };
         assert!(build_custom_provider_spec(&bad_count).is_err());
+    }
+
+    #[test]
+    fn profile_validation_checks_reasoning_effort_and_thinking_budget() {
+        let valid = Config::from_toml_str(
+            r#"
+            [profiles.think]
+            reasoning_effort = "high"
+            thinking_budget = 2048
+
+            [profiles.disabled]
+            reasoning_effort = "off"
+            thinking_budget = 0
+
+            [profiles.cap]
+            thinking_budget = 1000000
+            "#,
+        )
+        .unwrap();
+        let think = valid.profile("think").unwrap();
+        assert_eq!(think.reasoning_effort.as_deref(), Some("high"));
+        assert_eq!(think.thinking_budget, Some(2048));
+        let disabled = valid.profile("disabled").unwrap();
+        assert_eq!(disabled.reasoning_effort.as_deref(), Some("off"));
+        assert_eq!(disabled.thinking_budget, Some(0));
+        assert_eq!(
+            valid.profile("cap").unwrap().thinking_budget,
+            Some(1_000_000)
+        );
+
+        for (bad_toml, expected_substr) in [
+            (
+                "[profiles.p]\nreasoning_effort = \"turbo\"\n",
+                "invalid reasoning_effort 'turbo'",
+            ),
+            (
+                "[profiles.p]\nthinking_budget = 1000001\n",
+                "thinking_budget",
+            ),
+            (
+                "[profiles.p]\nreasoning_effort = \"off\"\nthinking_budget = 1024\n",
+                "conflicts with thinking_budget",
+            ),
+            (
+                "[profiles.p]\nreasoning_effort = \"high\"\nthinking_budget = 0\n",
+                "conflicts with thinking_budget",
+            ),
+        ] {
+            let err = Config::from_toml_str(bad_toml)
+                .expect_err(&format!("must reject:\n{bad_toml}"))
+                .to_string();
+            assert!(
+                err.contains(expected_substr),
+                "expected '{expected_substr}' in '{err}'"
+            );
+        }
     }
 }
