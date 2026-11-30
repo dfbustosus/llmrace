@@ -60,6 +60,16 @@ warmup = 1
 # One retry keeps transient blips from failing the gate.
 retries = 1
 
+# Quality + cost-efficiency eval: LLM-as-judge grading ranked by cost per correct answer ($/pass).
+[profiles.eval]
+providers = ["openai", "anthropic", "gemini"]
+prompt = "Explain idempotency keys in REST APIs in three concise sentences."
+runs = 5
+warmup = 1
+judge = "openai=gpt-4o-mini"
+rubric = "Must accurately define idempotency keys, explain retry safety for non-idempotent requests, and stay within three sentences."
+weights = "ttfb=20,tps=20,p95=10,task=25,cost_per_pass=25"
+
 # Custom providers / enterprise gateways (opt-in: race by name, e.g. `llmrace azure gateway`).
 # Prefer `header_envs` over `headers` for secret values so credentials stay out of `llmrace.toml`.
 #
