@@ -2354,3 +2354,298 @@ max_in_flight = 4
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn judge_pass_fail_error_and_cost_per_pass_cli_reports() {
+    let dir = unique_temp_dir("judge-cli");
+
+    // 1. Passing judge + priced mock lane -> $/pass + Judge: + experiment manifest.
+    let pass_md = dir.join("pass.md");
+    let pass_out = Command::new(env!("CARGO_BIN_EXE_llmrace"))
+        .current_dir(&dir)
+        .args([
+            "mock=mock-fast",
+            "--no-tui",
+            "--warmup",
+            "0",
+            "--runs",
+            "2",
+            "--judge",
+            "mock",
+            "--rubric",
+            "Must contain text",
+            "--price",
+            "mock/mock-fast=10:20",
+            "--json",
+            "--out",
+        ])
+        .arg(&pass_md)
+        .output()
+        .expect("spawn llmrace --judge mock");
+    assert!(
+        pass_out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&pass_out.stderr)
+    );
+    let pass_md_text = std::fs::read_to_string(&pass_md).expect("read pass.md");
+    assert!(
+        pass_md_text.contains("$/pass"),
+        "missing $/pass column:\n{pass_md_text}"
+    );
+    assert!(
+        pass_md_text.contains("Judge:"),
+        "missing Judge: footer:\n{pass_md_text}"
+    );
+    let pass_doc: serde_json::Value = serde_json::from_str(
+        &std::fs::read_to_string(pass_md.with_extension("json")).expect("read pass.json"),
+    )
+    .expect("parse pass.json");
+    assert_eq!(pass_doc["experiment"]["judge_provider"], "mock");
+    assert_eq!(pass_doc["experiment"]["judge_model"], "mock-1");
+    let rubric_sha = pass_doc["experiment"]["rubric_sha256"]
+        .as_str()
+        .expect("rubric_sha256 string");
+    assert_eq!(rubric_sha.len(), 64, "rubric_sha256={rubric_sha}");
+    let p = &pass_doc["providers"][0];
+    assert_eq!(p["judge_score"], 1.0);
+    assert_eq!(p["judge_pass_rate"], 1.0);
+    assert_eq!(p["judge_errors"], 0);
+    assert_eq!(p["task_pass_rate"], 1.0);
+    let cpp = p["cost_per_pass_usd"].as_f64().expect("cost_per_pass_usd");
+    assert!(cpp > 0.0, "expected cost_per_pass_usd > 0.0, got {cpp}");
+
+    // 2. Failing judge -> judge_pass_rate == 0.0, task_pass_rate == 0.0, cost_per_pass_usd == null.
+    let fail_md = dir.join("fail.md");
+    let fail_out = Command::new(env!("CARGO_BIN_EXE_llmrace"))
+        .current_dir(&dir)
+        .args([
+            "mock=mock-fast",
+            "--no-tui",
+            "--warmup",
+            "0",
+            "--runs",
+            "2",
+            "--judge",
+            "mock=mock-fail",
+            "--rubric",
+            "strict",
+            "--price",
+            "mock/mock-fast=10:20",
+            "--json",
+            "--out",
+        ])
+        .arg(&fail_md)
+        .output()
+        .expect("spawn llmrace --judge mock=mock-fail");
+    assert!(
+        fail_out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&fail_out.stderr)
+    );
+    let fail_doc: serde_json::Value = serde_json::from_str(
+        &std::fs::read_to_string(fail_md.with_extension("json")).expect("read fail.json"),
+    )
+    .expect("parse fail.json");
+    let fp = &fail_doc["providers"][0];
+    assert_eq!(fp["judge_pass_rate"], 0.0);
+    assert_eq!(fp["task_pass_rate"], 0.0);
+    assert!(
+        fp["cost_per_pass_usd"].is_null(),
+        "zero-pass lane must have null cost_per_pass_usd: {fp}"
+    );
+
+    // 3. Erroring judge -> fail-closed judge_errors == 2, task_pass_rate == 0.0.
+    let err_md = dir.join("err.md");
+    let err_out = Command::new(env!("CARGO_BIN_EXE_llmrace"))
+        .current_dir(&dir)
+        .args([
+            "mock",
+            "--no-tui",
+            "--warmup",
+            "0",
+            "--runs",
+            "2",
+            "--judge",
+            "mock=mock-error",
+            "--rubric",
+            "strict",
+            "--json",
+            "--out",
+        ])
+        .arg(&err_md)
+        .output()
+        .expect("spawn llmrace --judge mock=mock-error");
+    assert!(
+        err_out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&err_out.stderr)
+    );
+    let err_doc: serde_json::Value = serde_json::from_str(
+        &std::fs::read_to_string(err_md.with_extension("json")).expect("read err.json"),
+    )
+    .expect("parse err.json");
+    let ep = &err_doc["providers"][0];
+    assert_eq!(ep["judge_errors"], 2);
+    assert_eq!(ep["task_pass_rate"], 0.0);
+
+    // 4. --weights cost_per_pass=30 runs cleanly and produces valid JSON report.
+    let wt_md = dir.join("weights.md");
+    let wt_out = Command::new(env!("CARGO_BIN_EXE_llmrace"))
+        .current_dir(&dir)
+        .args([
+            "mock=a",
+            "mock=b",
+            "--no-tui",
+            "--warmup",
+            "0",
+            "--runs",
+            "1",
+            "--winner",
+            "--weights",
+            "cost_per_pass=30",
+            "--json",
+            "--out",
+        ])
+        .arg(&wt_md)
+        .output()
+        .expect("spawn llmrace --weights cost_per_pass=30");
+    assert!(
+        wt_out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&wt_out.stderr)
+    );
+    let wt_doc: serde_json::Value = serde_json::from_str(
+        &std::fs::read_to_string(wt_md.with_extension("json")).expect("read weights.json"),
+    )
+    .expect("parse weights.json");
+    assert_eq!(wt_doc["tool"], "llmrace");
+
+    // 5. Unjudged closed-loop race omits judge_* keys from experiment and judge_cost_usd top-level.
+    let plain_exp = wt_doc["experiment"].as_object().expect("experiment object");
+    assert!(!plain_exp.contains_key("judge_provider"));
+    assert!(!plain_exp.contains_key("judge_model"));
+    assert!(!plain_exp.contains_key("rubric_sha256"));
+    let plain_root = wt_doc.as_object().expect("root object");
+    assert!(!plain_root.contains_key("judge_cost_usd"));
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn judge_and_multi_tool_cli_reject_invalid_inputs() {
+    let dir = unique_temp_dir("judge-invalid-cli");
+
+    let both_tools_path = dir.join("both_tools.jsonl");
+    std::fs::write(
+        &both_tools_path,
+        r#"{"id":"bad1","prompt":"hi","tool":{"name":"a","description":"a","parameters":{"type":"object"}},"tools":[{"name":"b","description":"b","parameters":{"type":"object"}}],"expect_tool":"b"}"#,
+    )
+    .expect("write both_tools.jsonl");
+
+    let missing_expect_path = dir.join("missing_expect.jsonl");
+    std::fs::write(
+        &missing_expect_path,
+        r#"{"id":"bad2","prompt":"hi","tools":[{"name":"a","description":"a","parameters":{"type":"object"}},{"name":"b","description":"b","parameters":{"type":"object"}}]}"#,
+    )
+    .expect("write missing_expect.jsonl");
+
+    let both_str = both_tools_path.to_str().expect("utf8 path");
+    let missing_str = missing_expect_path.to_str().expect("utf8 path");
+
+    let cases: &[(&str, &[&str])] = &[
+        (
+            "judge without rubric",
+            &[
+                "mock", "--no-tui", "--warmup", "0", "-n", "1", "--judge", "mock",
+            ],
+        ),
+        (
+            "judge with --ramp",
+            &[
+                "mock", "--no-tui", "--ramp", "1,2", "--judge", "mock", "--rubric", "ok",
+            ],
+        ),
+        (
+            "judge with --ramp-rps",
+            &[
+                "mock",
+                "--no-tui",
+                "--ramp-rps",
+                "10,20",
+                "--judge",
+                "mock",
+                "--rubric",
+                "ok",
+            ],
+        ),
+        (
+            "judge with --watch",
+            &[
+                "mock", "--no-tui", "--watch", "--judge", "mock", "--rubric", "ok",
+            ],
+        ),
+        (
+            "rubric without judge",
+            &[
+                "mock", "--no-tui", "--warmup", "0", "-n", "1", "--rubric", "x",
+            ],
+        ),
+        (
+            "unknown judge provider",
+            &[
+                "mock",
+                "--no-tui",
+                "--warmup",
+                "0",
+                "-n",
+                "1",
+                "--judge",
+                "nonexistent-judge-provider",
+                "--rubric",
+                "x",
+            ],
+        ),
+        (
+            "workload tool and tools both set",
+            &[
+                "mock",
+                "--no-tui",
+                "--warmup",
+                "0",
+                "-n",
+                "1",
+                "--workload",
+                both_str,
+            ],
+        ),
+        (
+            "workload multi-tool without expect_tool",
+            &[
+                "mock",
+                "--no-tui",
+                "--warmup",
+                "0",
+                "-n",
+                "1",
+                "--workload",
+                missing_str,
+            ],
+        ),
+    ];
+
+    for (label, args) in cases {
+        let out = Command::new(env!("CARGO_BIN_EXE_llmrace"))
+            .current_dir(&dir)
+            .args(*args)
+            .output()
+            .expect("spawn llmrace invalid args");
+        assert!(
+            !out.status.success(),
+            "expected failure for {label}, stdout={}, stderr={}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
