@@ -3,8 +3,8 @@
 use super::collect::{race_collect, SignalGuard};
 use super::config::{resolve_model, RunConfig};
 use super::reports::{
-    export_metrics, load_regression, record_history, regression_gate, ttfb_gate,
-    write_reports_with_judge,
+    export_metrics, load_regression, record_history, regression_gate, slo_gate, ttfb_gate,
+    write_reports_full,
 };
 use anyhow::Result;
 use llmrace::bench::LaneSummary;
@@ -132,11 +132,16 @@ pub(crate) async fn run_race_with_stop(
     }
 
     let loaded = load_regression(&summaries, &cfg);
-    write_reports_with_judge(
+    let slo_breaches = cfg
+        .slo
+        .as_ref()
+        .map(|policy| llmrace::gates::evaluate_slo(&summaries, policy));
+    write_reports_full(
         &summaries,
         &cfg,
         loaded.as_ref().ok().and_then(|report| report.as_ref()),
         judge_cost_usd,
+        slo_breaches.as_deref(),
     )?;
     export_metrics(&summaries, &cfg).await?;
     if cfg.record {
@@ -161,20 +166,24 @@ pub(crate) async fn run_race_with_stop(
         }
     }
 
+    let mut gate_failed = false;
     // A run where every lane failed must exit non-zero: the TTFB and
     // baseline gates only judge successful lanes and would otherwise
     // pass over a total outage.
     if llmrace::gates::all_lanes_failed(&summaries) {
         eprintln!("\n✗ every provider failed — no metrics were measured");
-        return Ok((1, summaries));
+        gate_failed = true;
     }
 
     if !ttfb_gate(&summaries, &cfg) {
-        return Ok((1, summaries));
+        gate_failed = true;
+    }
+    if !slo_gate(slo_breaches.as_deref(), &cfg) {
+        gate_failed = true;
     }
     let regression = loaded?;
     if !regression_gate(regression.as_ref(), &cfg) {
-        return Ok((1, summaries));
+        gate_failed = true;
     }
-    Ok((0, summaries))
+    Ok((i32::from(gate_failed), summaries))
 }
