@@ -32,6 +32,19 @@ pub fn sarif_with_policy(
     max_ttfb: Option<f64>,
     fail_on_inconclusive: bool,
 ) -> String {
+    sarif_with_slo(summaries, regression, max_ttfb, fail_on_inconclusive, &[])
+}
+
+/// SARIF 2.1.0 output including baseline regressions, inconclusive policy,
+/// TTFB gate offenders, failed lanes, and declarative SLO breaches.
+#[must_use]
+pub fn sarif_with_slo(
+    summaries: &[LaneSummary],
+    regression: Option<(&RegressionReport, f64, bool)>,
+    max_ttfb: Option<f64>,
+    fail_on_inconclusive: bool,
+    slo_breaches: &[crate::gates::SloBreach],
+) -> String {
     let mut results: Vec<Value> = Vec::new();
 
     if let Some((report, threshold, require_significance)) = regression {
@@ -93,6 +106,22 @@ pub fn sarif_with_policy(
         }
     }
 
+    for breach in slo_breaches {
+        let message = if breach.model.is_empty() {
+            format!("{}: {} — {}", breach.name, breach.metric, breach.detail)
+        } else {
+            format!(
+                "{} ({}): {} — {}",
+                breach.name, breach.model, breach.metric, breach.detail
+            )
+        };
+        results.push(result(
+            "llmrace/slo-breach",
+            &message,
+            logical(&breach.name, None),
+        ));
+    }
+
     {
         for lane in summaries.iter().filter(|s| !s.successful()) {
             results.push(result(
@@ -140,6 +169,13 @@ pub fn sarif_with_policy(
                             "name": "TtfbGate",
                             "shortDescription": {
                                 "text": "Mean time to first token exceeded the gate"
+                            },
+                        },
+                        {
+                            "id": "llmrace/slo-breach",
+                            "name": "SloBreach",
+                            "shortDescription": {
+                                "text": "A lane breached a configured SLO threshold"
                             },
                         },
                         {
@@ -195,5 +231,37 @@ mod tests {
             0
         );
         assert_eq!(log["runs"][0]["tool"]["driver"]["name"], "llmrace");
+    }
+
+    #[test]
+    fn sarif_with_slo_registers_rule_and_emits_breach_results() {
+        let breach = crate::gates::SloBreach {
+            name: "openai".into(),
+            model: "gpt-4o-mini".into(),
+            metric: "max_ttfb_p95_ms".into(),
+            observed: Some(620.0),
+            threshold: 500.0,
+            detail: "620.0 ms exceeds max 500.0 ms".into(),
+        };
+        let raw = sarif_with_slo(&[], None, None, false, &[breach]);
+        let log: Value = serde_json::from_str(&raw).expect("valid sarif json");
+        let rules = log["runs"][0]["tool"]["driver"]["rules"]
+            .as_array()
+            .expect("rules array");
+        assert!(
+            rules.iter().any(|r| r["id"] == "llmrace/slo-breach"),
+            "missing llmrace/slo-breach rule: {rules:?}"
+        );
+        let results = log["runs"][0]["results"].as_array().expect("results array");
+        assert_eq!(results.len(), 1);
+        assert_eq!(results[0]["ruleId"], "llmrace/slo-breach");
+        assert_eq!(
+            results[0]["message"]["text"],
+            "openai (gpt-4o-mini): max_ttfb_p95_ms — 620.0 ms exceeds max 500.0 ms"
+        );
+        assert_eq!(
+            results[0]["locations"][0]["logicalLocations"][0]["fullyQualifiedName"],
+            "openai"
+        );
     }
 }
