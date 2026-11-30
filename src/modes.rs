@@ -383,6 +383,8 @@ pub(crate) async fn run_suite(
     // Shared race configuration, built once by the same builder the race
     // path uses. Entries clone it and override what they define.
     let mut base_cli = cli.clone();
+    base_cli.judge = None;
+    base_cli.rubric = None;
     if base_cli.providers.is_empty() {
         base_cli.providers = suite
             .suites
@@ -499,6 +501,10 @@ pub(crate) async fn run_suite(
         cfg.bench.duration_secs = None;
         cfg.bench.arrival_mode = llmrace::bench::ArrivalMode::ClosedLoop;
         cfg.bench.max_in_flight = None;
+        cfg.bench.rubric = None;
+        cfg.bench.judge_provider = None;
+        cfg.bench.judge_model = None;
+        cfg.judge = None;
         cfg.sweep = entry.sweep.clone();
         cfg.ramp = None;
         cfg.ramp_rps = None;
