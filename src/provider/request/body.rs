@@ -2,9 +2,9 @@
 //!
 //! No credentials, no headers, and no network I/O happen here.
 
-use super::{CompletionRequest, JsonOutput, ReasoningEffort, Sampling};
+use super::{CompletionRequest, JsonOutput, PromptCache, ReasoningEffort, Sampling};
 use crate::provider::spec::{ProviderSpec, Wire};
-use serde_json::json;
+use serde_json::{json, Value};
 
 /// JSON body for one completion. Pure: no credentials, no I/O.
 pub(super) fn build_body(spec: &ProviderSpec, req: &CompletionRequest<'_>) -> serde_json::Value {
@@ -86,6 +86,7 @@ pub(super) fn build_body(spec: &ProviderSpec, req: &CompletionRequest<'_>) -> se
             },
         );
     }
+    apply_prompt_cache(&mut body, spec, req);
     body
 }
 
@@ -407,6 +408,173 @@ fn prepend_system_message(body: &mut serde_json::Value, system: Option<&str>) {
     }
 }
 
+/// Attaches native prompt-caching breakpoints or routing keys after messages,
+/// sampling, JSON output, and tool definitions are already encoded.
+fn apply_prompt_cache(body: &mut Value, spec: &ProviderSpec, req: &CompletionRequest<'_>) {
+    let Some(cache) = req.sampling.prompt_cache else {
+        return;
+    };
+    match spec.wire {
+        Wire::Anthropic => apply_anthropic_prompt_cache(body, cache),
+        Wire::Bedrock => apply_bedrock_prompt_cache(body, req.model, cache),
+        Wire::OpenAiCompat if *spec.id == *"openai" => {
+            body["prompt_cache_key"] = json!(openai_prompt_cache_key(body, req));
+        }
+        Wire::OpenAiResponses => {
+            body["prompt_cache_key"] = json!(openai_prompt_cache_key(body, req));
+        }
+        Wire::OpenAiCompat
+        | Wire::Gemini
+        | Wire::Vertex
+        | Wire::Cohere
+        | Wire::Ollama
+        | Wire::Mock => {}
+    }
+}
+
+fn apply_anthropic_prompt_cache(body: &mut Value, cache: PromptCache) {
+    let cc = match cache {
+        PromptCache::Ephemeral5m => json!({"type": "ephemeral"}),
+        PromptCache::Ephemeral1h => json!({"type": "ephemeral", "ttl": "1h"}),
+    };
+    let mut placed = false;
+    if let Some(sys_val) = body.get_mut("system") {
+        if let Some(s) = sys_val
+            .as_str()
+            .filter(|s| !s.trim().is_empty())
+            .map(str::to_owned)
+        {
+            *sys_val = json!([{"type": "text", "text": s, "cache_control": cc}]);
+            placed = true;
+        }
+    }
+    if let Some(tools) = body.get_mut("tools").and_then(Value::as_array_mut) {
+        if let Some(Value::Object(obj)) = tools.last_mut() {
+            obj.insert("cache_control".to_string(), cc.clone());
+            placed = true;
+        }
+    }
+    if !placed {
+        if let Some(messages) = body.get_mut("messages").and_then(Value::as_array_mut) {
+            for msg in messages.iter_mut().rev() {
+                let Some(content) = msg.get_mut("content") else {
+                    continue;
+                };
+                match content {
+                    Value::String(s) => {
+                        if !s.trim().is_empty() {
+                            let text = std::mem::take(s);
+                            *content = json!([{"type": "text", "text": text, "cache_control": cc}]);
+                            break;
+                        }
+                    }
+                    Value::Array(blocks) => {
+                        if let Some(Value::Object(block)) = blocks.iter_mut().rev().find(|b| {
+                            let Some(obj) = b.as_object() else {
+                                return false;
+                            };
+                            match obj.get("type").and_then(Value::as_str) {
+                                Some("text") => obj
+                                    .get("text")
+                                    .and_then(Value::as_str)
+                                    .is_some_and(|t| !t.trim().is_empty()),
+                                _ => true,
+                            }
+                        }) {
+                            block.insert("cache_control".to_string(), cc);
+                            break;
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+    }
+}
+
+fn apply_bedrock_prompt_cache(body: &mut Value, model: &str, cache: PromptCache) {
+    let cp = match cache {
+        PromptCache::Ephemeral5m => json!({"cachePoint": {"type": "default"}}),
+        PromptCache::Ephemeral1h if is_claude_model(model) => {
+            json!({"cachePoint": {"type": "default", "ttl": "1h"}})
+        }
+        PromptCache::Ephemeral1h => json!({"cachePoint": {"type": "default"}}),
+    };
+    let mut placed = false;
+    if let Some(system) = body.get_mut("system").and_then(Value::as_array_mut) {
+        let has_non_blank_text = system.iter().any(|b| {
+            b.get("text")
+                .and_then(Value::as_str)
+                .is_some_and(|t| !t.trim().is_empty())
+        });
+        if has_non_blank_text {
+            system.push(cp.clone());
+            placed = true;
+        }
+    }
+    if let Some(tools) = body
+        .get_mut("toolConfig")
+        .and_then(|tc| tc.get_mut("tools"))
+        .and_then(Value::as_array_mut)
+    {
+        if !tools.is_empty() {
+            tools.push(cp.clone());
+            placed = true;
+        }
+    }
+    if !placed {
+        if let Some(messages) = body.get_mut("messages").and_then(Value::as_array_mut) {
+            for msg in messages.iter_mut().rev() {
+                if let Some(content) = msg.get_mut("content").and_then(Value::as_array_mut) {
+                    let has_non_blank_text = content.iter().any(|b| {
+                        b.get("text")
+                            .and_then(Value::as_str)
+                            .is_some_and(|t| !t.trim().is_empty())
+                    });
+                    if has_non_blank_text {
+                        content.push(cp);
+                        break;
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn push_cache_field(out: &mut String, name: &str, value: &str) {
+    out.push_str(name);
+    out.push(' ');
+    out.push_str(&value.len().to_string());
+    out.push('\n');
+    out.push_str(value);
+    out.push('\n');
+}
+
+fn openai_prompt_cache_key(body: &Value, req: &CompletionRequest<'_>) -> String {
+    let mut preimage = String::new();
+    push_cache_field(&mut preimage, "domain", "llmrace-prompt-cache-v1");
+    push_cache_field(&mut preimage, "model", req.model);
+    let system = req
+        .sampling
+        .system
+        .as_deref()
+        .filter(|s| !s.trim().is_empty());
+    let tools = body.get("tools");
+    if system.is_some() || tools.is_some() {
+        push_cache_field(&mut preimage, "system", system.unwrap_or(""));
+        let tools_json = tools.map(Value::to_string).unwrap_or_default();
+        push_cache_field(&mut preimage, "tools", &tools_json);
+    } else if let Some(first) = req.messages.first() {
+        push_cache_field(&mut preimage, "prefix_role", first.role.as_str());
+        push_cache_field(&mut preimage, "prefix", &first.content);
+    } else {
+        push_cache_field(&mut preimage, "prefix", req.prompt);
+    }
+    let digest = crate::provider::sha256_hex(preimage.as_bytes());
+    let short = digest.get(..32).unwrap_or(&digest);
+    format!("llmrace-{short}")
+}
+
 /// OpenAI models that reject `max_tokens` and require
 /// `max_completion_tokens` (gpt-5 family and the o-series reasoning models).
 pub(super) fn requires_completion_tokens(model: &str) -> bool {
@@ -459,6 +627,7 @@ mod tests {
             json_output: None,
             reasoning_effort: None,
             thinking_budget: None,
+            prompt_cache: None,
         }
     }
 
@@ -1301,5 +1470,240 @@ mod tests {
         assert!(cohere.get("thinking").is_none(), "{cohere}");
         assert!(cohere.get("reasoning_effort").is_none(), "{cohere}");
         assert!(cohere.get("think").is_none(), "{cohere}");
+    }
+
+    #[test]
+    fn anthropic_prompt_cache_places_breakpoints_for_5m_and_1h() {
+        let spec = ProviderSpec::anthropic();
+
+        // System only -> array block with cache_control; messages stay plain string
+        let sys_5m = build_body(
+            &spec,
+            &req(
+                "claude-sonnet-4-5",
+                Sampling {
+                    system: Some("You are terse.".into()),
+                    prompt_cache: Some(PromptCache::Ephemeral5m),
+                    ..Sampling::default()
+                },
+            ),
+        );
+        assert_eq!(
+            sys_5m["system"],
+            json!([{"type": "text", "text": "You are terse.", "cache_control": {"type": "ephemeral"}}])
+        );
+        assert_eq!(sys_5m["messages"][0]["content"], "hi");
+
+        // System + tools with 1h -> both system and last tool carry ttl: "1h", messages untouched
+        let mut sys_tools_req = req(
+            "claude-sonnet-4-5",
+            Sampling {
+                system: Some("You are terse.".into()),
+                prompt_cache: Some(PromptCache::Ephemeral1h),
+                ..Sampling::default()
+            },
+        );
+        sys_tools_req.tools = true;
+        let sys_tools_1h = build_body(&spec, &sys_tools_req);
+        let cc_1h = json!({"type": "ephemeral", "ttl": "1h"});
+        assert_eq!(sys_tools_1h["system"][0]["cache_control"], cc_1h);
+        assert_eq!(sys_tools_1h["tools"][0]["cache_control"], cc_1h);
+        assert_eq!(sys_tools_1h["messages"][0]["content"], "hi");
+
+        // Tools only -> tool carries cache_control, system absent (never auto-vivified!)
+        let mut tools_only = req(
+            "claude-sonnet-4-5",
+            Sampling {
+                prompt_cache: Some(PromptCache::Ephemeral5m),
+                ..Sampling::default()
+            },
+        );
+        tools_only.tools = true;
+        let tools_body = build_body(&spec, &tools_only);
+        assert!(tools_body.get("system").is_none(), "{tools_body}");
+        assert_eq!(
+            tools_body["tools"][0]["cache_control"],
+            json!({"type": "ephemeral"})
+        );
+        assert_eq!(tools_body["messages"][0]["content"], "hi");
+
+        // Message fallback when neither system nor tools is present
+        let msg_fallback = build_body(
+            &spec,
+            &req(
+                "claude-sonnet-4-5",
+                Sampling {
+                    prompt_cache: Some(PromptCache::Ephemeral5m),
+                    ..Sampling::default()
+                },
+            ),
+        );
+        assert!(msg_fallback.get("system").is_none(), "{msg_fallback}");
+        assert_eq!(
+            msg_fallback["messages"][0]["content"],
+            json!([{"type": "text", "text": "hi", "cache_control": {"type": "ephemeral"}}])
+        );
+
+        // Blank system and blank message guard: no cache_control attached on empty text
+        let mut blank_req = req(
+            "claude-sonnet-4-5",
+            Sampling {
+                system: Some("   ".into()),
+                prompt_cache: Some(PromptCache::Ephemeral5m),
+                ..Sampling::default()
+            },
+        );
+        blank_req.prompt = "   ";
+        let blank_body = build_body(&spec, &blank_req);
+        assert_eq!(blank_body["system"], "   ");
+        assert_eq!(blank_body["messages"][0]["content"], "   ");
+    }
+
+    #[test]
+    fn bedrock_prompt_cache_handles_claude_vs_nova_ttl_and_fallbacks() {
+        let spec = ProviderSpec::bedrock();
+        let claude = "anthropic.claude-sonnet-4-5-20250929-v1:0";
+        let nova = "amazon.nova-pro-v1:0";
+
+        // Claude 1h with system + tools pushes cachePoint with ttl: "1h" to both; messages untouched
+        let mut claude_req = req(
+            claude,
+            Sampling {
+                system: Some("Long shared prefix.".into()),
+                prompt_cache: Some(PromptCache::Ephemeral1h),
+                ..Sampling::default()
+            },
+        );
+        claude_req.tools = true;
+        let claude_body = build_body(&spec, &claude_req);
+        let cp_1h = json!({"cachePoint": {"type": "default", "ttl": "1h"}});
+        assert_eq!(claude_body["system"][1], cp_1h);
+        assert_eq!(claude_body["toolConfig"]["tools"][1], cp_1h);
+        assert_eq!(
+            claude_body["messages"][0]["content"]
+                .as_array()
+                .map(Vec::len),
+            Some(1)
+        );
+
+        // Non-Claude (Nova) with 1h omits ttl and uses {"type": "default"}
+        let nova_req = req(
+            nova,
+            Sampling {
+                system: Some("Long shared prefix.".into()),
+                prompt_cache: Some(PromptCache::Ephemeral1h),
+                ..Sampling::default()
+            },
+        );
+        let nova_body = build_body(&spec, &nova_req);
+        assert_eq!(
+            nova_body["system"][1],
+            json!({"cachePoint": {"type": "default"}})
+        );
+
+        // Message fallback when no system/tools present
+        let fallback = build_body(
+            &spec,
+            &req(
+                claude,
+                Sampling {
+                    prompt_cache: Some(PromptCache::Ephemeral5m),
+                    ..Sampling::default()
+                },
+            ),
+        );
+        assert!(fallback.get("system").is_none(), "{fallback}");
+        assert_eq!(
+            fallback["messages"][0]["content"][1],
+            json!({"cachePoint": {"type": "default"}})
+        );
+
+        // Blank system and blank message guard
+        let mut blank_req = req(
+            claude,
+            Sampling {
+                system: Some("   ".into()),
+                prompt_cache: Some(PromptCache::Ephemeral5m),
+                ..Sampling::default()
+            },
+        );
+        blank_req.prompt = "   ";
+        let blank_body = build_body(&spec, &blank_req);
+        assert_eq!(blank_body["system"].as_array().map(Vec::len), Some(1));
+        assert_eq!(
+            blank_body["messages"][0]["content"]
+                .as_array()
+                .map(Vec::len),
+            Some(1)
+        );
+    }
+
+    #[test]
+    fn openai_prompt_cache_key_is_scoped_bounded_stable_and_leak_free() {
+        let secret_sys = "CONFIDENTIAL_SYSTEM_PROMPT_TEXT_9981";
+        let sampling_5m = Sampling {
+            system: Some(secret_sys.into()),
+            prompt_cache: Some(PromptCache::Ephemeral5m),
+            ..Sampling::default()
+        };
+
+        for spec in [ProviderSpec::openai(), ProviderSpec::openai_responses()] {
+            let mut r1 = req("gpt-4o-mini", sampling_5m.clone());
+            r1.prompt = "Question 1 about Rust";
+            let mut r2 = req("gpt-4o-mini", sampling_5m.clone());
+            r2.prompt = "Question 2 about SQL";
+
+            let b1 = build_body(&spec, &r1);
+            let b2 = build_body(&spec, &r2);
+            let k1 = b1["prompt_cache_key"].as_str().expect("key present");
+            let k2 = b2["prompt_cache_key"].as_str().expect("key present");
+
+            assert_eq!(
+                k1, k2,
+                "shared system prompt must yield identical routing key across workload prompts"
+            );
+            assert!(k1.starts_with("llmrace-"), "{k1}");
+            assert_eq!(k1.len(), 40);
+            assert!(k1.len() <= 64);
+            assert!(!k1.contains("CONFIDENTIAL"), "{k1}");
+            assert!(!k1.contains("Question"), "{k1}");
+            assert!(
+                b1.get("prompt_cache_retention").is_none(),
+                "must not emit prompt_cache_retention: {b1}"
+            );
+
+            // Different model -> different routing key
+            let r_other_model = req("gpt-5-nano", sampling_5m.clone());
+            let k_other = build_body(&spec, &r_other_model)["prompt_cache_key"]
+                .as_str()
+                .expect("key")
+                .to_string();
+            assert_ne!(k1, k_other);
+        }
+
+        // Non-OpenAI OpenAI-compatible specs and unsupported wires MUST NOT emit prompt_cache_key
+        for spec in [
+            ProviderSpec::groq(),
+            ProviderSpec::openrouter(),
+            ProviderSpec::ollama(),
+            ProviderSpec::azure_openai("res", "dep"),
+            ProviderSpec::custom("vllm", "http://localhost/v1/chat/completions", None, "m"),
+            ProviderSpec::gemini(),
+            ProviderSpec::vertex(),
+            ProviderSpec::cohere(),
+            ProviderSpec::ollama_native(),
+        ] {
+            let body = build_body(&spec, &req("m", sampling_5m.clone()));
+            assert!(
+                body.get("prompt_cache_key").is_none(),
+                "{} must not emit prompt_cache_key: {body}",
+                spec.id
+            );
+            assert!(
+                body.get("prompt_cache_retention").is_none(),
+                "{} must not emit prompt_cache_retention: {body}",
+                spec.id
+            );
+        }
     }
 }
