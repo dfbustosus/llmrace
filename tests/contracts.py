@@ -61,6 +61,15 @@ class ConsumerContracts(unittest.TestCase):
             canonical = json.dumps(document["experiment"], sort_keys=True, separators=(",", ":"), ensure_ascii=False)
             self.assertEqual(document["experiment_sha256"], hashlib.sha256(canonical.encode()).hexdigest())
 
+        reasoning_out = self.root / "race.json"
+        self.cli("mock", "--no-tui", "-n", "1", "--warmup", "0",
+                 "--reasoning-effort", "low", "--thinking-budget", "2048",
+                 "--json", "--out", reasoning_out)
+        reasoning_doc = json.loads(reasoning_out.read_text(encoding="utf-8"))
+        validator.validate(reasoning_doc)
+        self.assertEqual(reasoning_doc["sampling"]["reasoning_effort"], "low")
+        self.assertEqual(reasoning_doc["sampling"]["thinking_budget"], 2048)
+
     def test_strict_gate_agrees_with_json_junit_and_sarif(self):
         baseline = self.root / "baseline.json"
         # Deliberately impossible tail baseline, with other metrics permissive.
@@ -190,13 +199,23 @@ class ConsumerContracts(unittest.TestCase):
             json.dumps({"jsonrpc": "2.0", "id": 8, "method": "no_such/method"}),
             "x" * (1024 * 1024 + 64),
             json.dumps({"jsonrpc": "2.0", "id": 9, "method": "tools/list"}),
+            json.dumps({"jsonrpc": "2.0", "id": 10, "method": "tools/call",
+                        "params": {"name": "llmrace_race", "arguments": {
+                            "providers": ["mock"], "runs": 1, "warmup": 0,
+                            "reasoning_effort": "low", "thinking_budget": 2048,
+                        }}}),
+            json.dumps({"jsonrpc": "2.0", "id": 11, "method": "tools/call",
+                        "params": {"name": "llmrace_race", "arguments": {
+                            "providers": ["mock"], "runs": 1, "warmup": 0,
+                            "reasoning_effort": "off", "thinking_budget": 1024,
+                        }}}),
         ]
         proc = subprocess.run([str(BINARY), "--mcp"], input="\n".join(frames) + "\n",
                               cwd=self.root, env=self.env, text=True, encoding="utf-8",
                               capture_output=True, timeout=15)
         self.assertEqual(proc.returncode, 0, proc.stderr)
         responses = [json.loads(line) for line in proc.stdout.splitlines() if line.strip()]
-        self.assertEqual(len(responses), 11, proc.stdout)
+        self.assertEqual(len(responses), 13, proc.stdout)
 
         # 1. initialize
         self.assertEqual(responses[0]["id"], 1)
@@ -249,6 +268,16 @@ class ConsumerContracts(unittest.TestCase):
         self.assertEqual(responses[9]["error"]["code"], -32600)
         self.assertEqual(responses[10]["id"], 9)
         self.assertEqual(len(responses[10]["result"]["tools"]), 4)
+
+        # 9. Reasoning effort + thinking budget accepted; contradictory pair rejected cleanly
+        self.assertEqual(responses[11]["id"], 10)
+        self.assertFalse(responses[11]["result"]["isError"])
+        reasoning_md = responses[11]["result"]["content"][0]["text"]
+        self.assertIn("reasoning low", reasoning_md)
+        self.assertIn("thinking_budget 2048", reasoning_md)
+        self.assertEqual(responses[12]["id"], 11)
+        self.assertTrue(responses[12]["result"]["isError"])
+        self.assertIn("conflicts with thinking_budget", responses[12]["result"]["content"][0]["text"])
 
         # Secret hygiene: llmrace_doctor reports availability without echoing key values
         sentinel = "llmrace-sentinel-value"
