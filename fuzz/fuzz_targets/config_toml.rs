@@ -1,6 +1,7 @@
 #![no_main]
 
 use libfuzzer_sys::fuzz_target;
+use llmrace::bench::{ArrivalMode, BenchConfig};
 use llmrace::provider::{PromptCache, ProviderSpec, ReasoningEffort, Sampling};
 
 const MAX_INPUT_BYTES: usize = 16 * 1024;
@@ -78,8 +79,60 @@ fuzz_target!(|data: &[u8]| {
             if prompt_cache.is_some() {
                 assert!(!sampling.is_unset());
             }
+            let arrival_mode = if let Some(rps) = profile.rps {
+                assert!(
+                    rps.is_finite() && (ArrivalMode::MIN_RPS..=ArrivalMode::MAX_RPS).contains(&rps),
+                    "validated profile rps must be finite and in bounds"
+                );
+                assert!(
+                    !profile.concurrency.is_some_and(|c| c > 1),
+                    "validated profile with rps must not have concurrency > 1"
+                );
+                assert!(
+                    profile
+                        .arrival
+                        .as_deref()
+                        .is_none_or(|a| matches!(a, "constant" | "poisson")),
+                    "validated profile arrival must be constant or poisson"
+                );
+                assert!(
+                    profile
+                        .max_in_flight
+                        .is_none_or(|mif| (1..=ArrivalMode::MAX_IN_FLIGHT).contains(&mif)),
+                    "validated profile max_in_flight must be in 1..=MAX_IN_FLIGHT"
+                );
+                ArrivalMode::from_kind_and_rps(profile.arrival.as_deref(), rps)
+                    .expect("validated profile arrival_mode must parse")
+            } else {
+                assert!(
+                    profile.arrival.is_none(),
+                    "validated profile without rps must not set arrival"
+                );
+                assert!(
+                    profile.max_in_flight.is_none(),
+                    "validated profile without rps must not set max_in_flight"
+                );
+                ArrivalMode::ClosedLoop
+            };
             let _ = llmrace::report::request_sha256("fuzz", &[], &sampling, 64, None);
-            let _ = sampling.checked();
+            let _ = sampling.clone().checked();
+            let bench_cfg = BenchConfig {
+                prompt: "fuzz".into(),
+                concurrency: if arrival_mode.is_open_loop() {
+                    1
+                } else {
+                    profile.concurrency.unwrap_or(1)
+                },
+                sampling,
+                arrival_mode,
+                max_in_flight: profile.max_in_flight,
+                ..BenchConfig::default()
+            };
+            bench_cfg
+                .validate_arrival()
+                .expect("validated profile arrival config must pass BenchConfig::validate_arrival");
+            let hash = llmrace::report::experiment_sha256(&bench_cfg, &[]);
+            assert_eq!(hash.len(), 64);
         }
         for name in cfg.providers.keys() {
             let spec = cfg
