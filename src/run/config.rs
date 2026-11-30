@@ -69,6 +69,8 @@ pub(crate) struct RunConfig {
     pub storage: String,
     /// Fail when mean TTFB exceeds this many ms.
     pub max_ttfb: Option<f64>,
+    /// Multi-metric SLO policy evaluated as a CI gate (`--slo` / `[profiles.<name>.slo]`).
+    pub slo: Option<llmrace::gates::SloPolicy>,
     /// Baseline report for the regression gate.
     pub baseline: Option<String>,
     /// Regression threshold in percent.
