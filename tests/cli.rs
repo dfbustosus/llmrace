@@ -2031,3 +2031,326 @@ fn prompt_cache_flag_and_alias_stamp_reports_hash_and_validate() {
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn open_loop_cli_reports_experiment_manifest_and_tail_metrics() {
+    let dir = unique_temp_dir("open-loop-cli");
+
+    // 1. Open-loop constant arrival with explicit max-in-flight.
+    let const_md = dir.join("const.md");
+    let const_out = Command::new(env!("CARGO_BIN_EXE_llmrace"))
+        .current_dir(&dir)
+        .args([
+            "mock",
+            "--no-tui",
+            "--warmup",
+            "0",
+            "--rps",
+            "50",
+            "--arrival",
+            "constant",
+            "--max-in-flight",
+            "4",
+            "--runs",
+            "6",
+            "--json",
+            "--out",
+        ])
+        .arg(&const_md)
+        .output()
+        .expect("spawn llmrace --rps constant");
+    assert!(
+        const_out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&const_out.stderr)
+    );
+    let const_doc: serde_json::Value = serde_json::from_str(
+        &std::fs::read_to_string(const_md.with_extension("json")).expect("read const.json"),
+    )
+    .expect("parse const.json");
+    assert_eq!(const_doc["experiment"]["arrival_mode"], "constant");
+    assert_eq!(const_doc["experiment"]["target_rps"], 50.0);
+    assert_eq!(const_doc["experiment"]["max_in_flight"], 4);
+
+    let provider = &const_doc["providers"][0];
+    for key in [
+        "achieved_rps",
+        "request_total_p50_ms",
+        "request_total_p95_ms",
+        "request_total_p99_ms",
+        "request_ttfb_p99_ms",
+        "itl_p99_ms",
+    ] {
+        assert!(
+            provider[key].as_f64().is_some(),
+            "expected numeric {key} in open-loop report, got: {}",
+            provider[key]
+        );
+    }
+
+    // 2. Open-loop Poisson arrival emits arrival_mode == "poisson" and a distinct experiment_sha256.
+    let poisson_md = dir.join("poisson.md");
+    let poisson_out = Command::new(env!("CARGO_BIN_EXE_llmrace"))
+        .current_dir(&dir)
+        .args([
+            "mock",
+            "--no-tui",
+            "--warmup",
+            "0",
+            "--rps",
+            "50",
+            "--arrival",
+            "poisson",
+            "--runs",
+            "4",
+            "--json",
+            "--out",
+        ])
+        .arg(&poisson_md)
+        .output()
+        .expect("spawn llmrace --rps poisson");
+    assert!(
+        poisson_out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&poisson_out.stderr)
+    );
+    let poisson_doc: serde_json::Value = serde_json::from_str(
+        &std::fs::read_to_string(poisson_md.with_extension("json")).expect("read poisson.json"),
+    )
+    .expect("parse poisson.json");
+    assert_eq!(poisson_doc["experiment"]["arrival_mode"], "poisson");
+    assert_eq!(poisson_doc["experiment"]["target_rps"], 50.0);
+    assert_ne!(
+        const_doc["experiment_sha256"], poisson_doc["experiment_sha256"],
+        "poisson arrival must produce a distinct experiment_sha256 from constant"
+    );
+
+    // 3. Closed-loop baseline omits open-loop experiment fields for compatibility.
+    let closed_md = dir.join("closed.md");
+    let closed_out = Command::new(env!("CARGO_BIN_EXE_llmrace"))
+        .current_dir(&dir)
+        .args([
+            "mock", "--no-tui", "--warmup", "0", "--runs", "2", "--json", "--out",
+        ])
+        .arg(&closed_md)
+        .output()
+        .expect("spawn closed-loop llmrace");
+    assert!(
+        closed_out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&closed_out.stderr)
+    );
+    let closed_doc: serde_json::Value = serde_json::from_str(
+        &std::fs::read_to_string(closed_md.with_extension("json")).expect("read closed.json"),
+    )
+    .expect("parse closed.json");
+    let exp_obj = closed_doc["experiment"]
+        .as_object()
+        .expect("experiment object");
+    assert!(!exp_obj.contains_key("arrival_mode"));
+    assert!(!exp_obj.contains_key("target_rps"));
+    assert!(!exp_obj.contains_key("max_in_flight"));
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn ramp_rps_cli_emits_curve_json_report() {
+    let dir = unique_temp_dir("ramp-rps-cli");
+    let ramp_md = dir.join("ramp.md");
+    let out = Command::new(env!("CARGO_BIN_EXE_llmrace"))
+        .current_dir(&dir)
+        .args([
+            "mock",
+            "--no-tui",
+            "--warmup",
+            "0",
+            "--ramp-rps",
+            "50,100",
+            "--arrival",
+            "constant",
+            "--max-in-flight",
+            "4",
+            "--runs",
+            "4",
+            "--json",
+            "--out",
+        ])
+        .arg(&ramp_md)
+        .output()
+        .expect("spawn llmrace --ramp-rps");
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let doc: serde_json::Value = serde_json::from_str(
+        &std::fs::read_to_string(ramp_md.with_extension("json")).expect("read ramp.json"),
+    )
+    .expect("parse ramp.json");
+    assert_eq!(doc["mode"], "ramp_rps");
+    assert_eq!(doc["arrival_mode"], "constant");
+    assert_eq!(doc["max_in_flight"], 4);
+    assert_eq!(doc["rps_levels"], serde_json::json!([50.0, 100.0]));
+
+    let provider = &doc["providers"][0];
+    assert_eq!(provider["provider"], "mock");
+    let wall_tps = provider["wall_tokens_per_sec_by_target_rps"]
+        .as_object()
+        .expect("wall_tokens_per_sec_by_target_rps map");
+    let achieved = provider["achieved_rps_by_target_rps"]
+        .as_object()
+        .expect("achieved_rps_by_target_rps map");
+    for level in ["50", "100"] {
+        assert!(
+            wall_tps.get(level).and_then(|v| v.as_f64()).is_some(),
+            "missing wall_tokens_per_sec for {level}: {wall_tps:?}"
+        );
+        assert!(
+            achieved.get(level).and_then(|v| v.as_f64()).is_some(),
+            "missing achieved_rps for {level}: {achieved:?}"
+        );
+    }
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn open_loop_cli_rejects_invalid_flag_combinations() {
+    let cases: &[&[&str]] = &[
+        &["mock", "--no-tui", "--arrival", "poisson"],
+        &["mock", "--no-tui", "--max-in-flight", "4"],
+        &["mock", "--no-tui", "--rps", "0"],
+        &["mock", "--no-tui", "--rps", "10", "-c", "2"],
+        &["mock", "--no-tui", "--rps", "10", "--max-in-flight", "0"],
+        &["mock", "--no-tui", "--ramp-rps", "50"],
+        &["mock", "--no-tui", "--duration", "0"],
+    ];
+    for args in cases {
+        let out = Command::new(env!("CARGO_BIN_EXE_llmrace"))
+            .args(*args)
+            .output()
+            .expect("spawn llmrace invalid open-loop args");
+        assert!(
+            !out.status.success(),
+            "expected failure for args {args:?}, stdout={}, stderr={}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
+}
+
+#[test]
+fn open_loop_profile_merge_and_cli_overrides() {
+    let dir = unique_temp_dir("open-loop-profile");
+    std::fs::write(
+        dir.join("llmrace.toml"),
+        r#"
+[profiles.closed]
+providers = ["mock"]
+runs = 2
+warmup = 0
+concurrency = 4
+
+[profiles.open]
+providers = ["mock"]
+runs = 2
+warmup = 0
+rps = 50
+arrival = "constant"
+max_in_flight = 4
+"#,
+    )
+    .expect("write llmrace.toml");
+
+    // 1. Profile with concurrency = 4 overridden cleanly by CLI --rps 50.
+    let p1_md = dir.join("p1.md");
+    let p1 = Command::new(env!("CARGO_BIN_EXE_llmrace"))
+        .current_dir(&dir)
+        .args([
+            "--profile",
+            "closed",
+            "--rps",
+            "50",
+            "--no-tui",
+            "--json",
+            "--out",
+        ])
+        .arg(&p1_md)
+        .output()
+        .expect("spawn profile closed + --rps");
+    assert!(
+        p1.status.success(),
+        "{}",
+        String::from_utf8_lossy(&p1.stderr)
+    );
+    let p1_doc: serde_json::Value = serde_json::from_str(
+        &std::fs::read_to_string(p1_md.with_extension("json")).expect("read p1.json"),
+    )
+    .expect("parse p1.json");
+    assert_eq!(p1_doc["experiment"]["arrival_mode"], "constant");
+    assert_eq!(p1_doc["experiment"]["target_rps"], 50.0);
+    assert_eq!(p1_doc["experiment"]["concurrency"], 1);
+
+    // 2. Profile with rps = 50 + arrival = "constant" overridden by CLI --arrival poisson.
+    let p2_md = dir.join("p2.md");
+    let p2 = Command::new(env!("CARGO_BIN_EXE_llmrace"))
+        .current_dir(&dir)
+        .args([
+            "--profile",
+            "open",
+            "--arrival",
+            "poisson",
+            "--no-tui",
+            "--json",
+            "--out",
+        ])
+        .arg(&p2_md)
+        .output()
+        .expect("spawn profile open + --arrival poisson");
+    assert!(
+        p2.status.success(),
+        "{}",
+        String::from_utf8_lossy(&p2.stderr)
+    );
+    let p2_doc: serde_json::Value = serde_json::from_str(
+        &std::fs::read_to_string(p2_md.with_extension("json")).expect("read p2.json"),
+    )
+    .expect("parse p2.json");
+    assert_eq!(p2_doc["experiment"]["arrival_mode"], "poisson");
+    assert_eq!(p2_doc["experiment"]["target_rps"], 50.0);
+    assert_eq!(p2_doc["experiment"]["max_in_flight"], 4);
+
+    // 3. Profile with rps = 50 + arrival = "constant" overridden cleanly by CLI -c 2.
+    let p3_md = dir.join("p3.md");
+    let p3 = Command::new(env!("CARGO_BIN_EXE_llmrace"))
+        .current_dir(&dir)
+        .args([
+            "--profile",
+            "open",
+            "-c",
+            "2",
+            "--no-tui",
+            "--json",
+            "--out",
+        ])
+        .arg(&p3_md)
+        .output()
+        .expect("spawn profile open + -c 2");
+    assert!(
+        p3.status.success(),
+        "{}",
+        String::from_utf8_lossy(&p3.stderr)
+    );
+    let p3_doc: serde_json::Value = serde_json::from_str(
+        &std::fs::read_to_string(p3_md.with_extension("json")).expect("read p3.json"),
+    )
+    .expect("parse p3.json");
+    assert_eq!(p3_doc["experiment"]["concurrency"], 2);
+    let p3_exp = p3_doc["experiment"].as_object().expect("experiment object");
+    assert!(!p3_exp.contains_key("arrival_mode"));
+    assert!(!p3_exp.contains_key("target_rps"));
+    assert!(!p3_exp.contains_key("max_in_flight"));
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
