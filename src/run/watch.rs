@@ -137,6 +137,34 @@ pub(crate) async fn watch_race(cfg: RunConfig) -> Result<i32> {
                     );
                 }
             }
+            if let Some(policy) = &status_cfg.slo {
+                let breaches = llmrace::gates::evaluate_slo(summaries, policy);
+                if !breaches.is_empty() {
+                    if !status_cfg.quiet {
+                        for b in &breaches {
+                            let name = llmrace::util::sanitize_control_chars(&b.name);
+                            let model = llmrace::util::sanitize_control_chars(&b.model);
+                            let metric = llmrace::util::sanitize_control_chars(&b.metric);
+                            let detail = llmrace::util::sanitize_control_chars(&b.detail);
+                            if model.is_empty() {
+                                status_cfg.status(format!(
+                                    "  \u{26a0} SLO BREACH r{round} {name} [{metric}] \u{2014} {detail}"
+                                ));
+                            } else {
+                                status_cfg.status(format!(
+                                    "  \u{26a0} SLO BREACH r{round} {name} ({model}) [{metric}] \u{2014} {detail}"
+                                ));
+                            }
+                        }
+                    }
+                    if notify_desktop {
+                        llmrace::notify::desktop_notification(
+                            "llmrace SLO alert",
+                            &format!("round {round}: {} SLO breach(es)", breaches.len()),
+                        );
+                    }
+                }
+            }
         },
         move || stop_check.load(Ordering::Relaxed) || failed_to_stop.load(Ordering::Relaxed),
     )
@@ -195,13 +223,33 @@ pub(crate) async fn watch_race(cfg: RunConfig) -> Result<i32> {
             let table = report::terminal_table(last);
             cfg.status(format!("\n{table}"));
         }
+        let slo_breaches = cfg
+            .slo
+            .as_ref()
+            .map(|policy| llmrace::gates::evaluate_slo(last, policy));
         let regression = super::reports::load_regression(last, &cfg)?;
-        super::reports::write_reports(last, &cfg, regression.as_ref())?;
+        super::reports::write_reports_full(
+            last,
+            &cfg,
+            regression.as_ref(),
+            None,
+            slo_breaches.as_deref(),
+        )?;
         super::reports::export_metrics(last, &cfg).await?;
-        if llmrace::gates::all_lanes_failed(last)
-            || !super::reports::ttfb_gate(last, &cfg)
-            || !super::reports::regression_gate(regression.as_ref(), &cfg)
-        {
+        let mut gate_failed = false;
+        if llmrace::gates::all_lanes_failed(last) {
+            gate_failed = true;
+        }
+        if !super::reports::ttfb_gate(last, &cfg) {
+            gate_failed = true;
+        }
+        if !super::reports::slo_gate(slo_breaches.as_deref(), &cfg) {
+            gate_failed = true;
+        }
+        if !super::reports::regression_gate(regression.as_ref(), &cfg) {
+            gate_failed = true;
+        }
+        if gate_failed {
             return Ok(1);
         }
     }
