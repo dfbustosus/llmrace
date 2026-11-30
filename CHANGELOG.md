@@ -7,6 +7,28 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.47.0] - 2026-11-29
+
+Unified cross-provider reasoning effort and thinking budget controls across wires, CLI, profiles, Rust library, reports, JSON Schema, and MCP.
+
+### Added
+
+- **Unified reasoning controls (`ReasoningEffort`, `Sampling`, `Race`)**:
+  - Added `provider::ReasoningEffort` (`Off`, `Minimal`, `Low`, `Medium`, `High`) with `as_str()`, `parse()`, `conflicts_with_budget()`, `Display`, and `FromStr`
+  - Added additive `Sampling::reasoning_effort`, `Sampling::thinking_budget`, and `Sampling::MAX_THINKING_BUDGET` (`1_000_000`) validated symmetrically across `Sampling::checked()`, `llmrace.toml` profiles, CLI, `Race`, and MCP (rejecting over-cap budgets and both `Off + budget > 0` and `!Off + budget == 0` contradictions)
+  - Added `Race::reasoning_effort(...)` and `Race::thinking_budget(...)` fluent builders
+- **Native cross-wire reasoning encoding (`src/provider/request/body.rs`)**:
+  - OpenAI Chat (`reasoning_effort`, mapping `Off` / `budget == 0` → `"none"`) and OpenAI Responses (`reasoning.effort`) while preserving existing `requires_completion_tokens` sampling guards
+  - Anthropic (`/v1/messages`) and Bedrock Claude (`additionalModelRequestFields`): `thinking: {"type":"disabled"}`, manual `{"type":"enabled","budget_tokens":N}`, adaptive `{"type":"adaptive"}` + `output_config.effort` (composing cleanly with `output_config.format` structured outputs), automatically omitting `temperature`/`top_p` when thinking is active and adding a helpful `--max-tokens` hint on HTTP 400 `budget_tokens` errors
+  - Gemini & Vertex (`generationConfig.thinkingConfig`): strict mutual exclusion between `thinkingBudget` (`0` for disabled or explicit budget) and `thinkingLevel`
+  - Native Ollama (`/api/chat`): `think` (`false`, `"low" | "medium" | "high"`, or `true`)
+- **Full CLI, config, report, schema, warmup & MCP parity**:
+  - Added `--reasoning-effort` and `--thinking-budget` CLI flags (`help_heading = "Prompt shaping"`), `Profile::{reasoning_effort, thinking_budget}` with conflict-aware CLI/profile merging, and `reasoning_effort` / `thinking_budget` on MCP `llmrace_race` and `llmrace_gate`
+  - Conditionally hashed `reasoning_effort` and `thinking_budget` in `request_sha256` only when set (100% byte-identical baseline hashes when unset, distinct digests for `Off` vs `None` vs `0`)
+  - Stamped `sampling.reasoning_effort` and `sampling.thinking_budget` in JSON/Markdown/HTML reports and updated `docs/schema.json` (Draft 2020-12)
+  - Stripped `reasoning_effort` and `thinking_budget` in `WarmupMode::ConnectionProbe` so connection probes never burn thinking tokens or trigger Anthropic/Bedrock `max_tokens: 16` HTTP 400s
+  - Updated `fuzz/fuzz_targets/config_toml.rs`, `tests/sse_server.rs`, `tests/cli.rs`, `tests/contracts.py`, `examples/llmrace.toml`, and `README.md`
+
 ## [1.46.0] - 2026-11-29
 
 Enterprise gateway custom headers, multi-endpoint `[providers.<name>]` config, injectable `Race::client`, unified FIFO-safe bounded file I/O, and internal modular splits of `provider/request`, `provider/stream`, and `tools`.
