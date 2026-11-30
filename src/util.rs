@@ -102,6 +102,57 @@ pub fn sanitize_control_chars(s: &str) -> String {
     out
 }
 
+/// Deserializes an optional `f64` from floating-point or integer tokens (and
+/// `null` in formats such as JSON), rejecting strings and booleans.
+///
+/// Accepts integer literals (e.g. `500` -> `500.0`) in both TOML and JSON so
+/// config files and CLI/MCP JSON inputs do not require trailing `.0`.
+/// Non-finite floats (`nan`/`inf` in TOML) are accepted as parsed so domain
+/// validators can reject them with descriptive error messages.
+pub(crate) fn de_opt_f64<'de, D>(deserializer: D) -> std::result::Result<Option<f64>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    struct OptF64Visitor;
+
+    impl<'de> serde::de::Visitor<'de> for OptF64Visitor {
+        type Value = Option<f64>;
+
+        fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            f.write_str("a number or null")
+        }
+
+        fn visit_f64<E>(self, v: f64) -> std::result::Result<Self::Value, E> {
+            Ok(Some(v))
+        }
+
+        fn visit_i64<E>(self, v: i64) -> std::result::Result<Self::Value, E> {
+            Ok(Some(v as f64))
+        }
+
+        fn visit_u64<E>(self, v: u64) -> std::result::Result<Self::Value, E> {
+            Ok(Some(v as f64))
+        }
+
+        fn visit_none<E>(self) -> std::result::Result<Self::Value, E> {
+            Ok(None)
+        }
+
+        fn visit_unit<E>(self) -> std::result::Result<Self::Value, E> {
+            Ok(None)
+        }
+
+        fn visit_some<D>(self, deserializer: D) -> std::result::Result<Self::Value, D::Error>
+        where
+            D: serde::Deserializer<'de>,
+        {
+            deserializer.deserialize_any(self)
+        }
+    }
+
+    deserializer.deserialize_option(OptF64Visitor)
+}
+
 /// Returns the longest UTF-8 prefix of `s` whose byte length is at most
 /// `max_bytes`.
 pub(crate) fn truncate_utf8_bytes(s: &str, max_bytes: usize) -> &str {
@@ -459,5 +510,53 @@ mod tests {
         }
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn de_opt_f64_handles_integers_floats_null_and_rejects_bad_types() {
+        #[derive(Debug, serde::Deserialize)]
+        struct Wrapper {
+            #[serde(default, deserialize_with = "de_opt_f64")]
+            v: Option<f64>,
+        }
+
+        // JSON: integer, negative integer, float, null, omitted
+        assert_eq!(
+            serde_json::from_str::<Wrapper>(r#"{"v": 500}"#).unwrap().v,
+            Some(500.0)
+        );
+        assert_eq!(
+            serde_json::from_str::<Wrapper>(r#"{"v": -12}"#).unwrap().v,
+            Some(-12.0)
+        );
+        assert_eq!(
+            serde_json::from_str::<Wrapper>(r#"{"v": 0.25}"#).unwrap().v,
+            Some(0.25)
+        );
+        assert_eq!(
+            serde_json::from_str::<Wrapper>(r#"{"v": null}"#).unwrap().v,
+            None
+        );
+        assert_eq!(serde_json::from_str::<Wrapper>(r#"{}"#).unwrap().v, None);
+        assert!(serde_json::from_str::<Wrapper>(r#"{"v": "500"}"#).is_err());
+        assert!(serde_json::from_str::<Wrapper>(r#"{"v": true}"#).is_err());
+
+        // TOML: integer, negative integer, float, omitted, nan/inf, bad types
+        assert_eq!(toml::from_str::<Wrapper>("v = 500").unwrap().v, Some(500.0));
+        assert_eq!(toml::from_str::<Wrapper>("v = -5").unwrap().v, Some(-5.0));
+        assert_eq!(toml::from_str::<Wrapper>("v = 12.5").unwrap().v, Some(12.5));
+        assert_eq!(toml::from_str::<Wrapper>("").unwrap().v, None);
+        assert!(toml::from_str::<Wrapper>("v = nan")
+            .unwrap()
+            .v
+            .unwrap()
+            .is_nan());
+        assert!(toml::from_str::<Wrapper>("v = inf")
+            .unwrap()
+            .v
+            .unwrap()
+            .is_infinite());
+        assert!(toml::from_str::<Wrapper>(r#"v = "500""#).is_err());
+        assert!(toml::from_str::<Wrapper>("v = false").is_err());
     }
 }
