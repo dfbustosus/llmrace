@@ -308,6 +308,9 @@ pub struct CompletionRequest<'a> {
     pub messages: &'a [crate::workload::WorkloadMessage],
     /// A workload-defined tool. Wins over [`Self::tool_task`] when set.
     pub tool: Option<&'a crate::tools::ToolDefinition>,
+    /// Workload-defined tool list (one or more tools). Wins over [`Self::tool`]
+    /// and [`Self::tool_task`] when non-empty.
+    pub tool_definitions: &'a [crate::tools::ToolDefinition],
 }
 
 /// How a built wire request authenticates.
@@ -748,7 +751,7 @@ async fn send_wire_request(
 /// # tokio::runtime::Runtime::new().unwrap().block_on(async {
 /// let client = reqwest::Client::new();
 /// let spec = ProviderSpec::mock();
-/// let req = CompletionRequest { model: "mock-1", prompt: "hi", max_tokens: 8, tools: false, tool_task: None, sampling: llmrace::provider::Sampling::default(), messages: &[], tool: None };
+/// let req = CompletionRequest { model: "mock-1", prompt: "hi", max_tokens: 8, tools: false, tool_task: None, sampling: llmrace::provider::Sampling::default(), messages: &[], tool: None, tool_definitions: &[] };
 /// let mut stream = stream_completion(&client, &spec, &req).await.unwrap();
 /// use futures_util::StreamExt;
 /// let mut tokens = 0;
