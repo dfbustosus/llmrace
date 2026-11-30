@@ -22,6 +22,24 @@ pub fn junit_xml_with_gate(
     require_significance: bool,
     fail_on_inconclusive: bool,
 ) -> String {
+    junit_xml_with_slo(
+        summaries,
+        regression,
+        require_significance,
+        fail_on_inconclusive,
+        &[],
+    )
+}
+
+/// JUnit task cases plus baseline-gate failures and declarative SLO breaches.
+#[must_use]
+pub fn junit_xml_with_slo(
+    summaries: &[LaneSummary],
+    regression: Option<&crate::regression::RegressionReport>,
+    require_significance: bool,
+    fail_on_inconclusive: bool,
+    slo_breaches: &[crate::gates::SloBreach],
+) -> String {
     struct Case {
         classname: String,
         name: String,
@@ -116,9 +134,33 @@ pub fn junit_xml_with_gate(
                 }
             }
         }
+        if cases.is_empty() && summaries.is_empty() {
+            cases.push(Case {
+                classname: "baseline".into(),
+                name: "regression gate".into(),
+                time_s: 0.0,
+                failure: None,
+            });
+        }
         if !cases.is_empty() {
             suites.push(("baseline gate".into(), cases));
         }
+    }
+    if !slo_breaches.is_empty() {
+        let cases = slo_breaches
+            .iter()
+            .map(|b| Case {
+                classname: if b.model.is_empty() {
+                    b.name.clone()
+                } else {
+                    format!("{}/{}", b.name, b.model)
+                },
+                name: b.metric.clone(),
+                time_s: 0.0,
+                failure: Some(b.detail.clone()),
+            })
+            .collect();
+        suites.push(("slo".into(), cases));
     }
     let total_tests: usize = suites.iter().map(|(_, c)| c.len()).sum();
     let total_failures: usize = suites
@@ -140,19 +182,22 @@ pub fn junit_xml_with_gate(
             failures
         ));
         for case in cases {
-            out.push_str(&format!(
-                "    <testcase classname=\"{}\" name=\"{}\" time=\"{:.3}\">\n",
-                crate::util::xml_escape(&case.classname),
-                crate::util::xml_escape(&case.name),
-                case.time_s
-            ));
             if let Some(message) = &case.failure {
                 out.push_str(&format!(
-                    "      <failure message=\"{}\"/>\n",
+                    "    <testcase classname=\"{}\" name=\"{}\" time=\"{:.3}\">\n      <failure message=\"{}\"/>\n    </testcase>\n",
+                    crate::util::xml_escape(&case.classname),
+                    crate::util::xml_escape(&case.name),
+                    case.time_s,
                     crate::util::xml_escape(message)
                 ));
+            } else {
+                out.push_str(&format!(
+                    "    <testcase classname=\"{}\" name=\"{}\" time=\"{:.3}\"/>\n",
+                    crate::util::xml_escape(&case.classname),
+                    crate::util::xml_escape(&case.name),
+                    case.time_s
+                ));
             }
-            out.push_str("    </testcase>\n");
         }
         out.push_str("  </testsuite>\n");
     }
@@ -175,5 +220,49 @@ mod tests {
         let xml = junit_xml(&[failed]);
         assert!(!xml.contains('\x00') && !xml.contains('\x07') && !xml.contains('\x1b'));
         assert!(xml.contains("&apos;"), "{xml}");
+    }
+
+    #[test]
+    fn junit_xml_with_slo_emits_passing_case_for_compare_gate_with_no_lanes() {
+        let passing = crate::regression::RegressionReport::default();
+        let xml = junit_xml_with_slo(&[], Some(&passing), false, false, &[]);
+        assert!(
+            xml.contains("<testsuites tests=\"1\" failures=\"0\">"),
+            "{xml}"
+        );
+        assert!(
+            xml.contains(
+                "<testcase classname=\"baseline\" name=\"regression gate\" time=\"0.000\"/>"
+            ),
+            "{xml}"
+        );
+    }
+
+    #[test]
+    fn junit_xml_with_slo_emits_escaped_slo_breach_testsuite() {
+        let breach = crate::gates::SloBreach {
+            name: "acme<p>".into(),
+            model: "m&1".into(),
+            metric: "max_ttfb_p95_ms".into(),
+            observed: Some(900.0),
+            threshold: 500.0,
+            detail: "900.0 ms > \"500.0\" ms\x00\x1b".into(),
+        };
+        let xml = junit_xml_with_slo(&[], None, false, false, &[breach]);
+        assert!(
+            xml.contains("<testsuites tests=\"1\" failures=\"1\">"),
+            "{xml}"
+        );
+        assert!(
+            xml.contains("<testsuite name=\"slo\" tests=\"1\" failures=\"1\""),
+            "{xml}"
+        );
+        assert!(xml.contains("classname=\"acme&lt;p&gt;/m&amp;1\""), "{xml}");
+        assert!(xml.contains("name=\"max_ttfb_p95_ms\""), "{xml}");
+        assert!(
+            xml.contains("message=\"900.0 ms &gt; &quot;500.0&quot; ms\""),
+            "{xml}"
+        );
+        assert!(!xml.contains('\x00') && !xml.contains('\x1b'), "{xml}");
     }
 }
