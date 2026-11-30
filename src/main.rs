@@ -122,6 +122,19 @@ pub(crate) struct Cli {
     #[arg(help_heading = "Prompt shaping", long, value_name = "FILE")]
     response_schema: Option<String>,
 
+    /// Unified reasoning effort tier (`off`, `minimal`, `low`, `medium`, `high`).
+    /// Mapped per wire: OpenAI `reasoning_effort` / Responses `reasoning.effort`,
+    /// Anthropic adaptive `output_config.effort`, Gemini `thinkingLevel`,
+    /// Ollama `think`, and Bedrock Claude reasoning settings.
+    #[arg(help_heading = "Prompt shaping", long, value_parser = ["off", "minimal", "low", "medium", "high"])]
+    reasoning_effort: Option<String>,
+
+    /// Explicit thinking token budget (`0` disables thinking where supported).
+    /// Anthropic and Bedrock require `--max-tokens > --thinking-budget` and a
+    /// budget `>= 1024` when enabling thinking.
+    #[arg(help_heading = "Prompt shaping", long)]
+    thinking_budget: Option<u64>,
+
     /// Per-request timeout in seconds.
     #[arg(help_heading = "Race", long, default_value_t = 120)]
     timeout: u64,
@@ -437,12 +450,23 @@ pub(crate) fn sampling_from_cli(cli: &Cli) -> Result<llmrace::provider::Sampling
     } else {
         None
     };
+    let reasoning_effort = match cli.reasoning_effort.as_deref() {
+        None => None,
+        Some(raw) => match llmrace::provider::ReasoningEffort::parse(raw) {
+            Some(effort) => Some(effort),
+            None => anyhow::bail!(
+                "invalid --reasoning-effort '{raw}' (expected off, minimal, low, medium, or high)"
+            ),
+        },
+    };
     llmrace::provider::Sampling {
         temperature: cli.temperature,
         top_p: cli.top_p,
         seed: cli.seed,
         system: cli.system.clone(),
         json_output,
+        reasoning_effort,
+        thinking_budget: cli.thinking_budget,
     }
     .checked()
     .map_err(|e| anyhow::anyhow!("{e}"))
@@ -898,6 +922,28 @@ fn apply_profile_fields(
             cli.response_schema = Some(v.clone());
         }
     }
+    if !explicit("reasoning_effort") {
+        if let Some(v) = &profile.reasoning_effort {
+            let conflicts = cli.thinking_budget.is_some_and(|b| {
+                llmrace::provider::ReasoningEffort::parse(v)
+                    .is_some_and(|e| e.conflicts_with_budget(b))
+            });
+            if !conflicts {
+                cli.reasoning_effort = Some(v.clone());
+            }
+        }
+    }
+    if !explicit("thinking_budget") {
+        if let Some(b) = profile.thinking_budget {
+            let conflicts = cli.reasoning_effort.as_deref().is_some_and(|v| {
+                llmrace::provider::ReasoningEffort::parse(v)
+                    .is_some_and(|e| e.conflicts_with_budget(b))
+            });
+            if !conflicts {
+                cli.thinking_budget = Some(b);
+            }
+        }
+    }
     if !explicit("tools") && !explicit("sweep") {
         if let Some(v) = &profile.tools {
             cli.tools = Some(v.clone());
@@ -1149,5 +1195,92 @@ mod tests {
         assert!(guarded.workload.is_none());
         assert!(guarded.json_output);
         assert!(guarded.response_schema.is_none());
+    }
+
+    #[test]
+    fn apply_profile_fields_merges_reasoning_controls_conflict_aware() {
+        // 1. profile reasoning_effort="off" + CLI --thinking-budget 1024 -> suppresses profile effort
+        let profile_off = llmrace::config::Profile {
+            reasoning_effort: Some("off".into()),
+            ..Default::default()
+        };
+        let mut cli = Cli::parse_from(["llmrace", "--thinking-budget", "1024", "mock"]);
+        apply_profile_fields(&mut cli, &profile_off, &|id| id == "thinking_budget");
+        assert!(cli.reasoning_effort.is_none());
+        assert_eq!(cli.thinking_budget, Some(1024));
+        let sampling = sampling_from_cli(&cli).unwrap();
+        assert_eq!(sampling.reasoning_effort, None);
+        assert_eq!(sampling.thinking_budget, Some(1024));
+
+        // 2. profile thinking_budget=2048 + CLI --reasoning-effort off -> suppresses profile budget
+        let profile_budget = llmrace::config::Profile {
+            thinking_budget: Some(2048),
+            ..Default::default()
+        };
+        let mut cli = Cli::parse_from(["llmrace", "--reasoning-effort", "off", "mock"]);
+        apply_profile_fields(&mut cli, &profile_budget, &|id| id == "reasoning_effort");
+        assert_eq!(cli.reasoning_effort.as_deref(), Some("off"));
+        assert!(cli.thinking_budget.is_none());
+        let sampling = sampling_from_cli(&cli).unwrap();
+        assert_eq!(
+            sampling.reasoning_effort,
+            Some(llmrace::provider::ReasoningEffort::Off)
+        );
+        assert_eq!(sampling.thinking_budget, None);
+
+        // 3. profile reasoning_effort="high" + CLI --thinking-budget 0 -> suppresses profile effort
+        let profile_high = llmrace::config::Profile {
+            reasoning_effort: Some("high".into()),
+            ..Default::default()
+        };
+        let mut cli = Cli::parse_from(["llmrace", "--thinking-budget", "0", "mock"]);
+        apply_profile_fields(&mut cli, &profile_high, &|id| id == "thinking_budget");
+        assert!(cli.reasoning_effort.is_none());
+        assert_eq!(cli.thinking_budget, Some(0));
+        let sampling = sampling_from_cli(&cli).unwrap();
+        assert_eq!(sampling.reasoning_effort, None);
+        assert_eq!(sampling.thinking_budget, Some(0));
+
+        // 4. profile thinking_budget=0 + CLI --reasoning-effort low -> suppresses profile budget
+        let profile_zero = llmrace::config::Profile {
+            thinking_budget: Some(0),
+            ..Default::default()
+        };
+        let mut cli = Cli::parse_from(["llmrace", "--reasoning-effort", "low", "mock"]);
+        apply_profile_fields(&mut cli, &profile_zero, &|id| id == "reasoning_effort");
+        assert_eq!(cli.reasoning_effort.as_deref(), Some("low"));
+        assert!(cli.thinking_budget.is_none());
+        let sampling = sampling_from_cli(&cli).unwrap();
+        assert_eq!(
+            sampling.reasoning_effort,
+            Some(llmrace::provider::ReasoningEffort::Low)
+        );
+        assert_eq!(sampling.thinking_budget, None);
+
+        // 5. Compatible override: profile reasoning_effort="high" + CLI --thinking-budget 1024 -> preserves both
+        let mut cli = Cli::parse_from(["llmrace", "--thinking-budget", "1024", "mock"]);
+        apply_profile_fields(&mut cli, &profile_high, &|id| id == "thinking_budget");
+        assert_eq!(cli.reasoning_effort.as_deref(), Some("high"));
+        assert_eq!(cli.thinking_budget, Some(1024));
+        let sampling = sampling_from_cli(&cli).unwrap();
+        assert_eq!(
+            sampling.reasoning_effort,
+            Some(llmrace::provider::ReasoningEffort::High)
+        );
+        assert_eq!(sampling.thinking_budget, Some(1024));
+
+        // 6. Both explicit on CLI and conflicting -> neither suppressed, sampling_from_cli fails loudly
+        let mut cli = Cli::parse_from([
+            "llmrace",
+            "--reasoning-effort",
+            "off",
+            "--thinking-budget",
+            "1024",
+            "mock",
+        ]);
+        apply_profile_fields(&mut cli, &profile_high, &|id| {
+            matches!(id, "reasoning_effort" | "thinking_budget")
+        });
+        assert!(sampling_from_cli(&cli).is_err());
     }
 }
