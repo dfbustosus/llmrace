@@ -128,7 +128,8 @@
         "system": {"type": "string"},
         "json_output": {"type": "string", "enum": ["object", "schema"]},
         "reasoning_effort": {"type": "string", "enum": ["off", "minimal", "low", "medium", "high"]},
-        "thinking_budget": {"type": "integer", "minimum": 0, "maximum": 1000000}
+        "thinking_budget": {"type": "integer", "minimum": 0, "maximum": 1000000},
+        "prompt_cache": {"type": "string", "enum": ["5m", "1h"]}
       }
     },
     "regression": {
@@ -242,6 +243,10 @@
           "cache_write_1h_tokens": {"type": ["number", "null"]},
           "cache_discount_applied": {"type": "boolean"},
           "cache_hit_rounds": {"type": "integer", "minimum": 0},
+          "cache_hit_rate": {"type": ["number", "null"], "minimum": 0, "maximum": 1},
+          "cold_ttfb_ms": {"type": ["number", "null"], "minimum": 0},
+          "warm_ttfb_ms": {"type": ["number", "null"], "minimum": 0},
+          "cache_savings_usd": {"type": ["number", "null"]},
           "server_ms": {"type": ["number", "null"]},
           "server_total_ms": {"type": ["number", "null"], "minimum": 0},
           "network_overhead_ms": {"type": ["number", "null"]},
