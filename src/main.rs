@@ -230,6 +230,10 @@ pub(crate) struct Cli {
     #[arg(help_heading = "Modes", long, value_delimiter = ',')]
     compare: Vec<String>,
 
+    /// With --compare: exit 1 when the comparison fails the regression gate.
+    #[arg(help_heading = "Modes", long)]
+    gate: bool,
+
     /// Merge region-tagged probe reports (comma-separated) into a
     /// cross-region comparison table and exit.
     #[arg(help_heading = "Modes", long, value_delimiter = ',')]
@@ -321,6 +325,21 @@ pub(crate) struct Cli {
     /// Exit 1 if any provider's mean TTFB exceeds this many milliseconds.
     #[arg(help_heading = "CI gates", long)]
     max_ttfb: Option<f64>,
+
+    /// Multi-metric SLO gate (e.g. `max_ttfb_p95_ms=500,max_error_rate=0.02,min_goodput_tps=50`).
+    /// Repeatable; later entries and CLI flags overlay earlier/profile thresholds.
+    #[arg(
+        help_heading = "CI gates",
+        long = "slo",
+        value_name = "SPEC",
+        conflicts_with_all = ["compare", "ramp", "ramp_rps", "suite"]
+    )]
+    pub(crate) slo: Vec<String>,
+
+    /// Profile-supplied SLO policy loaded from `[profiles.<name>.slo]`,
+    /// merged under any CLI `--slo` overlays.
+    #[arg(skip)]
+    pub(crate) profile_slo: Option<llmrace::gates::SloPolicy>,
 
     /// Output report path (markdown).
     #[arg(
@@ -596,10 +615,44 @@ fn resolve_arrival_from_cli(cli: &Cli) -> Result<(ArrivalMode, Option<usize>)> {
     }
 }
 
+fn resolve_slo_from_cli(cli: &Cli) -> Result<Option<llmrace::gates::SloPolicy>> {
+    let mut policy = cli.profile_slo;
+    for spec in &cli.slo {
+        let parsed = llmrace::gates::SloPolicy::parse_spec(spec)
+            .map_err(|msg| anyhow::anyhow!("invalid --slo '{spec}': {msg}"))?;
+        policy = Some(match policy {
+            Some(base) => base.merge(parsed),
+            None => parsed,
+        });
+    }
+    if let Some(p) = policy {
+        p.validate()
+            .map_err(|msg| anyhow::anyhow!("invalid SLO policy: {msg}"))?;
+        if p.is_empty() {
+            return Ok(None);
+        }
+    }
+    Ok(policy)
+}
+
 async fn dispatch(cli: Cli, config: Option<llmrace::config::Config>) -> Result<i32> {
-    // Reject impossible sampling and arrival settings before any mode, including --suite.
+    // Reject impossible sampling, arrival, gate, and SLO settings before any mode, including --suite.
     let _ = sampling_from_cli(&cli)?;
     let _ = resolve_arrival_from_cli(&cli)?;
+    let slo = resolve_slo_from_cli(&cli)?;
+    if cli.gate && cli.compare.is_empty() {
+        anyhow::bail!("--gate requires --compare <baseline.json,current.json>");
+    }
+    if slo.is_some()
+        && (!cli.compare.is_empty()
+            || cli.ramp.is_some()
+            || cli.ramp_rps.is_some()
+            || cli.suite.is_some())
+    {
+        anyhow::bail!(
+            "--slo / profile slo cannot be combined with --compare, --ramp, --ramp-rps, or --suite"
+        );
+    }
     if !cli.max_regression.is_finite() || cli.max_regression < 0.0 {
         anyhow::bail!("--max-regression must be finite and nonnegative");
     }
@@ -661,11 +714,25 @@ async fn dispatch(cli: Cli, config: Option<llmrace::config::Config>) -> Result<i
     if cli.merge.len() == 1 {
         anyhow::bail!("--merge expects two or more comma-separated report paths");
     }
-    if cli.compare.len() == 2 {
-        return modes::compare(&cli.compare, cli.max_regression).map(|_| 0);
-    }
-    if cli.compare.len() == 1 {
-        anyhow::bail!("--compare expects two comma-separated report paths (a.json,b.json)");
+    if !cli.compare.is_empty() {
+        if cli.compare.len() != 2 {
+            anyhow::bail!(
+                "--compare expects exactly two comma-separated report paths (a.json,b.json)"
+            );
+        }
+        return modes::compare(
+            &cli.compare,
+            &modes::CompareOptions {
+                max_regression_pct: cli.max_regression,
+                gate: cli.gate,
+                require_significance: cli.require_significance,
+                fail_on_inconclusive: cli.fail_on_inconclusive,
+                json: cli.json,
+                junit: cli.junit,
+                sarif: cli.sarif,
+                out: &cli.out,
+            },
+        );
     }
     if cli.version_json {
         return modes::version_json().map(|_| 0);
@@ -785,6 +852,10 @@ pub(crate) fn build_run_config(
     check_provider_credentials(&selected)?;
     let sampling = sampling_from_cli(&cli)?;
     let (arrival_mode, max_in_flight) = resolve_arrival_from_cli(&cli)?;
+    let slo = resolve_slo_from_cli(&cli)?;
+    if slo.is_some() && (cli.ramp.is_some() || cli.ramp_rps.is_some() || cli.suite.is_some()) {
+        anyhow::bail!("--slo / profile slo cannot be combined with --ramp, --ramp-rps, or --suite");
+    }
 
     let runs = if cli.duration.is_some() {
         100_000
@@ -917,6 +988,7 @@ pub(crate) fn build_run_config(
         record: cli.record,
         storage: cli.storage,
         max_ttfb: cli.max_ttfb,
+        slo,
         baseline: cli.baseline,
         max_regression: cli.max_regression,
         require_significance: cli.require_significance,
@@ -1206,6 +1278,9 @@ fn apply_profile_fields(
         if let Some(v) = &profile.rubric {
             cli.rubric = Some(v.clone());
         }
+    }
+    if let Some(slo) = profile.slo {
+        cli.profile_slo = Some(slo);
     }
 }
 
@@ -1791,5 +1866,109 @@ mod tests {
         let (blank_rubric, _) =
             parse_with_explicit(&["llmrace", "mock", "--judge", "mock", "--rubric", "   "]);
         assert!(build_run_config(blank_rubric, None).is_err());
+    }
+
+    #[tokio::test]
+    async fn cli_slo_parsing_merging_profile_overlay_and_compare_gate_validation() {
+        let parse_with_explicit = |args: &[&str]| {
+            let matches = <Cli as clap::CommandFactory>::command()
+                .try_get_matches_from(args)
+                .unwrap();
+            let cli = <Cli as clap::FromArgMatches>::from_arg_matches(&matches).unwrap();
+            (cli, matches)
+        };
+
+        // 1. Multiple --slo flags overlay left-to-right on top of profile.slo.
+        let profile = llmrace::config::Profile {
+            slo: Some(llmrace::gates::SloPolicy {
+                max_ttfb_p95_ms: Some(500.0),
+                max_error_rate: Some(0.05),
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        let (mut cli, matches) = parse_with_explicit(&[
+            "llmrace",
+            "mock",
+            "--slo",
+            "max_ttfb_p95_ms=250,min_goodput_tps=40",
+            "--slo",
+            "min_goodput_tps=60",
+        ]);
+        let explicit =
+            |id: &str| matches.value_source(id) == Some(clap::parser::ValueSource::CommandLine);
+        apply_profile_fields(&mut cli, &profile, &explicit);
+        let run_cfg = build_run_config(cli, None).unwrap();
+        let slo = run_cfg.slo.expect("merged slo present");
+        assert_eq!(slo.max_ttfb_p95_ms, Some(250.0));
+        assert_eq!(slo.max_error_rate, Some(0.05));
+        assert_eq!(slo.min_goodput_tps, Some(60.0));
+
+        // 2. Clap rejects --slo with --compare, --ramp, --ramp-rps.
+        for bad_args in [
+            vec![
+                "llmrace",
+                "--slo",
+                "max_ttfb_p95_ms=500",
+                "--compare",
+                "a.json,b.json",
+            ],
+            vec![
+                "llmrace",
+                "--slo",
+                "max_ttfb_p95_ms=500",
+                "--ramp",
+                "1,2",
+                "mock",
+            ],
+            vec![
+                "llmrace",
+                "--slo",
+                "max_ttfb_p95_ms=500",
+                "--ramp-rps",
+                "1,2",
+                "mock",
+            ],
+        ] {
+            assert!(
+                <Cli as clap::CommandFactory>::command()
+                    .try_get_matches_from(&bad_args)
+                    .is_err(),
+                "must reject conflicting args: {bad_args:?}"
+            );
+        }
+
+        // 3. Post-profile check rejects profile.slo combined with --compare, --ramp, --ramp-rps.
+        let (mut cmp_cli, _) = parse_with_explicit(&["llmrace", "--compare", "a.json,b.json"]);
+        apply_profile_fields(&mut cmp_cli, &profile, &|_| false);
+        let cmp_err = dispatch(cmp_cli, None).await.unwrap_err().to_string();
+        assert!(cmp_err.contains("cannot be combined"), "{cmp_err}");
+
+        let (mut ramp_cli, _) = parse_with_explicit(&["llmrace", "--ramp", "1,2", "mock"]);
+        apply_profile_fields(&mut ramp_cli, &profile, &|_| false);
+        assert!(build_run_config(ramp_cli, None).is_err());
+
+        let (mut ramp_rps_cli, _) = parse_with_explicit(&["llmrace", "--ramp-rps", "1,2", "mock"]);
+        apply_profile_fields(&mut ramp_rps_cli, &profile, &|_| false);
+        assert!(build_run_config(ramp_rps_cli, None).is_err());
+
+        // 4. --gate without --compare is rejected.
+        let (orphan_gate, _) = parse_with_explicit(&["llmrace", "--gate", "mock"]);
+        let gate_err = dispatch(orphan_gate, None).await.unwrap_err().to_string();
+        assert!(gate_err.contains("--gate requires --compare"), "{gate_err}");
+
+        // 5. --compare with 1 path or 3 paths is rejected (fixes latent len >= 3 bug).
+        for bad_cmp in ["a.json", "a.json,b.json,c.json"] {
+            let (cli, _) = parse_with_explicit(&["llmrace", "--compare", bad_cmp]);
+            let err = dispatch(cli, None).await.unwrap_err().to_string();
+            assert!(
+                err.contains("--compare expects exactly two"),
+                "expected error for --compare {bad_cmp}, got: {err}"
+            );
+        }
+
+        // 6. Malformed --slo spec is rejected cleanly.
+        let (bad_slo, _) = parse_with_explicit(&["llmrace", "mock", "--slo", "bogus=10"]);
+        assert!(resolve_slo_from_cli(&bad_slo).is_err());
     }
 }
