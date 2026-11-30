@@ -29,12 +29,37 @@ fn is_fuzz_safe(report: &BaselineReport) -> bool {
         })
 }
 
+fn has_illegal_xml10_control_char(s: &str) -> bool {
+    s.chars().any(|c| {
+        matches!(
+            c as u32,
+            0x00..=0x08 | 0x0B | 0x0C | 0x0E..=0x1F
+        )
+    })
+}
+
+fn has_raw_terminal_control_char(s: &str) -> bool {
+    s.chars().any(|c| {
+        c == '\x1b' || (c != '\n' && (matches!(c, '\x00'..='\x1f' | '\x7f') || c.is_control()))
+    })
+}
+
 fn exercise(current: &BaselineReport, baseline: &BaselineReport) {
     let cmp = llmrace::regression::compare_baselines(current, baseline, 15.0);
+    let table = cmp.terminal_table(15.0);
+    assert!(
+        !has_raw_terminal_control_char(&table),
+        "terminal_table emitted raw control or ANSI ESC char: {table:?}"
+    );
     for (req_sig, fail_inc) in [(false, false), (true, false), (true, true)] {
         let _ = cmp.gate_failed_with_policy(req_sig, fail_inc);
         let _ = cmp.verdict_json_with_policy(15.0, req_sig, fail_inc);
         let _ = cmp.markdown_section(15.0, req_sig);
+        let junit = llmrace::report::junit_xml_with_gate(&[], Some(&cmp), req_sig, fail_inc);
+        assert!(
+            !has_illegal_xml10_control_char(&junit),
+            "junit_xml_with_gate emitted illegal XML 1.0 control char"
+        );
         let _ = llmrace::sarif::sarif_with_policy(&[], Some((&cmp, 15.0, req_sig)), None, fail_inc);
     }
 }
