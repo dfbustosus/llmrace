@@ -106,6 +106,52 @@ pub fn markdown(summaries: &[LaneSummary], prompt: &str, runs: usize, max_tokens
             sat_ttft.join(", ")
         ));
     }
+    let tail_lines: Vec<String> = summaries
+        .iter()
+        .filter(|s| s.successful())
+        .filter_map(|s| {
+            let total_p95 = s.request_total_p95_ms();
+            let total_p99 = s.request_total_p99_ms();
+            let itl_p99 = s.itl_p99_ms();
+            let rps = s.achieved_rps();
+            if total_p95.is_none() && rps.is_none() {
+                return None;
+            }
+            let mut details = Vec::new();
+            if let Some(p95) = total_p95 {
+                details.push(format!(
+                    "total p95 {} ms",
+                    crate::util::md_escape_cell(&fmt_ms(p95))
+                ));
+            }
+            if let Some(p99) = total_p99 {
+                details.push(format!(
+                    "p99 {} ms",
+                    crate::util::md_escape_cell(&fmt_ms(p99))
+                ));
+            }
+            if let Some(itl) = itl_p99 {
+                details.push(format!(
+                    "ITL p99 {} ms",
+                    crate::util::md_escape_cell(&fmt_ms(itl))
+                ));
+            }
+            if let Some(achieved) = rps {
+                details.push(format!("{achieved:.2} req/s"));
+            }
+            Some(format!(
+                "{} ({})",
+                crate::util::md_escape_cell(&lane_label(s, summaries)),
+                details.join(", ")
+            ))
+        })
+        .collect();
+    if !tail_lines.is_empty() {
+        out.push_str(&format!(
+            "> Request tail latency & throughput: {}.\n",
+            tail_lines.join(", ")
+        ));
+    }
     let cache_lines: Vec<String> = summaries
         .iter()
         .filter(|s| s.successful())
@@ -559,6 +605,29 @@ mod tests {
         let md = markdown(&[lane], "hi", 2, 32);
         assert!(
             md.contains("> Prompt cache: p\\|1&lt;script&gt; (50% hit, TTFT 120 → &lt;1 ms, -$0.050 savings/run)."),
+            "{md}"
+        );
+    }
+
+    #[test]
+    fn markdown_tail_latency_note_escapes_labels_and_sub_ms_values() {
+        let lane = LaneSummary {
+            name: "p|x<tag>".into(),
+            model: "m".into(),
+            concurrency: 1,
+            measured_wall_ms: Some(1000.0),
+            runs: vec![RunMetrics {
+                total_ms: 0.4,
+                ttfb_ms: 0.2,
+                tokens: 10,
+                itl_gaps_ms: vec![0.3],
+                ..RunMetrics::default()
+            }],
+            ..LaneSummary::default()
+        };
+        let md = markdown(&[lane], "hi", 1, 32);
+        assert!(
+            md.contains("> Request tail latency & throughput: p\\|x&lt;tag&gt; (total p95 &lt;1 ms, p99 &lt;1 ms, ITL p99 &lt;1 ms, 1.00 req/s)."),
             "{md}"
         );
     }
