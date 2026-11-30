@@ -293,10 +293,13 @@ async fn run_round(
         }
         if probe {
             // A connection probe carries no system prompt, JSON output
-            // constraint, or tool schemas, so warmup cannot prime the prefix
-            // cache or trigger HTTP 400s on minimal "ping" prompts.
+            // constraint, reasoning/thinking controls, or tool schemas, so
+            // warmup cannot prime the prefix cache or trigger HTTP 400s on
+            // minimal "ping" prompts (e.g. `max_tokens > budget_tokens`).
             sampling.system = None;
             sampling.json_output = None;
+            sampling.reasoning_effort = None;
+            sampling.thinking_budget = None;
         }
         let job = RequestJob {
             client: client.clone(),
