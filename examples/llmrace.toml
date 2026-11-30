@@ -25,6 +25,16 @@ runs = 5
 warmup = 1
 concurrency = 8
 
+# Open-loop load test: Poisson arrivals at 5 req/s with bounded in-flight concurrency
+# (pair with `--duration 30` on the CLI for a time-bounded window).
+[profiles.load]
+providers = ["openai", "groq"]
+runs = 50
+warmup = 1
+rps = 5
+arrival = "poisson"
+max_in_flight = 32
+
 # Reproducible comparison: pin sampling and stamp it into the report.
 # `temperature = 0` (an integer) is accepted; Anthropic only allows 0..=1.
 [profiles.repro]
