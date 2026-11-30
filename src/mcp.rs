@@ -5,7 +5,7 @@
 //! API keys come from the environment; values never appear in responses.
 
 use anyhow::Result;
-use llmrace::bench::WarmupMode;
+use llmrace::bench::{ArrivalMode, WarmupMode};
 use llmrace::provider::{JsonOutput, PromptCache, ProviderSpec, ReasoningEffort, Sampling};
 use llmrace::race::{GatePolicy, Race, DEFAULT_PROMPT};
 use llmrace::regression::BaselineReport;
@@ -15,6 +15,9 @@ use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncWriteExt, BufReader};
 const PROTOCOL_VERSION: &str = "2024-11-05";
 const MAX_LINE_BYTES: usize = 1024 * 1024;
 const MAX_FILE_BYTES: usize = 10 * 1024 * 1024;
+const MCP_MAX_RPS: f64 = 100.0;
+const MCP_MAX_IN_FLIGHT: usize = 64;
+const MCP_MAX_SCHEDULE_SECS: f64 = 600.0;
 
 enum LineRead {
     Eof,
@@ -237,6 +240,32 @@ fn shared_race_properties() -> serde_json::Map<String, Value> {
         json!({"type": "integer", "minimum": 1, "maximum": 128}),
     );
     props.insert(
+        "rps".into(),
+        json!({
+            "type": "number",
+            "minimum": ArrivalMode::MIN_RPS,
+            "maximum": MCP_MAX_RPS,
+            "description": "Open-loop arrival rate in requests/sec (0.01..=100; mutually exclusive with concurrency > 1)"
+        }),
+    );
+    props.insert(
+        "arrival".into(),
+        json!({
+            "type": "string",
+            "enum": ["constant", "poisson"],
+            "description": "Open-loop arrival distribution (constant or poisson; requires rps)"
+        }),
+    );
+    props.insert(
+        "max_in_flight".into(),
+        json!({
+            "type": "integer",
+            "minimum": 1,
+            "maximum": MCP_MAX_IN_FLIGHT,
+            "description": "Maximum concurrent in-flight requests per lane in open-loop mode (1..=64; requires rps)"
+        }),
+    );
+    props.insert(
         "retries".into(),
         json!({"type": "integer", "minimum": 0, "maximum": 10}),
     );
@@ -406,6 +435,21 @@ fn opt_f64_non_neg(args: &Value, key: &str) -> Result<Option<f64>, String> {
     Ok(Some(parsed))
 }
 
+fn opt_f64_in_range(args: &Value, key: &str, min: f64, max: f64) -> Result<Option<f64>, String> {
+    let Some(value) = args.get(key) else {
+        return Ok(None);
+    };
+    let Some(parsed) = value.as_f64() else {
+        return Err(format!("'{key}' must be a finite number in {min}..={max}"));
+    };
+    if !parsed.is_finite() || !(min..=max).contains(&parsed) {
+        return Err(format!(
+            "'{key}' must be a finite number in {min}..={max}, got {parsed}"
+        ));
+    }
+    Ok(Some(parsed))
+}
+
 fn opt_bool(args: &Value, key: &str) -> Result<Option<bool>, String> {
     let Some(value) = args.get(key) else {
         return Ok(None);
@@ -490,6 +534,30 @@ async fn build_race(args: &Value) -> Result<Race, String> {
     let warmup = opt_usize_in_range(args, "warmup", 0, 100)?;
     let max_tokens = opt_u64_in_range(args, "max_tokens", 1, 131_072)?;
     let concurrency = opt_usize_in_range(args, "concurrency", 1, 128)?;
+    let rps = opt_f64_in_range(args, "rps", ArrivalMode::MIN_RPS, MCP_MAX_RPS)?;
+    let arrival = opt_str(args, "arrival")?;
+    let max_in_flight = opt_usize_in_range(args, "max_in_flight", 1, MCP_MAX_IN_FLIGHT)?;
+    let arrival_mode = if let Some(rate) = rps {
+        if concurrency.is_some_and(|c| c > 1) {
+            return Err("'rps' cannot be combined with 'concurrency' > 1".into());
+        }
+        let effective_runs = runs.unwrap_or(3);
+        let estimated_secs = (effective_runs as f64) / rate;
+        if !estimated_secs.is_finite() || estimated_secs > MCP_MAX_SCHEDULE_SECS {
+            return Err(format!(
+                "open-loop schedule ({effective_runs} runs at {rate} rps \u{2248} {estimated_secs:.1}s) exceeds the {MCP_MAX_SCHEDULE_SECS:.0}s MCP budget"
+            ));
+        }
+        ArrivalMode::from_kind_and_rps(arrival, rate)?
+    } else {
+        if arrival.is_some() {
+            return Err("'arrival' requires 'rps'".into());
+        }
+        if max_in_flight.is_some() {
+            return Err("'max_in_flight' requires 'rps'".into());
+        }
+        ArrivalMode::ClosedLoop
+    };
     let retries = opt_usize_in_range(args, "retries", 0, 10)?;
     let timeout_secs = opt_u64_in_range(args, "timeout_secs", 1, 600)?;
     let warmup_mode = match opt_str(args, "warmup_mode")? {
@@ -556,6 +624,11 @@ async fn build_race(args: &Value) -> Result<Race, String> {
     }
     if let Some(concurrency) = concurrency {
         race = race.concurrency(concurrency);
+    }
+    if arrival_mode.is_open_loop() {
+        race = race
+            .arrival_mode(arrival_mode)
+            .max_in_flight(max_in_flight.unwrap_or(MCP_MAX_IN_FLIGHT));
     }
     if let Some(retries) = retries {
         race = race.retries(retries);
@@ -1079,6 +1152,135 @@ mod tests {
             let props = &tool["inputSchema"]["properties"];
             assert_eq!(props["prompt_cache"]["type"], "string");
             assert_eq!(props["prompt_cache"]["enum"], json!(["5m", "1h"]));
+        }
+    }
+
+    #[tokio::test]
+    async fn build_race_open_loop_validates_bounds_caps_and_schema() {
+        // Valid open-loop constant and poisson calls with mock succeed.
+        let race = build_race(&json!({
+            "providers": ["mock"],
+            "runs": 2,
+            "warmup": 0,
+            "rps": 50.0,
+            "arrival": "poisson",
+            "max_in_flight": 8,
+            "concurrency": 1
+        }))
+        .await
+        .unwrap();
+        let outcome = race.run().await.unwrap();
+        assert_eq!(outcome.summaries.len(), 1);
+        assert!(outcome.summaries[0].successful());
+
+        // rps bounds & type validation.
+        for bad in [
+            json!({"providers": ["mock"], "rps": 0.0}),
+            json!({"providers": ["mock"], "rps": 0.009}),
+            json!({"providers": ["mock"], "rps": 100.1}),
+            json!({"providers": ["mock"], "rps": -5.0}),
+            json!({"providers": ["mock"], "rps": "fast"}),
+            json!({"providers": ["mock"], "rps": null}),
+        ] {
+            assert!(
+                build_race(&bad).await.is_err(),
+                "must reject invalid rps: {bad}"
+            );
+        }
+
+        // Schedule-duration DoS cap: 1000 runs at 0.01 rps (~27.8h) must be rejected.
+        let budget_err = build_race(&json!({
+            "providers": ["mock"],
+            "runs": 1000,
+            "rps": 0.01
+        }))
+        .await
+        .err()
+        .unwrap();
+        assert!(budget_err.contains("600s MCP budget"), "{budget_err}");
+
+        // Boundary inside budget (6 runs at 0.01 rps == 600s) is accepted.
+        assert!(build_race(&json!({
+            "providers": ["mock"],
+            "runs": 6,
+            "rps": 0.01
+        }))
+        .await
+        .is_ok());
+
+        // max_in_flight > 64 or 0 rejected.
+        assert!(build_race(&json!({
+            "providers": ["mock"],
+            "rps": 10.0,
+            "max_in_flight": 65
+        }))
+        .await
+        .is_err());
+        assert!(build_race(&json!({
+            "providers": ["mock"],
+            "rps": 10.0,
+            "max_in_flight": 0
+        }))
+        .await
+        .is_err());
+
+        // concurrency > 1 + rps rejected.
+        let conc_err = build_race(&json!({
+            "providers": ["mock"],
+            "rps": 10.0,
+            "concurrency": 2
+        }))
+        .await
+        .err()
+        .unwrap();
+        assert!(conc_err.contains("concurrency"), "{conc_err}");
+
+        // Orphan arrival / max_in_flight without rps rejected.
+        let orphan_arrival = build_race(&json!({
+            "providers": ["mock"],
+            "arrival": "poisson"
+        }))
+        .await
+        .err()
+        .unwrap();
+        assert!(
+            orphan_arrival.contains("requires 'rps'"),
+            "{orphan_arrival}"
+        );
+
+        let orphan_mif = build_race(&json!({
+            "providers": ["mock"],
+            "max_in_flight": 16
+        }))
+        .await
+        .err()
+        .unwrap();
+        assert!(orphan_mif.contains("requires 'rps'"), "{orphan_mif}");
+
+        // Invalid arrival string rejected.
+        assert!(build_race(&json!({
+            "providers": ["mock"],
+            "rps": 10.0,
+            "arrival": "burst"
+        }))
+        .await
+        .is_err());
+
+        // Tool schemas expose rps, arrival, max_in_flight on both race and gate.
+        let list = tools_list();
+        let tools = list["tools"].as_array().unwrap();
+        for tool_name in ["llmrace_race", "llmrace_gate"] {
+            let tool = tools
+                .iter()
+                .find(|t| t["name"] == tool_name)
+                .expect("tool listed");
+            let props = &tool["inputSchema"]["properties"];
+            assert_eq!(props["rps"]["type"], "number");
+            assert_eq!(props["rps"]["minimum"], ArrivalMode::MIN_RPS);
+            assert_eq!(props["rps"]["maximum"], MCP_MAX_RPS);
+            assert_eq!(props["arrival"]["enum"], json!(["constant", "poisson"]));
+            assert_eq!(props["max_in_flight"]["minimum"], 1);
+            assert_eq!(props["max_in_flight"]["maximum"], MCP_MAX_IN_FLIGHT);
         }
     }
 }
