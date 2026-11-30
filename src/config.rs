@@ -145,6 +145,9 @@ pub struct Profile {
     /// Explicit thinking token budget (`0` disables thinking where supported).
     #[serde(default)]
     pub thinking_budget: Option<u64>,
+    /// Prompt prefix caching breakpoint TTL (`5m` or `1h`).
+    #[serde(default)]
+    pub prompt_cache: Option<String>,
     /// Path to a shared JSONL workload file.
     #[serde(default)]
     pub workload: Option<String>,
@@ -563,6 +566,13 @@ fn validate_profile(name: &str, p: &Profile) -> Result<()> {
             }
         }
     }
+    if let Some(raw) = p.prompt_cache.as_deref() {
+        if crate::provider::PromptCache::parse(raw).is_none() {
+            return Err(Error::Config(format!(
+                "profile '{name}': invalid prompt_cache '{raw}' (expected 5m or 1h)"
+            )));
+        }
+    }
     Ok(())
 }
 
@@ -945,5 +955,40 @@ mod tests {
                 "expected '{expected_substr}' in '{err}'"
             );
         }
+    }
+
+    #[test]
+    fn profile_validation_checks_prompt_cache() {
+        let valid = Config::from_toml_str(
+            r#"
+            [profiles.short]
+            prompt_cache = "5m"
+
+            [profiles.long]
+            prompt_cache = "1h"
+            "#,
+        )
+        .unwrap();
+        assert_eq!(
+            valid.profile("short").unwrap().prompt_cache.as_deref(),
+            Some("5m")
+        );
+        assert_eq!(
+            valid.profile("long").unwrap().prompt_cache.as_deref(),
+            Some("1h")
+        );
+
+        let err = Config::from_toml_str(
+            r#"
+            [profiles.bad]
+            prompt_cache = "24h"
+            "#,
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(
+            err.contains("profile 'bad': invalid prompt_cache '24h' (expected 5m or 1h)"),
+            "{err}"
+        );
     }
 }
