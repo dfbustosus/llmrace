@@ -9,9 +9,32 @@ mod run;
 
 use anyhow::{Context, Result};
 use clap::Parser;
-use llmrace::bench::BenchConfig;
+use llmrace::bench::{ArrivalMode, BenchConfig};
 use llmrace::provider::ProviderSpec;
 use run::{resolve_model, RunConfig};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, clap::ValueEnum)]
+enum ArrivalArg {
+    Constant,
+    Poisson,
+}
+
+impl ArrivalArg {
+    const fn as_str(self) -> &'static str {
+        match self {
+            Self::Constant => "constant",
+            Self::Poisson => "poisson",
+        }
+    }
+
+    fn parse(raw: &str) -> Option<Self> {
+        match raw {
+            "constant" => Some(Self::Constant),
+            "poisson" => Some(Self::Poisson),
+            _ => None,
+        }
+    }
+}
 
 #[derive(Parser, Clone)]
 #[command(
@@ -69,6 +92,38 @@ pub(crate) struct Cli {
     /// report throughput per level; conflicts with -c, --sweep and --watch.
     #[arg(help_heading = "Race", long, conflicts_with_all = ["concurrency", "sweep", "watch"])]
     ramp: Option<String>,
+
+    /// Open-loop arrival rate in requests per second (0.01..=10000). Launches
+    /// requests on an independent schedule instead of waiting for prior
+    /// responses; conflicts with -c, --ramp, --ramp-rps, and --suite.
+    #[arg(
+        help_heading = "Race",
+        long,
+        value_name = "RPS",
+        conflicts_with_all = ["concurrency", "ramp", "ramp_rps", "suite"]
+    )]
+    rps: Option<f64>,
+
+    /// Open-loop arrival distribution (`constant` or `poisson`, default
+    /// `constant`). Used with `--rps` or `--ramp-rps`.
+    #[arg(help_heading = "Race", long, value_enum)]
+    arrival: Option<ArrivalArg>,
+
+    /// Maximum concurrent in-flight requests per lane in open-loop mode
+    /// (1..=1024, default 64). Used with `--rps` or `--ramp-rps`.
+    #[arg(help_heading = "Race", long, value_name = "N")]
+    max_in_flight: Option<usize>,
+
+    /// Open-loop saturation curve: race at each arrival rate in requests/sec
+    /// (e.g. 0.5,1,2,5) and report aggregate throughput and tail latency;
+    /// conflicts with --ramp, --rps, -c, --suite, --sweep, and --watch.
+    #[arg(
+        help_heading = "Race",
+        long,
+        value_name = "RATES",
+        conflicts_with_all = ["ramp", "rps", "concurrency", "suite", "sweep", "watch"]
+    )]
+    ramp_rps: Option<String>,
 
     /// Model override: plain (`gpt-4o-mini`) applies to every provider,
     /// `provider=model` (e.g. `ollama=llama3.2:1b`) targets one. Repeatable.
@@ -493,9 +548,37 @@ pub(crate) fn sampling_from_cli(cli: &Cli) -> Result<llmrace::provider::Sampling
     .map_err(|e| anyhow::anyhow!("{e}"))
 }
 
+fn resolve_arrival_from_cli(cli: &Cli) -> Result<(ArrivalMode, Option<usize>)> {
+    if cli.rps.is_some() || cli.ramp_rps.is_some() {
+        if cli.concurrency > 1 {
+            anyhow::bail!("--rps/--ramp-rps cannot be combined with --concurrency > 1");
+        }
+        if let Some(mif) = cli.max_in_flight {
+            ArrivalMode::check_max_in_flight(mif)
+                .map_err(|msg| anyhow::anyhow!("--max-in-flight: {msg}"))?;
+        }
+        if let Some(rps) = cli.rps {
+            let mode = ArrivalMode::from_kind_and_rps(cli.arrival.map(ArrivalArg::as_str), rps)
+                .map_err(|msg| anyhow::anyhow!("--rps: {msg}"))?;
+            Ok((mode, cli.max_in_flight))
+        } else {
+            Ok((ArrivalMode::ClosedLoop, None))
+        }
+    } else {
+        if cli.arrival.is_some() {
+            anyhow::bail!("--arrival requires --rps or --ramp-rps");
+        }
+        if cli.max_in_flight.is_some() {
+            anyhow::bail!("--max-in-flight requires --rps or --ramp-rps");
+        }
+        Ok((ArrivalMode::ClosedLoop, None))
+    }
+}
+
 async fn dispatch(cli: Cli, config: Option<llmrace::config::Config>) -> Result<i32> {
-    // Reject impossible sampling before any mode, including --suite.
+    // Reject impossible sampling and arrival settings before any mode, including --suite.
     let _ = sampling_from_cli(&cli)?;
+    let _ = resolve_arrival_from_cli(&cli)?;
     if !cli.max_regression.is_finite() || cli.max_regression < 0.0 {
         anyhow::bail!("--max-regression must be finite and nonnegative");
     }
@@ -507,6 +590,9 @@ async fn dispatch(cli: Cli, config: Option<llmrace::config::Config>) -> Result<i
     }
     if cli.fail_on_inconclusive && !cli.require_significance {
         anyhow::bail!("--fail-on-inconclusive requires --require-significance");
+    }
+    if cli.duration == Some(0) {
+        anyhow::bail!("--duration must be positive");
     }
     if cli.max_tokens == 0 || cli.warmup.checked_add(cli.runs).is_none() {
         anyhow::bail!("max-tokens must be positive and round counts must not overflow");
@@ -588,6 +674,9 @@ async fn dispatch(cli: Cli, config: Option<llmrace::config::Config>) -> Result<i
     if let Some(spec) = &cfg.ramp {
         let levels = run::parse_ramp_levels(spec)?;
         run::ramp_race(cfg, &levels).await
+    } else if let Some(spec) = &cfg.ramp_rps {
+        let levels = run::parse_rps_levels(spec)?;
+        run::ramp_rps_race(cfg, &levels).await
     } else if cfg.watch {
         run::watch_race(cfg).await
     } else {
@@ -673,11 +762,8 @@ pub(crate) fn build_run_config(
     // pre-flight: fail fast on experimental providers missing credentials
     // (better than starting the race and failing on the first request)
     check_provider_credentials(&selected)?;
-    let client = llmrace::provider::benchmark_client(
-        std::time::Duration::from_secs(cli.timeout),
-        cli.concurrency,
-    )?;
     let sampling = sampling_from_cli(&cli)?;
+    let (arrival_mode, max_in_flight) = resolve_arrival_from_cli(&cli)?;
 
     let runs = if cli.duration.is_some() {
         100_000
@@ -726,12 +812,26 @@ pub(crate) fn build_run_config(
         sampling,
         price_book: None,
         warmup_mode: cli.warmup_mode(),
+        arrival_mode,
+        max_in_flight,
     };
+    bench
+        .validate_arrival()
+        .map_err(|msg| anyhow::anyhow!("{msg}"))?;
+    let client = llmrace::provider::benchmark_client(
+        std::time::Duration::from_secs(cli.timeout),
+        bench.effective_pool_size(),
+    )?;
     let weights = match &cli.weights {
         Some(spec) => llmrace::score::Weights::parse(spec)
             .map_err(|e| anyhow::anyhow!("invalid --weights '{spec}': {e}"))?,
         None => llmrace::score::Weights::default(),
     };
+    let ramp_rps_arrival = cli
+        .ramp_rps
+        .as_ref()
+        .and_then(|_| cli.arrival.map(ArrivalArg::as_str));
+    let ramp_rps_max_in_flight = cli.ramp_rps.as_ref().and(cli.max_in_flight);
     Ok(RunConfig {
         client,
         providers: selected,
@@ -741,6 +841,9 @@ pub(crate) fn build_run_config(
         sweep: cli.sweep,
         custom_variants,
         ramp: cli.ramp,
+        ramp_rps: cli.ramp_rps,
+        ramp_rps_arrival,
+        ramp_rps_max_in_flight,
         quiet: cli.quiet,
         no_tui: cli.no_tui,
         winner: cli.winner,
@@ -890,9 +993,28 @@ fn apply_profile_fields(
             cli.warmup_mode = v.clone();
         }
     }
-    if !explicit("concurrency") {
+    if !explicit("concurrency") && !explicit("rps") && !explicit("ramp_rps") {
         if let Some(v) = profile.concurrency {
             cli.concurrency = v;
+        }
+    }
+    if !explicit("concurrency") && !explicit("ramp") && !explicit("suite") {
+        if !explicit("rps") && !explicit("ramp_rps") {
+            if let Some(v) = profile.rps {
+                cli.rps = Some(v);
+            }
+        }
+        if !explicit("arrival") {
+            if let Some(v) = &profile.arrival {
+                if let Some(parsed) = ArrivalArg::parse(v) {
+                    cli.arrival = Some(parsed);
+                }
+            }
+        }
+        if !explicit("max_in_flight") {
+            if let Some(v) = profile.max_in_flight {
+                cli.max_in_flight = Some(v);
+            }
         }
     }
     if !explicit("max_tokens") {
@@ -1358,5 +1480,123 @@ mod tests {
             sampling_from_cli(&cli).unwrap().prompt_cache,
             Some(llmrace::provider::PromptCache::Ephemeral1h)
         );
+    }
+
+    #[test]
+    fn cli_open_loop_flags_profile_merging_and_validation() {
+        let parse_with_explicit = |args: &[&str]| {
+            let matches = <Cli as clap::CommandFactory>::command()
+                .try_get_matches_from(args)
+                .unwrap();
+            let cli = <Cli as clap::FromArgMatches>::from_arg_matches(&matches).unwrap();
+            (cli, matches)
+        };
+
+        // Clap rejects conflicting flag pairs.
+        for bad_args in [
+            vec!["llmrace", "--rps", "5", "-c", "2", "mock"],
+            vec!["llmrace", "--rps", "5", "--ramp", "1,2", "mock"],
+            vec!["llmrace", "--rps", "5", "--ramp-rps", "1,2", "mock"],
+            vec!["llmrace", "--rps", "5", "--suite", "s.toml"],
+            vec!["llmrace", "--ramp-rps", "1,2", "--ramp", "1,2", "mock"],
+            vec!["llmrace", "--ramp-rps", "1,2", "-c", "2", "mock"],
+            vec!["llmrace", "--ramp-rps", "1,2", "--sweep", "short", "mock"],
+            vec!["llmrace", "--ramp-rps", "1,2", "--watch", "mock"],
+            vec!["llmrace", "--ramp-rps", "1,2", "--suite", "s.toml"],
+        ] {
+            assert!(
+                <Cli as clap::CommandFactory>::command()
+                    .try_get_matches_from(&bad_args)
+                    .is_err(),
+                "must reject conflicting args: {bad_args:?}"
+            );
+        }
+
+        // Profile with rps/arrival/max_in_flight merges cleanly and accepts --arrival override.
+        let load_profile = llmrace::config::Profile {
+            rps: Some(5.0),
+            arrival: Some("constant".into()),
+            max_in_flight: Some(32),
+            ..Default::default()
+        };
+        let (mut cli, matches) = parse_with_explicit(&["llmrace", "--arrival", "poisson", "mock"]);
+        let explicit =
+            |id: &str| matches.value_source(id) == Some(clap::parser::ValueSource::CommandLine);
+        apply_profile_fields(&mut cli, &load_profile, &explicit);
+        assert_eq!(cli.rps, Some(5.0));
+        assert_eq!(cli.arrival, Some(ArrivalArg::Poisson));
+        assert_eq!(cli.max_in_flight, Some(32));
+        let (mode, mif) = resolve_arrival_from_cli(&cli).unwrap();
+        assert_eq!(mode, ArrivalMode::PoissonRps(5.0));
+        assert_eq!(mif, Some(32));
+
+        // Explicit -c suppresses profile rps/arrival/max_in_flight.
+        let (mut cli, matches) = parse_with_explicit(&["llmrace", "-c", "4", "mock"]);
+        let explicit =
+            |id: &str| matches.value_source(id) == Some(clap::parser::ValueSource::CommandLine);
+        apply_profile_fields(&mut cli, &load_profile, &explicit);
+        assert_eq!(cli.concurrency, 4);
+        assert!(cli.rps.is_none());
+        assert!(cli.arrival.is_none());
+        assert!(cli.max_in_flight.is_none());
+        assert_eq!(
+            resolve_arrival_from_cli(&cli).unwrap(),
+            (ArrivalMode::ClosedLoop, None)
+        );
+
+        // Explicit --ramp suppresses profile open-loop settings.
+        let (mut cli, matches) = parse_with_explicit(&["llmrace", "--ramp", "1,2,4", "mock"]);
+        let explicit =
+            |id: &str| matches.value_source(id) == Some(clap::parser::ValueSource::CommandLine);
+        apply_profile_fields(&mut cli, &load_profile, &explicit);
+        assert!(cli.rps.is_none());
+        assert!(cli.arrival.is_none());
+        assert!(cli.max_in_flight.is_none());
+
+        // Explicit --rps or --ramp-rps suppresses profile concurrency.
+        let heavy_profile = llmrace::config::Profile {
+            concurrency: Some(8),
+            ..Default::default()
+        };
+        let (mut cli, matches) = parse_with_explicit(&["llmrace", "--rps", "2.5", "mock"]);
+        let explicit =
+            |id: &str| matches.value_source(id) == Some(clap::parser::ValueSource::CommandLine);
+        apply_profile_fields(&mut cli, &heavy_profile, &explicit);
+        assert_eq!(cli.concurrency, 1);
+        assert_eq!(
+            resolve_arrival_from_cli(&cli).unwrap(),
+            (ArrivalMode::ConstantRps(2.5), None)
+        );
+
+        let (mut cli, matches) = parse_with_explicit(&["llmrace", "--ramp-rps", "0.5,1,2", "mock"]);
+        let explicit =
+            |id: &str| matches.value_source(id) == Some(clap::parser::ValueSource::CommandLine);
+        apply_profile_fields(&mut cli, &heavy_profile, &explicit);
+        assert_eq!(cli.concurrency, 1);
+        assert_eq!(
+            resolve_arrival_from_cli(&cli).unwrap(),
+            (ArrivalMode::ClosedLoop, None)
+        );
+
+        // Orphan --arrival and --max-in-flight fail post-merge validation.
+        let (orphan_arrival, _) = parse_with_explicit(&["llmrace", "--arrival", "poisson", "mock"]);
+        assert!(resolve_arrival_from_cli(&orphan_arrival)
+            .unwrap_err()
+            .to_string()
+            .contains("--arrival requires"));
+
+        let (orphan_mif, _) = parse_with_explicit(&["llmrace", "--max-in-flight", "16", "mock"]);
+        assert!(resolve_arrival_from_cli(&orphan_mif)
+            .unwrap_err()
+            .to_string()
+            .contains("--max-in-flight requires"));
+
+        // Out-of-range --rps and --max-in-flight fail validation.
+        let (bad_rps, _) = parse_with_explicit(&["llmrace", "--rps", "0", "mock"]);
+        assert!(resolve_arrival_from_cli(&bad_rps).is_err());
+
+        let (bad_mif, _) =
+            parse_with_explicit(&["llmrace", "--rps", "5", "--max-in-flight", "0", "mock"]);
+        assert!(resolve_arrival_from_cli(&bad_mif).is_err());
     }
 }
