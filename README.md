@@ -148,6 +148,12 @@ llmrace openai groq -c 8 -n 5
 # Saturation curve: race at each concurrency level, find the throughput knee
 llmrace openai groq --ramp 1,2,4,8 -n 3
 
+# Open-loop arrival-rate load test (avoids coordinated omission; constant or poisson)
+llmrace openai groq --rps 5 --arrival poisson --max-in-flight 32 --duration 30
+
+# Open-loop saturation curve across target arrival rates (requests/sec)
+llmrace openai groq --ramp-rps 0.5,1,2,5 --arrival poisson --max-in-flight 32 -n 10
+
 # Time-bounded runs keep rounds and request attempts in memory for statistics.
 # Memory grows with output length, concurrency and retries. For long-horizon
 # monitoring use --watch --record: it persists each round immediately and
@@ -277,11 +283,12 @@ Opt-in local daemons (`ollama-native`, `lmstudio`, `llamacpp`, `vllm`) and `[pro
 |--------|------------|
 | **TTFT** | Time to first token. Same clock as TTFB: from just before the request is sent to the first streamed token (includes connection, TLS and queueing). Reports print TTFT; JSON keeps `mean_ttfb_ms` and adds `ttft_ms` |
 | **TPOT** | Time per output token: the effective generation window divided by completion tokens. JSON reports the median (`tpot_p50_ms`) and p95 (`tpot_p95_ms`) across rounds |
-| **Saturation peak** | `--ramp` races at each concurrency level and marks the concurrency where goodput peaks (⬇ flags a goodput drop of more than 10% past it). JSON names the first level whose failure rate crosses 5% |
+| **Saturation peak** | `--ramp` races at each concurrency level and marks where goodput peaks; `--ramp-rps` sweeps open-loop arrival rates (`--arrival constant\|poisson`, `--max-in-flight N`) and marks where aggregate wall throughput peaks (⬇ flags >10% drop). JSON names the first level whose failure rate crosses 5% |
 | **Tokens/s** | Completion tokens divided by the *effective generation window* (total − TTFB, widened to the provider-reported server processing time when longer); with `--concurrency N`, total tokens of all N parallel requests over the round window — i.e. saturation throughput |
-| **ITL p50 / p95** | Distribution of inter-token gaps while streaming — how *smooth* the stream feels, not just how fast it finishes |
+| **ITL p50 / p95 / p99** | Distribution of inter-token gaps while streaming (`itl_p50_ms`, `itl_p95_ms`, `itl_p99_ms`) — how *smooth* the stream feels, including tool-call argument chunks |
 | **Stutters** | Inter-token gaps over 250 ms — visible streaming hiccups, counted per lane |
 | **Latency p50 / p95** | Distribution of round time-to-last-token (linear-interpolation percentiles) |
+| **Per-request tails & RPS** | Per-request distributions across successful requests (`request_ttfb_p50_ms`, `request_ttfb_p95_ms`, `request_ttfb_p99_ms`, `request_total_p50_ms`, `request_total_p95_ms`, `request_total_p99_ms`) and `achieved_rps` (completed requests over measured wall time) — essential under `--concurrency` and `--rps` open-loop load |
 | **Mean ± 95% CI** | Student-t confidence interval on the mean latency |
 | **Significance** | Welch's t-test on per-run latencies between the top two lanes — the report states whether the gap is real or could be noise (p < 0.05) |
 | **Cost/run** | Public per-model prices × billed input and output tokens. Input tokens come from the provider's usage report (system prompt and tool schemas included). Cache reads and cache writes use the published discount when this crate has one for the model; a model with cache tokens but no cached price is billed at the input rate and the report says so. Hourly cache storage is not in the per-request usage and is not included. When a provider omits usage, the user prompt is estimated and the markdown table marks the figure with `~` |
