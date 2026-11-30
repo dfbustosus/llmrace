@@ -118,6 +118,10 @@ fuzz_target!(|data: &[u8]| {
                 llmrace::judge::validate_rubric(rubric)
                     .expect("validated profile rubric must pass validate_rubric");
             }
+            if let Some(slo) = profile.slo {
+                slo.validate()
+                    .expect("validated profile slo must pass SloPolicy::validate");
+            }
             let (judge_provider, judge_model) = if let Some(judge) = profile.judge.as_deref() {
                 assert!(
                     !judge.chars().any(char::is_control),
@@ -184,6 +188,10 @@ fuzz_target!(|data: &[u8]| {
     }
 
     let _ = llmrace::suite::parse(text);
+    if let Ok(slo) = llmrace::gates::SloPolicy::parse_spec(text) {
+        slo.validate()
+            .expect("parsed SLO spec must pass SloPolicy::validate");
+    }
 
     // Exercise build_custom_provider_spec URL, header, wire, and auth validation.
     let _ = llmrace::config::build_custom_provider_spec(&llmrace::config::CustomEndpointSpec {
