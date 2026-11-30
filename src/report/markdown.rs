@@ -186,6 +186,53 @@ pub fn markdown(summaries: &[LaneSummary], prompt: &str, runs: usize, max_tokens
     if !cache_lines.is_empty() {
         out.push_str(&format!("> Prompt cache: {}.\n", cache_lines.join(", ")));
     }
+    let tool_sel_lines: Vec<String> = summaries
+        .iter()
+        .filter(|s| s.successful())
+        .filter_map(|s| {
+            let rate = s.tool_selection_rate()?;
+            Some(format!(
+                "{} ({:.0}%)",
+                crate::util::md_escape_cell(&lane_label(s, summaries)),
+                rate * 100.0
+            ))
+        })
+        .collect();
+    if !tool_sel_lines.is_empty() {
+        out.push_str(&format!(
+            "> Tool selection: {}.\n",
+            tool_sel_lines.join(", ")
+        ));
+    }
+    let judge_lines: Vec<String> = summaries
+        .iter()
+        .filter(|s| s.successful())
+        .filter_map(|s| {
+            let pass_rate = s.judge_pass_rate();
+            let score = s.mean_judge_score();
+            if pass_rate.is_none() && score.is_none() && s.judge_errors == 0 {
+                return None;
+            }
+            let mut details = Vec::new();
+            if let Some(rate) = pass_rate {
+                details.push(format!("{:.0}% pass", rate * 100.0));
+            }
+            if let Some(sc) = score {
+                details.push(format!("score {sc:.2}"));
+            }
+            if s.judge_errors > 0 {
+                details.push(format!("{} errors", s.judge_errors));
+            }
+            Some(format!(
+                "{} ({})",
+                crate::util::md_escape_cell(&lane_label(s, summaries)),
+                details.join(", ")
+            ))
+        })
+        .collect();
+    if !judge_lines.is_empty() {
+        out.push_str(&format!("> Judge: {}.\n", judge_lines.join(", ")));
+    }
     if summaries.iter().any(|s| s.failed_rounds() > 0) {
         out.push_str("> Fail is failed/measured rounds: any failed request marks its round as failed. JSON also reports the request-level failure rate. Rank is goodput: tokens/s × the round success rate.\n");
     }
@@ -215,15 +262,26 @@ pub fn markdown(summaries: &[LaneSummary], prompt: &str, runs: usize, max_tokens
 
 pub(crate) fn variant_table(lanes: &[&LaneSummary]) -> String {
     let ranked = rank(lanes);
+    let any_cpp = ranked.iter().any(|s| s.cost_per_pass_usd().is_some());
     let mut out = String::new();
-    out.push_str("\n| # | Provider | Model | C | Latency (mean ± 95% CI) | p50 | p95 | TTFT | Server | Network | ITL p95 | Stutters | Tokens/s | Pass | Fail | Cost/run |\n");
-    out.push_str("|--|----------|-------|--:|------------------------:|----:|-----:|-----:|-------:|--------:|--------:|---------:|---------:|-----:|---------:|---------:|\n");
+    if any_cpp {
+        out.push_str("\n| # | Provider | Model | C | Latency (mean ± 95% CI) | p50 | p95 | TTFT | Server | Network | ITL p95 | Stutters | Tokens/s | Pass | Fail | Cost/run | $/pass |\n");
+        out.push_str("|--|----------|-------|--:|------------------------:|----:|-----:|-----:|-------:|--------:|--------:|---------:|---------:|-----:|---------:|---------:|-------:|\n");
+    } else {
+        out.push_str("\n| # | Provider | Model | C | Latency (mean ± 95% CI) | p50 | p95 | TTFT | Server | Network | ITL p95 | Stutters | Tokens/s | Pass | Fail | Cost/run |\n");
+        out.push_str("|--|----------|-------|--:|------------------------:|----:|-----:|-----:|-------:|--------:|--------:|---------:|---------:|-----:|---------:|---------:|\n");
+    }
     for (i, s) in ranked.iter().enumerate() {
         let mean = match s.ci95_total_ms() {
             Some((lo, hi)) => format!("{:.0} ± {:.0} ms", s.mean_total_ms(), (hi - lo) / 2.0),
             None => format!("{:.0} ms", s.mean_total_ms()),
         };
         let cost = match (s.cost_per_run_usd(), s.prompt_tokens_measured()) {
+            (Some(v), true) => cost::format_usd(v),
+            (Some(v), false) => format!("{}~", cost::format_usd(v)),
+            (None, _) => "—".to_string(),
+        };
+        let cpp = match (s.cost_per_pass_usd(), s.prompt_tokens_measured()) {
             (Some(v), true) => cost::format_usd(v),
             (Some(v), false) => format!("{}~", cost::format_usd(v)),
             (None, _) => "—".to_string(),
@@ -242,8 +300,13 @@ pub(crate) fn variant_table(lanes: &[&LaneSummary]) -> String {
             Some((ok, n)) => format!("{ok}/{n}"),
             None => "—".to_string(),
         };
+        let cpp_cell = if any_cpp {
+            format!(" {cpp} |")
+        } else {
+            String::new()
+        };
         out.push_str(&format!(
-            "| {} | {}{} | `{}` | {} | {} | {:.0} ms | {:.0} ms | {} | {} | {} | {} | {} | {} | {} | {} | {} |\n",
+            "| {} | {}{} | `{}` | {} | {} | {:.0} ms | {:.0} ms | {} | {} | {} | {} | {} | {} | {} | {} | {} |{cpp_cell}\n",
             i + 1,
             crate::util::md_escape_cell(&s.name),
             outlier_mark,
@@ -628,6 +691,51 @@ mod tests {
         let md = markdown(&[lane], "hi", 1, 32);
         assert!(
             md.contains("> Request tail latency & throughput: p\\|x&lt;tag&gt; (total p95 &lt;1 ms, p99 &lt;1 ms, ITL p99 &lt;1 ms, 1.00 req/s)."),
+            "{md}"
+        );
+    }
+
+    #[test]
+    fn markdown_renders_cost_per_pass_column_and_escaped_judge_and_tool_callouts() {
+        let mut book = cost::PriceBook::new();
+        book.insert(
+            "p|1<tag>/m",
+            cost::TokenRates {
+                input: 1.0,
+                output: 2.0,
+                cache_read: None,
+                cache_write: None,
+                cache_write_1h: None,
+            },
+        );
+        let lane = LaneSummary {
+            name: "p|1<tag>".into(),
+            model: "m".into(),
+            concurrency: 1,
+            price_book: Some(book),
+            judge_errors: 1,
+            runs: vec![RunMetrics {
+                total_ms: 100.0,
+                ttfb_ms: 20.0,
+                tokens: 500,
+                prompt_tokens: 1_000,
+                tool_name: Some("get_weather".into()),
+                tool_selected_ok: Some(true),
+                task_ok: Some(true),
+                judge_pass: Some(true),
+                judge_score: Some(0.9),
+                ..RunMetrics::default()
+            }],
+            ..LaneSummary::default()
+        };
+        let md = markdown(&[lane], "hi", 1, 32);
+        assert!(md.contains("| $/pass |"), "{md}");
+        assert!(
+            md.contains("> Tool selection: p\\|1&lt;tag&gt; (100%)."),
+            "{md}"
+        );
+        assert!(
+            md.contains("> Judge: p\\|1&lt;tag&gt; (100% pass, score 0.90, 1 errors)."),
             "{md}"
         );
     }
