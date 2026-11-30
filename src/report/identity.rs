@@ -87,6 +87,21 @@ pub fn request_sha256(
                 push_field(&mut blob, "tool_description", &tool.description);
                 push_field(&mut blob, "tool_parameters", &tool.parameters.to_string());
             }
+            if !item.tools.is_empty() {
+                let mut tools_blob = String::new();
+                for tool in &item.tools {
+                    push_field(&mut tools_blob, "name", &tool.name);
+                    push_field(&mut tools_blob, "description", &tool.description);
+                    push_field(&mut tools_blob, "parameters", &tool.parameters.to_string());
+                }
+                push_field(&mut blob, "tools", &tools_blob);
+            }
+            if let Some(expect_tool) = &item.expect_tool {
+                push_field(&mut blob, "expect_tool", expect_tool);
+            }
+            if let Some(rubric) = &item.rubric {
+                push_field(&mut blob, "rubric", rubric);
+            }
         }
         push_field(&mut body, "workload", &blob);
     }
@@ -159,6 +174,18 @@ pub(super) fn experiment_manifest_with<S: serde::Serialize>(
                 "max_in_flight".to_string(),
                 serde_json::json!(config.effective_max_in_flight()),
             );
+        }
+    }
+    if let Some(map) = manifest.as_object_mut() {
+        if let Some(rubric) = &config.rubric {
+            let rubric_sha = crate::provider::sha256_hex(rubric.as_bytes());
+            map.insert("rubric_sha256".to_string(), serde_json::json!(rubric_sha));
+        }
+        if let Some(provider) = &config.judge_provider {
+            map.insert("judge_provider".to_string(), serde_json::json!(provider));
+        }
+        if let Some(model) = &config.judge_model {
+            map.insert("judge_model".to_string(), serde_json::json!(model));
         }
     }
     manifest
@@ -371,5 +398,82 @@ mod tests {
         assert_eq!(open_manifest["arrival_mode"], "poisson");
         assert_eq!(open_manifest["target_rps"], 10.0);
         assert_eq!(open_manifest["max_in_flight"], 64);
+    }
+
+    #[test]
+    fn identity_hashes_distinguish_multi_tools_expect_tool_rubric_and_judge() {
+        use crate::bench::BenchConfig;
+        use crate::tools::ToolDefinition;
+        use crate::workload::WorkloadPrompt;
+
+        let base_item = WorkloadPrompt::text("p1", "Hello");
+        let h_base = request_sha256(
+            "hi",
+            std::slice::from_ref(&base_item),
+            &Sampling::default(),
+            64,
+            None,
+        );
+
+        let mut with_tools = base_item.clone();
+        with_tools.tools = vec![ToolDefinition {
+            name: "get_time".into(),
+            description: "Clock".into(),
+            parameters: serde_json::json!({"type": "object"}),
+        }];
+        let h_tools = request_sha256(
+            "hi",
+            std::slice::from_ref(&with_tools),
+            &Sampling::default(),
+            64,
+            None,
+        );
+        assert_ne!(h_tools, h_base);
+
+        let mut with_expect = with_tools.clone();
+        with_expect.expect_tool = Some("get_time".into());
+        let h_expect = request_sha256(
+            "hi",
+            std::slice::from_ref(&with_expect),
+            &Sampling::default(),
+            64,
+            None,
+        );
+        assert_ne!(h_expect, h_tools);
+
+        let mut with_rubric = with_expect.clone();
+        with_rubric.rubric = Some("Must be accurate".into());
+        let h_rubric = request_sha256(
+            "hi",
+            std::slice::from_ref(&with_rubric),
+            &Sampling::default(),
+            64,
+            None,
+        );
+        assert_ne!(h_rubric, h_expect);
+
+        let base_cfg = BenchConfig {
+            prompt: "hi".into(),
+            max_tokens: 64,
+            ..BenchConfig::default()
+        };
+        let judge_cfg = BenchConfig {
+            rubric: Some("Grade strictly".into()),
+            judge_provider: Some("openai".into()),
+            judge_model: Some("gpt-4o-mini".into()),
+            ..base_cfg.clone()
+        };
+        let manifest = experiment_manifest(&judge_cfg, &[]);
+        assert_eq!(manifest["judge_provider"], "openai");
+        assert_eq!(manifest["judge_model"], "gpt-4o-mini");
+        assert_eq!(
+            manifest["rubric_sha256"].as_str().map(str::len),
+            Some(64),
+            "rubric_sha256 must be a 64-char hex digest"
+        );
+        assert_ne!(
+            experiment_sha256(&base_cfg, &[]),
+            experiment_sha256(&judge_cfg, &[])
+        );
     }
 }
