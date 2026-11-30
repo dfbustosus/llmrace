@@ -102,6 +102,19 @@ pub fn sanitize_control_chars(s: &str) -> String {
     out
 }
 
+/// Returns the longest UTF-8 prefix of `s` whose byte length is at most
+/// `max_bytes`.
+pub(crate) fn truncate_utf8_bytes(s: &str, max_bytes: usize) -> &str {
+    if s.len() <= max_bytes {
+        return s;
+    }
+    let mut end = max_bytes;
+    while end > 0 && !s.is_char_boundary(end) {
+        end -= 1;
+    }
+    &s[..end]
+}
+
 fn append_capped(buf: &mut Vec<u8>, chunk: &[u8], max_bytes: usize) -> bool {
     let remaining = max_bytes.saturating_sub(buf.len());
     let take = chunk.len().min(remaining);
