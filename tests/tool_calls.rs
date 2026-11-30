@@ -294,13 +294,98 @@ fn lane_validity_uses_its_own_task_validator() {
         error: None,
         prompt: String::new(),
         concurrency: 1,
-        variant: None,
         tool_task: Some("math".into()),
-        price_book: None,
+        ..LaneSummary::default()
     };
     assert_eq!(lane.tool_validity(), Some((1, 1)));
 
     // same args under the weather task are invalid (no city)
     lane.tool_task = Some("weather".into());
     assert_eq!(lane.tool_validity(), Some((0, 1)));
+}
+
+#[tokio::test]
+async fn streaming_tool_call_only_sse_records_itl_gaps_and_p99() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let server = tokio::spawn(async move {
+        let (mut socket, _) = tokio::time::timeout(Duration::from_secs(5), listener.accept())
+            .await
+            .expect("timed out waiting for test client connection")
+            .unwrap();
+        let mut buf = Vec::new();
+        let mut tmp = [0u8; 2048];
+        loop {
+            let n = socket.read(&mut tmp).await.unwrap();
+            if n == 0 {
+                break;
+            }
+            buf.extend_from_slice(&tmp[..n]);
+            if let Some(pos) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
+                let headers = String::from_utf8_lossy(&buf[..pos]).to_ascii_lowercase();
+                if let Some(cl) = headers
+                    .lines()
+                    .find_map(|l| l.strip_prefix("content-length:"))
+                    .and_then(|v| v.trim().parse::<usize>().ok())
+                {
+                    if buf.len() >= pos + 4 + cl {
+                        break;
+                    }
+                } else {
+                    break;
+                }
+            }
+        }
+        socket
+            .write_all(
+                b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n",
+            )
+            .await
+            .unwrap();
+        let chunks = [
+            "data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"function\":{\"arguments\":\"{\\\"city\\\":\"}}]}}]}\n\n",
+            "data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"function\":{\"arguments\":\"\\\"Par\"}}]}}]}\n\n",
+            "data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"function\":{\"arguments\":\"is\\\"\"}}]}}]}\n\n",
+            "data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"function\":{\"arguments\":\"}\"}}]}}]}\n\n",
+            "data: [DONE]\n\n",
+        ];
+        for chunk in chunks {
+            socket.write_all(chunk.as_bytes()).await.unwrap();
+            tokio::time::sleep(Duration::from_millis(8)).await;
+        }
+        socket.shutdown().await.ok();
+    });
+
+    let (handle, _progress) = spawn_lane(
+        test_client(),
+        ProviderSpec::custom(
+            "toolitl",
+            &format!("http://{addr}/v1/chat/completions"),
+            None,
+            "m",
+        ),
+        "m".into(),
+        BenchConfig {
+            prompt: tool_task_prompt().to_string(),
+            runs: 1,
+            warmup: 0,
+            tools: true,
+            ..BenchConfig::default()
+        },
+    );
+    let summary = handle.await.unwrap();
+    server.await.unwrap();
+
+    assert!(summary.successful(), "{:?}", summary.error);
+    assert_eq!(summary.tool_validity(), Some((1, 1)));
+    assert!(validate_args(&summary.runs[0].tool_args));
+    assert!(
+        !summary.runs[0].itl_gaps_ms.is_empty(),
+        "tool-call-only stream with multiple chunks must record ITL gaps"
+    );
+    assert!(
+        summary.itl_p99_ms().is_some_and(|v| v >= 0.0),
+        "expected Some(itl_p99_ms), got {:?}",
+        summary.itl_p99_ms()
+    );
 }
