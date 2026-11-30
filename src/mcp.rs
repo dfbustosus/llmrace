@@ -18,6 +18,9 @@ const MAX_FILE_BYTES: usize = 10 * 1024 * 1024;
 const MCP_MAX_RPS: f64 = 100.0;
 const MCP_MAX_IN_FLIGHT: usize = 64;
 const MCP_MAX_SCHEDULE_SECS: f64 = 600.0;
+const MCP_MAX_JUDGE_CALLS: usize = 256;
+const MCP_MAX_JUDGE_CONCURRENCY: usize = 4;
+const MCP_MAX_JUDGE_TIMEOUT_SECS: u64 = 60;
 
 enum LineRead {
     Eof,
@@ -321,6 +324,21 @@ fn shared_race_properties() -> serde_json::Map<String, Value> {
             "description": "Prompt prefix caching breakpoint TTL (5m or 1h)"
         }),
     );
+    props.insert(
+        "judge".into(),
+        json!({
+            "type": "string",
+            "description": "Built-in LLM judge provider or provider=model (e.g. \"openai=gpt-4o-mini\" or \"mock\"). Requires rubric or workload rubrics."
+        }),
+    );
+    props.insert(
+        "rubric".into(),
+        json!({
+            "type": "string",
+            "maxLength": llmrace::workload::MAX_RUBRIC_BYTES,
+            "description": "Grading rubric evaluated by judge (max 8192 bytes)"
+        }),
+    );
     props
 }
 
@@ -526,8 +544,28 @@ fn resolve_providers(args: &Value) -> Result<Vec<ProviderSpec>, String> {
     Ok(specs)
 }
 
+fn resolve_mcp_judge(raw: &str) -> Result<llmrace::judge::JudgeConfig, String> {
+    let (provider_id, model_override) = llmrace::judge::parse_judge_spec(raw)?;
+    // Restrict MCP judges strictly to built-in registry providers (including "mock")
+    // so untrusted MCP callers cannot inject arbitrary URLs or custom headers (SSRF).
+    let spec = ProviderSpec::find(provider_id).ok_or_else(|| {
+        format!(
+            "unknown judge provider '{provider_id}' (only built-in providers are allowed; try llmrace_list)"
+        )
+    })?;
+    let model = model_override
+        .map(str::to_string)
+        .unwrap_or_else(|| spec.default_model.to_string());
+    let mut cfg = llmrace::judge::JudgeConfig::new(spec, model);
+    cfg.concurrency = MCP_MAX_JUDGE_CONCURRENCY;
+    cfg.timeout_secs = MCP_MAX_JUDGE_TIMEOUT_SECS;
+    cfg.validate().map_err(|e| e.to_string())?;
+    Ok(cfg)
+}
+
 async fn build_race(args: &Value) -> Result<Race, String> {
     let specs = resolve_providers(args)?;
+    let providers_len = specs.len();
     let prompt = opt_str(args, "prompt")?;
     let workload_path = opt_str(args, "workload")?;
     let runs = opt_usize_in_range(args, "runs", 1, 1000)?;
@@ -595,6 +633,14 @@ async fn build_race(args: &Value) -> Result<Race, String> {
                 .ok_or_else(|| format!("invalid prompt_cache '{raw}' (expected 5m or 1h)"))?,
         ),
     };
+    let judge_cfg = match opt_str(args, "judge")? {
+        None => None,
+        Some(raw) => Some(resolve_mcp_judge(raw)?),
+    };
+    let rubric = opt_str(args, "rubric")?;
+    if let Some(r) = rubric {
+        llmrace::judge::validate_rubric(r)?;
+    }
     let winner = opt_bool(args, "winner")?;
 
     let mut race = Race::new(specs).prompt(DEFAULT_PROMPT);
@@ -604,11 +650,36 @@ async fn build_race(args: &Value) -> Result<Race, String> {
     if let Some(prompt) = prompt {
         race = race.prompt(prompt);
     }
+    let mut workload_has_rubric = false;
     if let Some(path) = workload_path {
         let raw = read_regular_file_bounded(path, "workload").await?;
         let workload =
             llmrace::workload::parse(&raw).map_err(|e| format!("loading workload {path}: {e}"))?;
+        workload_has_rubric = workload.iter().any(|w| w.rubric.is_some());
         race = race.workload(workload);
+    }
+    let any_rubric = rubric.is_some() || workload_has_rubric;
+    if any_rubric && judge_cfg.is_none() {
+        return Err("'rubric' requires 'judge'".into());
+    }
+    if judge_cfg.is_some() && !any_rubric {
+        return Err("'judge' requires 'rubric' or a workload with per-prompt rubrics".into());
+    }
+    if let Some(cfg) = judge_cfg {
+        let effective_runs = runs.unwrap_or(3);
+        let effective_concurrency = concurrency.unwrap_or(1);
+        let total_judged_calls = providers_len
+            .saturating_mul(effective_runs)
+            .saturating_mul(effective_concurrency);
+        if total_judged_calls > MCP_MAX_JUDGE_CALLS {
+            return Err(format!(
+                "judged call budget ({total_judged_calls} = {providers_len} providers * {effective_runs} runs * {effective_concurrency} concurrency) exceeds the {MCP_MAX_JUDGE_CALLS} MCP cap"
+            ));
+        }
+        race = race.judge_config(cfg);
+    }
+    if let Some(r) = rubric {
+        race = race.rubric(r);
     }
     if let Some(runs) = runs {
         race = race.runs(runs);
@@ -1281,6 +1352,141 @@ mod tests {
             assert_eq!(props["arrival"]["enum"], json!(["constant", "poisson"]));
             assert_eq!(props["max_in_flight"]["minimum"], 1);
             assert_eq!(props["max_in_flight"]["maximum"], MCP_MAX_IN_FLIGHT);
+        }
+    }
+
+    #[tokio::test]
+    async fn build_race_judge_and_rubric_enforce_security_caps_and_schema() {
+        // 1. Valid mock judge + rubric runs cleanly and grades responses.
+        let race = build_race(&json!({
+            "providers": ["mock"],
+            "runs": 2,
+            "warmup": 0,
+            "judge": "mock",
+            "rubric": "Response must be clear and concise."
+        }))
+        .await
+        .unwrap();
+        let outcome = race.run().await.unwrap();
+        let report = outcome
+            .judge_report()
+            .expect("judge_report must be populated");
+        assert_eq!(report.graded, 2);
+        assert_eq!(report.passed, 2);
+        assert_eq!(outcome.summaries[0].judge_pass_rate(), Some(1.0));
+
+        // 2. mock=mock-fail model override works cleanly.
+        let fail_race = build_race(&json!({
+            "providers": ["mock"],
+            "runs": 1,
+            "warmup": 0,
+            "judge": "mock=mock-fail",
+            "rubric": "Strict rubric."
+        }))
+        .await
+        .unwrap();
+        let fail_outcome = fail_race.run().await.unwrap();
+        let fail_report = fail_outcome.judge_report().expect("judge_report present");
+        assert_eq!(fail_report.graded, 1);
+        assert_eq!(fail_report.failed, 1);
+
+        // 3. Mispaired judge without rubric and rubric without judge are rejected.
+        let judge_only = build_race(&json!({
+            "providers": ["mock"],
+            "judge": "mock"
+        }))
+        .await
+        .err()
+        .unwrap();
+        assert!(judge_only.contains("rubric"), "{judge_only}");
+
+        let rubric_only = build_race(&json!({
+            "providers": ["mock"],
+            "rubric": "Must be concise."
+        }))
+        .await
+        .err()
+        .unwrap();
+        assert!(rubric_only.contains("judge"), "{rubric_only}");
+
+        // 4. SSRF guard: arbitrary URLs and unknown providers are rejected.
+        for bad_judge in [
+            "https://169.254.169.254/latest/meta-data",
+            "http://127.0.0.1:8080/v1/chat/completions",
+            "custom-unregistered",
+            "openai=",
+            "=gpt-4o-mini",
+            "   ",
+            "mock\n",
+        ] {
+            assert!(
+                build_race(&json!({
+                    "providers": ["mock"],
+                    "judge": bad_judge,
+                    "rubric": "Check quality."
+                }))
+                .await
+                .is_err(),
+                "must reject judge '{bad_judge}'"
+            );
+        }
+
+        // 5. Invalid rubric (blank, NUL, oversized) rejected.
+        for bad_rubric in [
+            "   ".to_string(),
+            "bad\0rubric".to_string(),
+            "x".repeat(llmrace::workload::MAX_RUBRIC_BYTES + 1),
+        ] {
+            assert!(
+                build_race(&json!({
+                    "providers": ["mock"],
+                    "judge": "mock",
+                    "rubric": bad_rubric
+                }))
+                .await
+                .is_err(),
+                "must reject invalid rubric"
+            );
+        }
+
+        // 6. Amplification cap: providers * runs * concurrency > 256 is rejected, == 256 accepted.
+        let over_cap = build_race(&json!({
+            "providers": ["mock", "mock"],
+            "runs": 65,
+            "concurrency": 2,
+            "judge": "mock",
+            "rubric": "Concise."
+        }))
+        .await
+        .err()
+        .unwrap();
+        assert!(over_cap.contains("256 MCP cap"), "{over_cap}");
+
+        assert!(build_race(&json!({
+            "providers": ["mock", "mock"],
+            "runs": 64,
+            "concurrency": 2,
+            "judge": "mock",
+            "rubric": "Concise."
+        }))
+        .await
+        .is_ok());
+
+        // 7. Tool schemas expose judge and rubric on both llmrace_race and llmrace_gate.
+        let list = tools_list();
+        let tools = list["tools"].as_array().unwrap();
+        for tool_name in ["llmrace_race", "llmrace_gate"] {
+            let tool = tools
+                .iter()
+                .find(|t| t["name"] == tool_name)
+                .expect("tool listed");
+            let props = &tool["inputSchema"]["properties"];
+            assert_eq!(props["judge"]["type"], "string");
+            assert_eq!(props["rubric"]["type"], "string");
+            assert_eq!(
+                props["rubric"]["maxLength"],
+                llmrace::workload::MAX_RUBRIC_BYTES
+            );
         }
     }
 }
