@@ -34,6 +34,7 @@ async fn openrouter_streams_real_tokens() {
             sampling: llmrace::provider::Sampling::default(),
             messages: &[],
             tool: None,
+            tool_definitions: &[],
         },
     )
     .await
