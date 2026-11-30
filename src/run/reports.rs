@@ -47,22 +47,14 @@ pub(crate) fn write_atomic(path: &Path, bytes: &[u8]) -> Result<()> {
     Ok(())
 }
 
-/// Writes the markdown/JSON/CSV/HTML reports requested by the config.
-pub(super) fn write_reports(
-    summaries: &[LaneSummary],
-    cfg: &RunConfig,
-    regression: Option<&llmrace::regression::RegressionReport>,
-) -> Result<()> {
-    write_reports_with_judge(summaries, cfg, regression, None)
-}
-
 /// Writes the markdown/JSON/CSV/HTML reports requested by the config,
-/// stamping optional post-race LLM judge cost into the JSON report.
-pub(super) fn write_reports_with_judge(
+/// stamping optional post-race LLM judge cost and SLO breaches into reports.
+pub(super) fn write_reports_full(
     summaries: &[LaneSummary],
     cfg: &RunConfig,
     regression: Option<&llmrace::regression::RegressionReport>,
     judge_cost_usd: Option<f64>,
+    slo_breaches: Option<&[llmrace::gates::SloBreach]>,
 ) -> Result<()> {
     // Report the rounds actually measured: `--duration` uses a sentinel
     // round count internally and a graceful interrupt may stop early —
@@ -149,6 +141,7 @@ pub(super) fn write_reports_with_judge(
             experiment: Some((&cfg.bench, &variant_refs)),
             regression: regression_verdict.as_ref(),
             judge_cost_usd,
+            slo_breaches,
         };
         let j = report::render_json_report(
             summaries,
@@ -168,22 +161,24 @@ pub(super) fn write_reports_with_judge(
         cfg.status(format!("\u{1f4c8} csv report saved to {path}"));
     }
     if cfg.junit || out_ext.as_deref() == Some("xml") {
-        let x = report::junit_xml_with_gate(
+        let x = report::junit_xml_with_slo(
             summaries,
             regression,
             cfg.require_significance,
             cfg.fail_on_inconclusive,
+            slo_breaches.unwrap_or(&[]),
         );
         let path = crate::report_sibling(&cfg.out, "xml");
         write_atomic(Path::new(&path), x.as_bytes())?;
         cfg.status(format!("\u{1f9ea} junit report saved to {path}"));
     }
     if cfg.sarif || out_ext.as_deref() == Some("sarif") {
-        let s = llmrace::sarif::sarif_with_policy(
+        let s = llmrace::sarif::sarif_with_slo(
             summaries,
             regression.map(|r| (r, cfg.max_regression, cfg.require_significance)),
             cfg.max_ttfb,
             cfg.fail_on_inconclusive,
+            slo_breaches.unwrap_or(&[]),
         );
         let path = crate::report_sibling(&cfg.out, "sarif");
         write_atomic(Path::new(&path), s.as_bytes())?;
@@ -333,6 +328,22 @@ pub(super) fn ttfb_gate(summaries: &[LaneSummary], cfg: &RunConfig) -> bool {
     }
     let offenders = llmrace::gates::ttfb_offenders(summaries, max_ttfb);
     let verdict = llmrace::gates::render_ttfb_verdict(&offenders, max_ttfb, cfg.quiet);
+    if verdict.failed() {
+        eprintln!("\n{}", verdict.message());
+        return false;
+    }
+    if !verdict.message().is_empty() {
+        cfg.status(verdict.message());
+    }
+    true
+}
+
+/// `--slo` multi-metric gate: returns `false` when any SLO threshold was breached.
+pub(super) fn slo_gate(breaches: Option<&[llmrace::gates::SloBreach]>, cfg: &RunConfig) -> bool {
+    let Some(breaches) = breaches else {
+        return true;
+    };
+    let verdict = llmrace::gates::render_slo_verdict(breaches, cfg.quiet);
     if verdict.failed() {
         eprintln!("\n{}", verdict.message());
         return false;
