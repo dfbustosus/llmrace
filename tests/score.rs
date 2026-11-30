@@ -179,6 +179,7 @@ fn cost_weight_changes_ranking() {
         p95: 0.0,
         cost: 50.0,
         task: 0.0,
+        cost_per_pass: 0.0,
     };
     let scored = score_lanes(&[a.clone(), b.clone()], &with_cost);
     assert_eq!(
