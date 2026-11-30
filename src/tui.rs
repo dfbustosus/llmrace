@@ -32,6 +32,10 @@ fn is_quit_key(key: KeyEvent, allow_enter: bool) -> bool {
         || (key.code == KeyCode::Char('c') && key.modifiers.contains(KeyModifiers::CONTROL))
 }
 
+fn is_sort_key(key: KeyEvent) -> bool {
+    key.code == KeyCode::Char('s') && !key.modifiers.contains(KeyModifiers::CONTROL)
+}
+
 fn restore_once() {
     if RESTORE_ARMED.swap(false, Ordering::AcqRel) {
         ratatui::restore();
@@ -96,6 +100,28 @@ impl Lane {
             last_sample: Instant::now(),
         }
     }
+
+    /// Computes live generation throughput in tokens/s from the latest
+    /// progress snapshot, falling back to the most recent finite sampled rate.
+    fn live_tps(&self) -> f64 {
+        if self.tokens > 0 && self.elapsed_ms.is_finite() && self.elapsed_ms > 0.0 {
+            let ttfb = self
+                .ttfb_ms
+                .filter(|t| t.is_finite() && *t >= 0.0)
+                .unwrap_or(0.0);
+            let gen_ms = (self.elapsed_ms - ttfb).max(1.0);
+            let tps = (self.tokens as f64) / gen_ms * 1000.0;
+            if tps.is_finite() && tps > 0.0 {
+                return tps;
+            }
+        }
+        self.rate_history
+            .iter()
+            .rev()
+            .copied()
+            .find(|r| r.is_finite() && *r > 0.0)
+            .unwrap_or(0.0)
+    }
 }
 
 #[derive(Clone)]
@@ -105,6 +131,7 @@ struct RaceState {
     rounds_label: String,
     started: Instant,
     all_done: bool,
+    sort_by_leader: bool,
 }
 
 /// Terminal user interface driving the live race.
@@ -135,12 +162,26 @@ impl Tui {
                     .into_iter()
                     .map(|(name, variant, model)| Lane::new(name, variant, model))
                     .collect(),
-                prompt,
-                rounds_label,
+                prompt: crate::util::sanitize_control_chars(&prompt),
+                rounds_label: crate::util::sanitize_control_chars(&rounds_label),
                 started: Instant::now(),
                 all_done: false,
+                sort_by_leader: false,
             },
         }
+    }
+
+    /// Toggles live lane display order between registration order and
+    /// leader-first order (completed healthy lanes and fastest throughput
+    /// first) without mutating underlying lane state.
+    pub fn toggle_sort(&mut self) {
+        self.state.sort_by_leader = !self.state.sort_by_leader;
+    }
+
+    /// Returns `true` when lanes are currently displayed in leader-first order.
+    #[must_use]
+    pub fn is_sorted_by_leader(&self) -> bool {
+        self.state.sort_by_leader
     }
 
     /// Progress snapshot for one lane key: `(tokens, finished)`.
@@ -168,7 +209,11 @@ impl Tui {
             if u.finished {
                 lane.finished = true;
                 lane.server_ms = u.server_ms.or(lane.server_ms);
-                lane.ratelimit = u.ratelimit.clone().or_else(|| lane.ratelimit.clone());
+                lane.ratelimit = u
+                    .ratelimit
+                    .as_deref()
+                    .map(crate::util::sanitize_control_chars)
+                    .or_else(|| lane.ratelimit.clone());
                 if let Some(e) = u.error {
                     lane.error = Some(crate::util::sanitize_control_chars(&e));
                 } else {
@@ -235,9 +280,11 @@ impl Tui {
             }
             let delta = lane.tokens.saturating_sub(lane.last_tokens);
             let rate = delta as f64 / elapsed_s;
-            lane.rate_history.push(rate);
-            if lane.rate_history.len() > SPARK_POINTS {
-                lane.rate_history.remove(0);
+            if rate.is_finite() && rate >= 0.0 {
+                lane.rate_history.push(rate);
+                if lane.rate_history.len() > SPARK_POINTS {
+                    lane.rate_history.remove(0);
+                }
             }
             lane.last_tokens = lane.tokens;
             lane.last_sample = Instant::now();
@@ -272,6 +319,11 @@ impl Tui {
                     if is_quit_key(key, false) {
                         return Ok(self);
                     }
+                    if is_sort_key(key) {
+                        self.toggle_sort();
+                        terminal.draw(|f| self.render(f))?;
+                        last_draw = Some(Instant::now());
+                    }
                 }
             }
             if self.state.all_done {
@@ -281,6 +333,10 @@ impl Tui {
                         if let Event::Key(key) = event::read()? {
                             if is_quit_key(key, true) {
                                 return Ok(self);
+                            }
+                            if is_sort_key(key) {
+                                self.toggle_sort();
+                                terminal.draw(|f| self.render(f))?;
                             }
                         }
                     }
@@ -298,6 +354,10 @@ impl Tui {
     /// [`ratatui`] backend (e.g. `TestBackend`).
     pub fn render(&self, f: &mut Frame) {
         use ratatui::layout::{Constraint, Layout};
+
+        if f.area().width == 0 || f.area().height == 0 {
+            return;
+        }
 
         let chunks = Layout::vertical([
             Constraint::Length(3),
@@ -331,16 +391,31 @@ impl Tui {
         );
         f.render_widget(title, chunks[0]);
 
-        let lane_height = 5;
-        let inner = Layout::vertical(
-            self.state
-                .lanes
-                .iter()
-                .map(|_| Constraint::Length(lane_height)),
-        )
-        .split(chunks[1]);
+        let mut order: Vec<usize> = (0..self.state.lanes.len()).collect();
+        if self.state.sort_by_leader {
+            order.sort_by(|&a, &b| {
+                let la = &self.state.lanes[a];
+                let lb = &self.state.lanes[b];
+                let a_done_ok = la.finished && la.error.is_none();
+                let b_done_ok = lb.finished && lb.error.is_none();
+                b_done_ok
+                    .cmp(&a_done_ok)
+                    .then_with(|| lb.live_tps().total_cmp(&la.live_tps()))
+                    .then_with(|| a.cmp(&b))
+            });
+        }
 
-        for (i, lane) in self.state.lanes.iter().enumerate() {
+        let lane_height = 5;
+        let inner = Layout::vertical(order.iter().map(|_| Constraint::Length(lane_height)))
+            .split(chunks[1]);
+
+        for (slot, &idx) in order.iter().enumerate() {
+            let Some(lane) = self.state.lanes.get(idx) else {
+                continue;
+            };
+            let Some(&lane_area) = inner.get(slot) else {
+                continue;
+            };
             let accent = if lane.error.is_some() {
                 Color::Red
             } else if lane.finished {
@@ -348,13 +423,18 @@ impl Tui {
             } else {
                 Color::Cyan
             };
+            let safe_name = crate::util::sanitize_control_chars(&lane.name);
+            let safe_model = crate::util::sanitize_control_chars(&lane.model);
             let block = Block::default()
                 .borders(Borders::ALL)
                 .border_style(Style::default().fg(accent))
                 .title(Span::styled(
                     match lane.variant.as_deref() {
-                        Some(v) => format!(" {} [{v}] ", lane.name.to_uppercase()),
-                        None => format!(" {} ", lane.name.to_uppercase()),
+                        Some(v) => {
+                            let safe_v = crate::util::sanitize_control_chars(v);
+                            format!(" {} [{safe_v}] ", safe_name.to_uppercase())
+                        }
+                        None => format!(" {} ", safe_name.to_uppercase()),
                     },
                     Style::default().fg(accent).add_modifier(Modifier::BOLD),
                 ))
@@ -367,7 +447,7 @@ impl Tui {
                         .count()
                         > 1
                     {
-                        format!(" {} ", crate::util::truncate(&lane.model, 28))
+                        format!(" {} ", crate::util::truncate(&safe_model, 28))
                     } else {
                         String::new()
                     },
@@ -378,7 +458,7 @@ impl Tui {
                 Constraint::Length(1),
                 Constraint::Length(2),
             ])
-            .split(block.inner(inner[i]));
+            .split(block.inner(lane_area));
 
             let status = if let Some(e) = &lane.error {
                 format!(" ✗ {}", crate::util::truncate(e, 42))
@@ -403,6 +483,12 @@ impl Tui {
                 " ▶ streaming…".to_string()
             };
 
+            let tps = lane.live_tps();
+            let tps_badge = if tps > 0.0 && lane.error.is_none() {
+                format!("  ·  {tps:.1} tok/s")
+            } else {
+                String::new()
+            };
             let cost_note = lane
                 .cost
                 .filter(|c| lane.finished && *c > 0.0)
@@ -412,14 +498,17 @@ impl Tui {
                     status,
                     Style::default().fg(if lane.error.is_some() {
                         Color::Red
-                    } else {
+                    } else if lane.finished {
                         Color::Green
+                    } else {
+                        Color::Cyan
                     }),
                 ),
                 Span::styled(
                     format!("  {} tok", lane.tokens),
                     Style::default().fg(Color::White),
                 ),
+                Span::styled(tps_badge, Style::default().fg(Color::LightCyan)),
                 Span::styled(
                     cost_note.unwrap_or_default(),
                     Style::default().fg(Color::Yellow),
@@ -437,31 +526,48 @@ impl Tui {
             f.render_widget(Paragraph::new(meta), rows[0]);
             let line2 = if lane.finished {
                 match &lane.ratelimit {
-                    Some(rl) => format!("`{}`  ·  ratelimit: {} left", lane.model, rl),
-                    None => format!("`{}`", lane.model),
+                    Some(rl) => format!("`{safe_model}`  ·  ratelimit: {rl} left"),
+                    None => format!("`{safe_model}`"),
                 }
             } else if !lane.preview.is_empty() {
                 format!("▊ {}", lane.preview)
             } else {
-                format!("`{}`", lane.model)
+                format!("`{safe_model}`")
             };
             f.render_widget(
                 Paragraph::new(Span::styled(line2, Style::default().fg(Color::DarkGray))),
                 rows[1],
             );
 
-            let bars: Vec<u64> = lane.rate_history.iter().map(|r| r.round() as u64).collect();
+            let bars: Vec<u64> = lane
+                .rate_history
+                .iter()
+                .map(|r| {
+                    if r.is_finite() && *r > 0.0 {
+                        r.round().min(u64::MAX as f64) as u64
+                    } else {
+                        0
+                    }
+                })
+                .collect();
             let spark = Sparkline::default()
                 .data(&bars)
                 .style(Style::default().fg(Color::LightYellow));
             f.render_widget(spark, rows[2]);
-            f.render_widget(block, inner[i]);
+            f.render_widget(block, lane_area);
         }
 
+        let sort_mode = if self.state.sort_by_leader {
+            "leader"
+        } else {
+            "order"
+        };
         let footer = Paragraph::new(Line::from(vec![
             Span::styled("q/Esc", Style::default().fg(Color::Yellow)),
+            Span::styled(" quit · ", Style::default().fg(Color::DarkGray)),
+            Span::styled("s", Style::default().fg(Color::Yellow)),
             Span::styled(
-                " quit · report written on exit",
+                format!(" sort ({sort_mode}) · report written on exit"),
                 Style::default().fg(Color::DarkGray),
             ),
         ]));
@@ -557,5 +663,150 @@ mod tests {
             KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE),
             true
         ));
+        assert!(is_sort_key(KeyEvent::new(
+            KeyCode::Char('s'),
+            KeyModifiers::NONE
+        )));
+        assert!(!is_sort_key(KeyEvent::new(
+            KeyCode::Char('s'),
+            KeyModifiers::CONTROL
+        )));
+    }
+
+    #[test]
+    fn render_handles_degenerate_and_standard_areas_and_sanitizes_ratelimit() {
+        use ratatui::{backend::TestBackend, Terminal};
+
+        let mut tui = Tui::with_rounds_label(
+            vec![
+                (
+                    Arc::from("slow\x1b[31m"),
+                    Some(Arc::from("v\x071")),
+                    "m\x1b[2J1".into(),
+                ),
+                (Arc::from("fast"), None, "m2".into()),
+            ],
+            "prompt\x1b]0;evil\x07\nhi".into(),
+            "3\x1b[32m rounds".into(),
+        );
+
+        let mut slow_stream = sample_update("slow\x1b[31m", false);
+        slow_stream.variant = Some(Arc::from("v\x071"));
+        slow_stream.model = Some(Arc::from("m\x1b[2J1"));
+        slow_stream.tokens = 10;
+        slow_stream.elapsed_ms = 1000.0;
+        slow_stream.ttfb_ms = Some(100.0);
+        tui.update(slow_stream);
+
+        let mut fast_stream = sample_update("fast", false);
+        fast_stream.model = Some(Arc::from("m2"));
+        fast_stream.tokens = 200;
+        fast_stream.elapsed_ms = 1000.0;
+        fast_stream.ttfb_ms = Some(100.0);
+        tui.update(fast_stream);
+
+        let mut fast_done = sample_update("fast", true);
+        fast_done.model = Some(Arc::from("m2"));
+        fast_done.ratelimit = Some("99\x1b[31m/100\x07".into());
+        tui.update(fast_done);
+
+        // Verify ratelimit control-char sanitization on ingest
+        assert_eq!(tui.state.lanes[1].ratelimit.as_deref(), Some("99[31m/100"));
+
+        // Inject non-finite sparkline entries to verify guard never panics or saturates
+        tui.state.lanes[0].rate_history.push(f64::INFINITY);
+        tui.state.lanes[0].rate_history.push(f64::NAN);
+        tui.state.lanes[0].rate_history.push(-5.0);
+        tui.state.lanes[0].rate_history.push(42.5);
+
+        // Render across degenerate (0, 0), tiny (15, 4), and standard (120, 40) areas
+        for (w, h) in [(0, 0), (15, 4), (120, 40)] {
+            let backend = TestBackend::new(w, h);
+            let mut terminal = Terminal::new(backend).expect("create test terminal");
+            terminal.draw(|f| tui.render(f)).expect("draw frame");
+            let buf = terminal.backend().buffer();
+            for cell in buf.content() {
+                assert!(
+                    !cell.symbol().chars().any(char::is_control),
+                    "control char leaked into TUI cell at ({w}x{h}): {:?}",
+                    cell.symbol()
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn toggle_sort_is_lossless_and_orders_leader_first() {
+        use ratatui::{backend::TestBackend, Terminal};
+
+        let mut tui = Tui::new(
+            vec![
+                (Arc::from("alpha"), None, "m1".into()),
+                (Arc::from("beta"), None, "m2".into()),
+            ],
+            "test".into(),
+            1,
+        );
+        let mut slow = sample_update("alpha", false);
+        slow.tokens = 10;
+        slow.elapsed_ms = 1000.0;
+        slow.ttfb_ms = Some(100.0);
+        tui.update(slow);
+
+        let mut fast = sample_update("beta", false);
+        fast.model = Some(Arc::from("m2"));
+        fast.tokens = 500;
+        fast.elapsed_ms = 1000.0;
+        fast.ttfb_ms = Some(100.0);
+        tui.update(fast);
+        let mut fast_done = sample_update("beta", true);
+        fast_done.model = Some(Arc::from("m2"));
+        tui.update(fast_done);
+
+        let render_text = |t: &Tui| {
+            let backend = TestBackend::new(120, 40);
+            let mut terminal = Terminal::new(backend).expect("create test terminal");
+            terminal.draw(|f| t.render(f)).expect("draw frame");
+            let buf = terminal.backend().buffer();
+            let mut out = String::new();
+            for y in 0..buf.area.height {
+                for x in 0..buf.area.width {
+                    out.push_str(buf[(x, y)].symbol());
+                }
+                out.push('\n');
+            }
+            out
+        };
+
+        assert!(!tui.is_sorted_by_leader());
+        let order_view = render_text(&tui);
+        assert!(order_view.contains("sort (order)"), "{order_view}");
+        let alpha_pos = order_view.find("ALPHA").expect("ALPHA present");
+        let beta_pos = order_view.find("BETA").expect("BETA present");
+        assert!(
+            alpha_pos < beta_pos,
+            "registration order must show ALPHA first"
+        );
+
+        tui.toggle_sort();
+        assert!(tui.is_sorted_by_leader());
+        let leader_view = render_text(&tui);
+        assert!(leader_view.contains("sort (leader)"), "{leader_view}");
+        let alpha_pos_l = leader_view.find("ALPHA").expect("ALPHA present");
+        let beta_pos_l = leader_view.find("BETA").expect("BETA present");
+        assert!(
+            beta_pos_l < alpha_pos_l,
+            "leader sort must show finished faster BETA first"
+        );
+
+        // Toggling back restores exact original order without mutating underlying lanes
+        tui.toggle_sort();
+        assert!(!tui.is_sorted_by_leader());
+        assert_eq!(tui.state.lanes[0].name.as_ref(), "alpha");
+        assert_eq!(tui.state.lanes[1].name.as_ref(), "beta");
+        let restored_view = render_text(&tui);
+        assert!(
+            restored_view.find("ALPHA").expect("ALPHA") < restored_view.find("BETA").expect("BETA")
+        );
     }
 }
