@@ -124,6 +124,15 @@ llmrace openai groq --workload examples/workloads/short-answer.jsonl --winner
 # Tool-calling: race argument validity (tasks: weather, math, lookup)
 llmrace openai groq --tools math
 
+# LLM-as-judge grading: score open-ended answers post-measurement against a rubric
+llmrace openai anthropic gemini --judge openai=gpt-4o-mini \
+  --rubric "Answer accurately in under 3 sentences with no unsupported claims." --winner
+
+# Cost-per-correct-answer ($/pass) ranking with composite weights
+llmrace openai anthropic gemini --judge openai=gpt-4o-mini \
+  --rubric "Must return a valid SQL query using a CTE." \
+  --winner --weights ttfb=20,tps=20,task=30,cost_per_pass=30
+
 # Starter config with example profiles
 llmrace --init
 
@@ -192,10 +201,11 @@ llmrace openai anthropic --system "You are a concise analyst." \
 llmrace anthropic bedrock --system "You are a concise analyst." \
   --cache-prefix 1h --warmup-mode probe -n 5
 
-# Declare an overall winner (weighted ttfb/tps/p95/cost composite)
+# Declare an overall winner (weighted ttfb/tps/p95/cost/task/cost_per_pass composite)
 llmrace openai groq --winner
 llmrace openai groq --winner --weights ttfb=50,tps=50
-llmrace openai groq --winner --weights tps=60,cost=40   # price-aware podium
+llmrace openai groq --winner --weights tps=60,cost=40           # price-aware podium
+llmrace openai groq --winner --weights task=50,cost_per_pass=50 # $/pass efficiency podium
 
 # Retry failed rounds up to 3 times (flaky providers, CI runs)
 llmrace openai groq --retries 3
@@ -292,6 +302,8 @@ Opt-in local daemons (`ollama-native`, `lmstudio`, `llamacpp`, `vllm`) and `[pro
 | **Mean ± 95% CI** | Student-t confidence interval on the mean latency |
 | **Significance** | Welch's t-test on per-run latencies between the top two lanes — the report states whether the gap is real or could be noise (p < 0.05) |
 | **Cost/run** | Public per-model prices × billed input and output tokens. Input tokens come from the provider's usage report (system prompt and tool schemas included). Cache reads and cache writes use the published discount when this crate has one for the model; a model with cache tokens but no cached price is billed at the input rate and the report says so. Hourly cache storage is not in the per-request usage and is not included. When a provider omits usage, the user prompt is estimated and the markdown table marks the figure with `~` |
+| **$/pass (`cost_per_pass_usd`)** | Effective cost per passing task (`total_successful_cost / passed_requests`); rendered as a `$/pass` column whenever any priced lane has passing tasks (`null` when 0% pass). Can be weighted directly in `--winner` via `--weights cost_per_pass=...` |
+| **Judge / Tool selection** | Post-measurement LLM-as-judge grading (`--judge <provider[=model]> --rubric "..."`, or per-prompt `rubric` in JSONL workloads) reports `judge_score` (`0.0..=1.0`), `judge_pass_rate`, and fail-closed `judge_errors`. Multi-tool JSONL workloads (`tools` + `expect_tool`) report `tool_selection_rate` |
 
 Methodology notes:
 
@@ -302,7 +314,7 @@ Methodology notes:
 - Rounds with 3σ latency outliers are flagged with `†`
 - **ITL caveat**: inter-token gaps are timestamped when the runtime polls the event, so they include local scheduling jitter (sub-millisecond on a quiet machine, more under heavy concurrent load) — compare ITL across providers measured in the *same* race, not across machines
 - Token counts prefer **provider-reported usage** (`include_usage` on OpenAI-compatible APIs, `message_delta` on Anthropic) and fall back to stream-event counting
-- `--workload` is a JSONL file (`id`, `prompt` or `messages`, optional `system`, `expect`, `match`, and `tool`). `match` is `exact` when omitted, or `contains`, `regex`, or `json_schema`. `contains` is a case-sensitive substring of the trimmed answer. `regex` is compiled when the file is read, with a 1 MiB size limit. `json_schema` checks that the trimmed answer is JSON matching `expect`, and an unsupported keyword is rejected before any request. `messages` is a conversation that ends on a user turn, and `system` overrides the race-level system prompt for that round. `tool` is a function schema; the streamed arguments have to match it. A line that sets none of those keeps the request hash it has today. Every lane draws the same prompt on a given round, in order, and wraps. The report adds a per-prompt table so a slow prompt is visible, with a pass count when that prompt had a task. The gate fails when one prompt's success falls, or when that prompt's latency or time to first token rises, even when the lane average stays inside the threshold. A baseline that omitted those fields skips them. `--suite` entries set `workload` to the same file. `--prompt-file` is still one prompt
+- `--workload` is a JSONL file (`id`, `prompt` or `messages`, optional `system`, `expect`, `match`, `tool` or multi-tool `tools` + `expect_tool`, and `rubric`). `match` is `exact` when omitted, or `contains`, `regex`, or `json_schema`. `contains` is a case-sensitive substring of the trimmed answer. `regex` is compiled when the file is read, with a 1 MiB size limit. `json_schema` checks that the trimmed answer is JSON matching `expect`, and an unsupported keyword is rejected before any request. `messages` is a conversation that ends on a user turn, and `system` overrides the race-level system prompt for that round. `tool` is a single function schema whose streamed arguments are validated; `tools` (up to 64 schemas, mutually exclusive with `tool`) pairs with `expect_tool` to evaluate both tool selection (`tool_selection_rate`) and the chosen tool's argument schema. `rubric` sets a per-prompt grading criterion when `--judge` is configured (overriding `--rubric`). A line that sets none of those keeps the request hash it has today. Every lane draws the same prompt on a given round, in order, and wraps. The report adds a per-prompt table so a slow prompt is visible, with a pass count when that prompt had a task. The gate fails when one prompt's success falls, or when that prompt's latency or time to first token rises, even when the lane average stays inside the threshold. A baseline that omitted those fields skips them. `--suite` entries set `workload` to the same file. `--prompt-file` is still one prompt
 - **Pass** is task successes over measured rounds. `--tools` checks that the tool arguments are valid. `expect` checks an exact short answer (the trimmed text, a JSON object, or a number). A wrong answer is still a successful request, and `--winner` can rank it last. A race with no task leaves Pass blank and the podium weights unchanged
 - All requests in a run share `max_tokens` and sampling parameters. Omit a workload and they also share one prompt. Omit `--temperature`, `--top-p`, `--seed` and `--system` to keep each provider's own default. `--reproducible` fills whichever of temperature, top-p and seed are still unset, after the profile is applied, with 0, 1 and 0. A flag or a profile value already set wins. When you set them, the values are stamped into the markdown, JSON and HTML reports, and the request hash changes, so the gate will not compare a pinned race with an unpinned one. OpenAI reasoning models (gpt-5, o-series) ignore temperature, top-p and seed, because those APIs reject the fields; the system prompt is still sent
 - `--json-output` and `--response-schema FILE` ask every lane for structured output: `response_format` on OpenAI chat and Cohere, `text.format` on the Responses API, `responseMimeType`/`responseSchema` on Gemini and Vertex, `format` on native Ollama (`ollama-native` / `--wire ollama`). Anthropic (for `--json-output`), Bedrock and the mock have no such field and ignore it — compare like with like. The request hash records that enforcement was requested, and a workload with `match: json_schema` grades whether the answer actually complied
