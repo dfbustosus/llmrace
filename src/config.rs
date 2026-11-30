@@ -180,6 +180,13 @@ pub struct Profile {
     /// Composite winner scoring weights (e.g. `ttfb=30,tps=40,p95=30`).
     #[serde(default)]
     pub weights: Option<String>,
+    /// LLM judge provider for post-race response grading (`"provider"` or
+    /// `"provider=model"`, e.g. `"openai=gpt-4o-mini"` or `"ollama=llama3.2:1b"`).
+    #[serde(default)]
+    pub judge: Option<String>,
+    /// Grading rubric evaluated by the configured LLM judge (max 8192 bytes).
+    #[serde(default)]
+    pub rubric: Option<String>,
 }
 
 /// Root of a `llmrace.toml` file.
@@ -277,7 +284,7 @@ impl Config {
             let _ = validate_custom_provider(id, cfg)?;
         }
         for (name, p) in &self.profiles {
-            validate_profile(name, p)?;
+            validate_profile(name, p, &self.providers)?;
         }
         Ok(())
     }
@@ -471,7 +478,11 @@ fn validate_custom_provider(
     Ok((wire, auth, probe.headers, probe.header_envs))
 }
 
-fn validate_profile(name: &str, p: &Profile) -> Result<()> {
+fn validate_profile(
+    name: &str,
+    p: &Profile,
+    custom_providers: &BTreeMap<String, CustomProviderConfig>,
+) -> Result<()> {
     if let Some(t) = p.temperature {
         if !t.is_finite() || !(0.0..=2.0).contains(&t) {
             return Err(Error::Config(format!(
@@ -605,6 +616,19 @@ fn validate_profile(name: &str, p: &Profile) -> Result<()> {
         if p.max_in_flight.is_some() {
             return Err(Error::Config(format!(
                 "profile '{name}': max_in_flight requires rps"
+            )));
+        }
+    }
+    if let Some(rubric) = &p.rubric {
+        crate::judge::validate_rubric(rubric)
+            .map_err(|msg| Error::Config(format!("profile '{name}': {msg}")))?;
+    }
+    if let Some(judge) = &p.judge {
+        let (prov_name, _) = crate::judge::parse_judge_spec(judge)
+            .map_err(|msg| Error::Config(format!("profile '{name}': {msg}")))?;
+        if ProviderSpec::find(prov_name).is_none() && !custom_providers.contains_key(prov_name) {
+            return Err(Error::Config(format!(
+                "profile '{name}': unknown judge provider '{prov_name}'"
             )));
         }
     }
@@ -1094,6 +1118,114 @@ mod tests {
             ),
         ] {
             let err = Config::from_toml_str(bad_toml)
+                .expect_err(&format!("must reject:\n{bad_toml}"))
+                .to_string();
+            assert!(
+                err.contains(expected_substr),
+                "expected '{expected_substr}' in '{err}' for:\n{bad_toml}"
+            );
+        }
+    }
+
+    #[test]
+    fn profile_validation_checks_judge_and_rubric() {
+        let valid = Config::from_toml_str(
+            r#"
+            [providers.my-gw]
+            endpoint = "https://gw.example.com/v1/chat/completions"
+            model = "qwen3-8b"
+
+            [profiles.builtin]
+            judge = "openai=gpt-4o-mini"
+            rubric = "Answer must be concise and factually accurate."
+
+            [profiles.colon_model]
+            judge = "ollama=llama3.2:1b"
+
+            [profiles.bedrock_colon]
+            judge = "bedrock=anthropic.claude-3-5-haiku-20241022-v1:0"
+
+            [profiles.custom_judge]
+            judge = "my-gw"
+            rubric = "Must include a numbered list."
+
+            [profiles.custom_judge_model]
+            judge = "my-gw=qwen3:32b"
+            "#,
+        )
+        .unwrap();
+
+        let builtin = valid.profile("builtin").unwrap();
+        assert_eq!(builtin.judge.as_deref(), Some("openai=gpt-4o-mini"));
+        assert_eq!(
+            builtin.rubric.as_deref(),
+            Some("Answer must be concise and factually accurate.")
+        );
+        assert_eq!(
+            valid.profile("colon_model").unwrap().judge.as_deref(),
+            Some("ollama=llama3.2:1b")
+        );
+        assert_eq!(
+            valid.profile("bedrock_colon").unwrap().judge.as_deref(),
+            Some("bedrock=anthropic.claude-3-5-haiku-20241022-v1:0")
+        );
+        assert_eq!(
+            valid.profile("custom_judge").unwrap().judge.as_deref(),
+            Some("my-gw")
+        );
+        assert_eq!(
+            valid
+                .profile("custom_judge_model")
+                .unwrap()
+                .judge
+                .as_deref(),
+            Some("my-gw=qwen3:32b")
+        );
+
+        let oversized_rubric = format!(
+            "[profiles.p]\nrubric = \"{}\"\n",
+            "x".repeat(crate::workload::MAX_RUBRIC_BYTES + 1)
+        );
+        for (bad_toml, expected_substr) in [
+            (
+                "[profiles.p]\njudge = \"nonexistent-provider\"\n".to_string(),
+                "unknown judge provider 'nonexistent-provider'",
+            ),
+            (
+                "[profiles.p]\njudge = \"nonexistent=model\"\n".to_string(),
+                "unknown judge provider 'nonexistent'",
+            ),
+            (
+                "[profiles.p]\njudge = \"\"\n".to_string(),
+                "judge must not be empty",
+            ),
+            (
+                "[profiles.p]\njudge = \"   \"\n".to_string(),
+                "judge must not be empty",
+            ),
+            (
+                "[profiles.p]\njudge = \"openai=\"\n".to_string(),
+                "invalid judge",
+            ),
+            (
+                "[profiles.p]\njudge = \"=gpt-4o-mini\"\n".to_string(),
+                "invalid judge",
+            ),
+            (
+                "[profiles.p]\njudge = \"openai\\n\"\n".to_string(),
+                "control characters",
+            ),
+            (
+                "[profiles.p]\nrubric = \"   \"\n".to_string(),
+                "profile 'p':",
+            ),
+            (
+                "[profiles.p]\nrubric = \"bad\\u0000rubric\"\n".to_string(),
+                "profile 'p':",
+            ),
+            (oversized_rubric, "profile 'p':"),
+        ] {
+            let err = Config::from_toml_str(&bad_toml)
                 .expect_err(&format!("must reject:\n{bad_toml}"))
                 .to_string();
             assert!(
