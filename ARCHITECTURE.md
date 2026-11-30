@@ -10,7 +10,7 @@ embedded.
 main.rs            CLI (clap), profile/provider resolution, exit codes
 ├── mcp            stdio tools, using the public Race builder and gate evaluator
 ├── modes          standalone CLI modes (--init, --doctor, --compare, --merge, --suite)
-├── run/           multi-lane race, --ramp saturation curve, --watch loop, report I/O
+├── run/           multi-lane race, --ramp / --ramp-rps saturation curves, --watch loop, report I/O
 └── lib.rs
     ├── config     llmrace.toml profiles and [providers.<name>] custom gateways (defaults < profile < CLI)
     ├── variants   built-in and custom prompt shapes for --sweep
@@ -19,7 +19,7 @@ main.rs            CLI (clap), profile/provider resolution, exit codes
     ├── provider/  registry (`spec`), `request/{mod,body,models}`, `stream/{mod,decode,sse,bedrock,mock}`, `ndjson`, SigV4, OAuth, binary event-stream
     ├── sse        incremental SSE byte-stream parser (bounded 1 MiB buffer)
     ├── util       HTML/XML/Markdown escaping, URL redaction, bounded readers (`read_regular_file_bounded`, `read_utf8_bounded`)
-    ├── bench      per-request attempts, rounds, retries, concurrency, RunMetrics / LaneSummary
+    ├── bench      per-request attempts, closed/open-loop scheduler (`ArrivalMode`), retries, `RunMetrics` / `LaneSummary`
     ├── stats      Sample: percentiles (linear interp), t-CI, Welch t-test, 3σ outliers
     ├── cost       per-model pricing, cache discounts, and rate overrides
     ├── score      weighted composite podium scoring (TTFB, tok/s, p95, task, cost)
@@ -56,9 +56,15 @@ CLI → resolve providers (+ profile, workload, sweep, custom endpoints)
 ## Concurrency model
 
 - **Lanes run concurrently** across providers so they experience the same
-  network conditions; **rounds are sequential within a lane** so a provider
-  never throttles itself mid-measurement (`provider=model` lanes of the same
-  provider race concurrently to measure shared rate-limit behavior).
+  network conditions; in closed-loop mode **rounds are sequential within a lane**
+  so a provider never throttles itself mid-measurement (`provider=model` lanes
+  of the same provider race concurrently to measure shared rate-limit behavior).
+- **Open-loop arrival scheduler** (`ArrivalMode::ConstantRps` / `PoissonRps`):
+  dispatches requests on an independent wall-clock schedule (fixed spacing or
+  exponentially distributed gaps from a deterministic SplitMix64 PRNG seeded
+  per lane) into a `JoinSet` bounded by a `tokio::sync::Semaphore` of size
+  `max_in_flight` (default 64, max 1024), avoiding coordinated omission while
+  bounding memory and sockets.
 - Each request runs in a `JoinSet` task; join errors and panics become lane
   errors — nothing escapes to abort the process.
 - Per-request timeouts are enforced mid-stream with `tokio::select!`.
@@ -93,10 +99,14 @@ lines); adding a new protocol is a `Wire` variant plus request/stream arms.
   post-thinking token bursts cannot inflate throughput.
 - **Goodput ranking**: tables rank lanes by `tokens/s × success_rate` so a
   provider dropping rounds cannot win on survivors alone.
-- **Saturation mode** (`--concurrency N`): a round retains all N request
-  outcomes, retrying only failed requests. Wall time includes every request
-  and retry delay; successful output tokens are summed. A partial failure
-  counts in both the round failure rate and the separate request failure rate.
+- **Saturation & open-loop load**: under `--concurrency N`, a round retains all
+  N request outcomes, retrying only failed requests; wall time includes every
+  request and retry delay, and partial failures count in both round and request
+  failure rates. Under `--rps` / `--ramp-rps`, `LaneSummary::measured_wall_ms`
+  tracks the measured-phase wall clock to derive `achieved_rps` and
+  `wall_tokens_per_sec`, alongside per-request tail distributions
+  (`request_ttfb_p{50,95,99}_ms`, `request_total_p{50,95,99}_ms`, `itl_p99_ms`)
+  across all successful requests.
 - **Statistics**: percentiles use linear interpolation between closest ranks;
   95% CI uses Student-t critical values; Welch's t-test checks whether gaps and
   regressions are distinguishable from noise (`p < 0.05`); 3σ rounds are
@@ -105,7 +115,8 @@ lines); adding a new protocol is a `Wire` variant plus request/stream arms.
   `match` mode, `max_tokens`, sampling, system prompt, and tool task so
   `--baseline` refuses comparisons when the benchmarked request changed.
 - **Experiment identity**: an additional hash records the measurement version,
-  concurrency, warmup, retries, deadlines and resolved sweep prompts. Legacy
+  concurrency, warmup, retries, deadlines, resolved sweep prompts, and (in
+  open-loop mode) `arrival_mode`, `target_rps`, and `max_in_flight`. Legacy
   reports omit it. Baseline lanes match provider + model + variant; unavailable
   lanes fail the shared gate. Missing significance evidence is explicitly
   inconclusive and can fail a strict gate.
