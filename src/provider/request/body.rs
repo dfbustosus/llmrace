@@ -2,7 +2,7 @@
 //!
 //! No credentials, no headers, and no network I/O happen here.
 
-use super::{CompletionRequest, JsonOutput, Sampling};
+use super::{CompletionRequest, JsonOutput, ReasoningEffort, Sampling};
 use crate::provider::spec::{ProviderSpec, Wire};
 use serde_json::json;
 
@@ -209,14 +209,61 @@ fn is_claude_model(model: &str) -> bool {
     lower.contains("claude") || lower.contains("anthropic")
 }
 
-/// Writes sampling controls in each wire's native shape.
+fn reasoning_disabled(sampling: &Sampling) -> bool {
+    sampling.reasoning_effort == Some(ReasoningEffort::Off) || sampling.thinking_budget == Some(0)
+}
+
+fn three_tier_effort(effort: ReasoningEffort) -> &'static str {
+    match effort {
+        ReasoningEffort::Off | ReasoningEffort::Minimal | ReasoningEffort::Low => "low",
+        ReasoningEffort::Medium => "medium",
+        ReasoningEffort::High => "high",
+    }
+}
+
+fn openai_reasoning_effort(sampling: &Sampling) -> Option<&'static str> {
+    if reasoning_disabled(sampling) {
+        Some("none")
+    } else {
+        sampling.reasoning_effort.map(ReasoningEffort::as_str)
+    }
+}
+
+/// Encodes Anthropic/Bedrock-Claude thinking controls into `target`.
+///
+/// Returns `true` when thinking is active (manual budget or adaptive), so the
+/// caller omits `temperature` and `top_p`. Writes `output_config.effort` via
+/// nested indexing so it composes with `output_config.format` from
+/// [`apply_json_output`].
+fn apply_anthropic_reasoning(target: &mut serde_json::Value, sampling: &Sampling) -> bool {
+    if reasoning_disabled(sampling) {
+        target["thinking"] = json!({"type": "disabled"});
+        return false;
+    }
+    if let Some(budget) = sampling.thinking_budget {
+        target["thinking"] = json!({"type": "enabled", "budget_tokens": budget});
+        if let Some(effort) = sampling.reasoning_effort {
+            target["output_config"]["effort"] = json!(three_tier_effort(effort));
+        }
+        return true;
+    }
+    if let Some(effort) = sampling.reasoning_effort {
+        target["thinking"] = json!({"type": "adaptive"});
+        target["output_config"]["effort"] = json!(three_tier_effort(effort));
+        return true;
+    }
+    false
+}
+
+/// Writes sampling and reasoning controls in each wire's native shape.
 ///
 /// OpenAI reasoning models (gpt-5, o-series) reject `temperature`,
 /// `top_p` and `seed`; those fields are omitted so a mixed race can still
 /// pin sampling for the classic models beside them. The system prompt is
 /// still sent — those models accept it. Anthropic (and Claude on Bedrock)
 /// reject sending both `temperature` and `top_p` together, so `top_p` is
-/// omitted when `temperature` is set.
+/// omitted when `temperature` is set; both are omitted when thinking is
+/// enabled.
 fn apply_sampling(body: &mut serde_json::Value, wire: Wire, model: &str, sampling: &Sampling) {
     if sampling.is_unset() {
         return;
@@ -233,6 +280,9 @@ fn apply_sampling(body: &mut serde_json::Value, wire: Wire, model: &str, samplin
                 if let Some(p) = sampling.top_p {
                     body["top_p"] = json!(p);
                 }
+            }
+            if let Some(effort) = openai_reasoning_effort(sampling) {
+                body["reasoning"]["effort"] = json!(effort);
             }
             // The Responses API has no seed field; a pinned seed lives in
             // the request hash but is not sent on this wire.
@@ -252,15 +302,21 @@ fn apply_sampling(body: &mut serde_json::Value, wire: Wire, model: &str, samplin
                     body["seed"] = json!(seed);
                 }
             }
+            if let Some(effort) = openai_reasoning_effort(sampling) {
+                body["reasoning_effort"] = json!(effort);
+            }
             prepend_system_message(body, sampling.system.as_deref());
         }
         Wire::Anthropic => {
-            if let Some(t) = sampling.temperature {
-                body["temperature"] = json!(t);
-            }
-            if sampling.temperature.is_none() {
-                if let Some(p) = sampling.top_p {
-                    body["top_p"] = json!(p);
+            let thinking_enabled = apply_anthropic_reasoning(body, sampling);
+            if !thinking_enabled {
+                if let Some(t) = sampling.temperature {
+                    body["temperature"] = json!(t);
+                }
+                if sampling.temperature.is_none() {
+                    if let Some(p) = sampling.top_p {
+                        body["top_p"] = json!(p);
+                    }
                 }
             }
             if let Some(sys) = sampling.system.as_deref() {
@@ -286,17 +342,34 @@ fn apply_sampling(body: &mut serde_json::Value, wire: Wire, model: &str, samplin
             if let Some(seed) = sampling.seed {
                 body["generationConfig"]["seed"] = json!(seed);
             }
+            if reasoning_disabled(sampling) {
+                body["generationConfig"]["thinkingConfig"]["thinkingBudget"] = json!(0);
+            } else if let Some(budget) = sampling.thinking_budget {
+                body["generationConfig"]["thinkingConfig"]["thinkingBudget"] = json!(budget);
+            } else if let Some(effort) = sampling.reasoning_effort {
+                body["generationConfig"]["thinkingConfig"]["thinkingLevel"] =
+                    json!(effort.as_str());
+            }
             if let Some(sys) = sampling.system.as_deref() {
                 body["systemInstruction"] = json!({"parts": [{"text": sys}]});
             }
         }
         Wire::Bedrock => {
-            if let Some(t) = sampling.temperature {
-                body["inferenceConfig"]["temperature"] = json!(t);
-            }
-            if !(sampling.temperature.is_some() && is_claude_model(model)) {
-                if let Some(p) = sampling.top_p {
-                    body["inferenceConfig"]["topP"] = json!(p);
+            let claude_thinking = if is_claude_model(model)
+                && (sampling.reasoning_effort.is_some() || sampling.thinking_budget.is_some())
+            {
+                apply_anthropic_reasoning(&mut body["additionalModelRequestFields"], sampling)
+            } else {
+                false
+            };
+            if !claude_thinking {
+                if let Some(t) = sampling.temperature {
+                    body["inferenceConfig"]["temperature"] = json!(t);
+                }
+                if !(sampling.temperature.is_some() && is_claude_model(model)) {
+                    if let Some(p) = sampling.top_p {
+                        body["inferenceConfig"]["topP"] = json!(p);
+                    }
                 }
             }
             if let Some(sys) = sampling.system.as_deref() {
@@ -312,6 +385,13 @@ fn apply_sampling(body: &mut serde_json::Value, wire: Wire, model: &str, samplin
             }
             if let Some(seed) = sampling.seed {
                 body["options"]["seed"] = json!(seed);
+            }
+            if reasoning_disabled(sampling) {
+                body["think"] = json!(false);
+            } else if let Some(effort) = sampling.reasoning_effort {
+                body["think"] = json!(three_tier_effort(effort));
+            } else if sampling.thinking_budget.is_some() {
+                body["think"] = json!(true);
             }
             prepend_system_message(body, sampling.system.as_deref());
         }
@@ -377,6 +457,8 @@ mod tests {
             seed: Some(7),
             system: Some("Be brief.".into()),
             json_output: None,
+            reasoning_effort: None,
+            thinking_budget: None,
         }
     }
 
@@ -655,6 +737,7 @@ mod tests {
             seed: Some(0),
             system: Some("Be brief.".into()),
             json_output: Some(JsonOutput::Schema(schema.clone())),
+            ..Sampling::default()
         };
         let mut request = req("claude-sonnet-4-5", reproducible);
         request.tools = true;
@@ -772,5 +855,451 @@ mod tests {
             openai_auth(&spec, Some("proxy-token".into())),
             RequestAuth::Bearer(ref k) if k == "proxy-token"
         ));
+    }
+
+    #[test]
+    fn openai_compat_and_responses_encode_reasoning_effort() {
+        let chat = ProviderSpec::openai();
+        let mut s = pinned();
+        s.reasoning_effort = Some(ReasoningEffort::High);
+
+        // OpenAI reasoning family: reasoning_effort present, sampling dropped
+        let gpt5 = build_body(&chat, &req("gpt-5-nano", s.clone()));
+        assert_eq!(gpt5["reasoning_effort"], "high");
+        assert!(gpt5.get("temperature").is_none(), "{gpt5}");
+        assert!(gpt5.get("top_p").is_none(), "{gpt5}");
+        assert!(gpt5.get("seed").is_none(), "{gpt5}");
+
+        // OpenAI-compat non-o/gpt-5 reasoning model: reasoning_effort AND sampling preserved
+        let grok = build_body(&chat, &req("grok-3-mini", s));
+        assert_eq!(grok["reasoning_effort"], "high");
+        assert_eq!(grok["temperature"].as_f64(), Some(0.0));
+        assert_eq!(grok["top_p"].as_f64(), Some(1.0));
+        assert_eq!(grok["seed"].as_u64(), Some(7));
+
+        // Disabled via Off or thinking_budget=0 maps to "none"
+        let off = build_body(
+            &chat,
+            &req(
+                "gpt-5-nano",
+                Sampling {
+                    reasoning_effort: Some(ReasoningEffort::Off),
+                    ..Sampling::default()
+                },
+            ),
+        );
+        assert_eq!(off["reasoning_effort"], "none");
+
+        let zero_budget = build_body(
+            &chat,
+            &req(
+                "gpt-5-nano",
+                Sampling {
+                    thinking_budget: Some(0),
+                    ..Sampling::default()
+                },
+            ),
+        );
+        assert_eq!(zero_budget["reasoning_effort"], "none");
+
+        // OpenAI Responses API uses reasoning.effort
+        let resp = ProviderSpec::openai_responses();
+        let resp_off = build_body(
+            &resp,
+            &req(
+                "gpt-5-nano",
+                Sampling {
+                    reasoning_effort: Some(ReasoningEffort::Off),
+                    ..Sampling::default()
+                },
+            ),
+        );
+        assert_eq!(resp_off["reasoning"]["effort"], "none");
+
+        let resp_low = build_body(
+            &resp,
+            &req(
+                "gpt-5-nano",
+                Sampling {
+                    reasoning_effort: Some(ReasoningEffort::Low),
+                    ..Sampling::default()
+                },
+            ),
+        );
+        assert_eq!(resp_low["reasoning"]["effort"], "low");
+
+        let resp_high = build_body(
+            &resp,
+            &req(
+                "gpt-5-nano",
+                Sampling {
+                    reasoning_effort: Some(ReasoningEffort::High),
+                    ..Sampling::default()
+                },
+            ),
+        );
+        assert_eq!(resp_high["reasoning"]["effort"], "high");
+
+        // Default unset sampling omits reasoning_effort / reasoning
+        let unset_chat = build_body(&chat, &req("gpt-5-nano", Sampling::default()));
+        assert!(unset_chat.get("reasoning_effort").is_none(), "{unset_chat}");
+        let unset_resp = build_body(&resp, &req("gpt-5-nano", Sampling::default()));
+        assert!(unset_resp.get("reasoning").is_none(), "{unset_resp}");
+    }
+
+    #[test]
+    fn anthropic_encodes_adaptive_manual_disabled_and_composes_with_schema() {
+        let spec = ProviderSpec::anthropic();
+
+        // Adaptive thinking from reasoning_effort alone (reproducible temp/top_p omitted)
+        let adaptive = build_body(
+            &spec,
+            &req(
+                "claude-sonnet-4-5",
+                Sampling {
+                    temperature: Some(0.0),
+                    top_p: Some(1.0),
+                    system: Some("Be brief.".into()),
+                    reasoning_effort: Some(ReasoningEffort::Medium),
+                    ..Sampling::default()
+                },
+            ),
+        );
+        assert_eq!(adaptive["thinking"], json!({"type": "adaptive"}));
+        assert_eq!(adaptive["output_config"]["effort"], "medium");
+        assert!(adaptive.get("temperature").is_none(), "{adaptive}");
+        assert!(adaptive.get("top_p").is_none(), "{adaptive}");
+        assert_eq!(adaptive["system"], "Be brief.");
+
+        // Manual budget alone
+        let manual = build_body(
+            &spec,
+            &req(
+                "claude-sonnet-4-5",
+                Sampling {
+                    temperature: Some(0.0),
+                    top_p: Some(1.0),
+                    thinking_budget: Some(2048),
+                    ..Sampling::default()
+                },
+            ),
+        );
+        assert_eq!(
+            manual["thinking"],
+            json!({"type": "enabled", "budget_tokens": 2048})
+        );
+        assert!(manual.get("output_config").is_none(), "{manual}");
+        assert!(manual.get("temperature").is_none(), "{manual}");
+        assert!(manual.get("top_p").is_none(), "{manual}");
+
+        // Manual budget + effort + JSON Schema coexist inside output_config
+        let schema = json!({"type": "object", "required": ["city"]});
+        let combined = build_body(
+            &spec,
+            &req(
+                "claude-sonnet-4-5",
+                Sampling {
+                    reasoning_effort: Some(ReasoningEffort::Minimal),
+                    thinking_budget: Some(4096),
+                    json_output: Some(JsonOutput::Schema(schema.clone())),
+                    ..Sampling::default()
+                },
+            ),
+        );
+        assert_eq!(
+            combined["thinking"],
+            json!({"type": "enabled", "budget_tokens": 4096})
+        );
+        assert_eq!(combined["output_config"]["effort"], "low");
+        assert_eq!(
+            combined["output_config"]["format"],
+            json!({"type": "json_schema", "schema": schema})
+        );
+
+        // Disabled via Off or budget=0 keeps temperature (and omits top_p when temp set)
+        for disabled_sampling in [
+            Sampling {
+                temperature: Some(0.2),
+                top_p: Some(0.9),
+                reasoning_effort: Some(ReasoningEffort::Off),
+                ..Sampling::default()
+            },
+            Sampling {
+                temperature: Some(0.2),
+                top_p: Some(0.9),
+                thinking_budget: Some(0),
+                ..Sampling::default()
+            },
+        ] {
+            let disabled = build_body(&spec, &req("claude-sonnet-4-5", disabled_sampling));
+            assert_eq!(disabled["thinking"], json!({"type": "disabled"}));
+            assert_eq!(disabled["temperature"].as_f64(), Some(0.2));
+            assert!(disabled.get("top_p").is_none(), "{disabled}");
+            assert!(disabled.get("output_config").is_none(), "{disabled}");
+        }
+    }
+
+    #[test]
+    fn gemini_and_vertex_enforce_mutual_exclusion_in_thinking_config() {
+        for spec in [ProviderSpec::gemini(), ProviderSpec::vertex()] {
+            // budget = 0
+            let zero = build_body(
+                &spec,
+                &req(
+                    "gemini-2.5-flash",
+                    Sampling {
+                        thinking_budget: Some(0),
+                        ..Sampling::default()
+                    },
+                ),
+            );
+            assert_eq!(
+                zero["generationConfig"]["thinkingConfig"],
+                json!({"thinkingBudget": 0})
+            );
+
+            // effort = Off maps to thinkingBudget: 0
+            let off = build_body(
+                &spec,
+                &req(
+                    "gemini-2.5-flash",
+                    Sampling {
+                        reasoning_effort: Some(ReasoningEffort::Off),
+                        ..Sampling::default()
+                    },
+                ),
+            );
+            assert_eq!(
+                off["generationConfig"]["thinkingConfig"],
+                json!({"thinkingBudget": 0})
+            );
+
+            // budget wins over effort (strict mutual exclusion)
+            let both = build_body(
+                &spec,
+                &req(
+                    "gemini-2.5-flash",
+                    Sampling {
+                        reasoning_effort: Some(ReasoningEffort::High),
+                        thinking_budget: Some(2048),
+                        ..Sampling::default()
+                    },
+                ),
+            );
+            assert_eq!(
+                both["generationConfig"]["thinkingConfig"],
+                json!({"thinkingBudget": 2048})
+            );
+            assert!(
+                both["generationConfig"]["thinkingConfig"]
+                    .get("thinkingLevel")
+                    .is_none(),
+                "{both}"
+            );
+
+            // effort alone uses thinkingLevel
+            let level = build_body(
+                &spec,
+                &req(
+                    "gemini-2.5-flash",
+                    Sampling {
+                        reasoning_effort: Some(ReasoningEffort::Minimal),
+                        ..Sampling::default()
+                    },
+                ),
+            );
+            assert_eq!(
+                level["generationConfig"]["thinkingConfig"],
+                json!({"thinkingLevel": "minimal"})
+            );
+            assert!(
+                level["generationConfig"]["thinkingConfig"]
+                    .get("thinkingBudget")
+                    .is_none(),
+                "{level}"
+            );
+
+            // Unset omits thinkingConfig completely
+            let unset = build_body(&spec, &req("gemini-2.5-flash", pinned()));
+            assert!(
+                unset["generationConfig"].get("thinkingConfig").is_none(),
+                "{unset}"
+            );
+        }
+    }
+
+    #[test]
+    fn bedrock_encodes_claude_thinking_and_omits_field_when_unused_or_non_claude() {
+        let spec = ProviderSpec::bedrock();
+        let claude = "anthropic.claude-sonnet-4-5-20250929-v1:0";
+
+        // Claude without reasoning controls MUST NOT emit additionalModelRequestFields
+        let no_reason = build_body(&spec, &req(claude, pinned()));
+        assert!(
+            no_reason.get("additionalModelRequestFields").is_none(),
+            "must not emit null additionalModelRequestFields: {no_reason}"
+        );
+        assert_eq!(
+            no_reason["inferenceConfig"]["temperature"].as_f64(),
+            Some(0.0)
+        );
+
+        // Claude with active thinking omits temperature and topP
+        let active = build_body(
+            &spec,
+            &req(
+                claude,
+                Sampling {
+                    temperature: Some(0.0),
+                    top_p: Some(1.0),
+                    reasoning_effort: Some(ReasoningEffort::High),
+                    thinking_budget: Some(4096),
+                    ..Sampling::default()
+                },
+            ),
+        );
+        assert_eq!(
+            active["additionalModelRequestFields"]["thinking"],
+            json!({"type": "enabled", "budget_tokens": 4096})
+        );
+        assert_eq!(
+            active["additionalModelRequestFields"]["output_config"]["effort"],
+            "high"
+        );
+        assert!(
+            active["inferenceConfig"].get("temperature").is_none(),
+            "{active}"
+        );
+        assert!(active["inferenceConfig"].get("topP").is_none(), "{active}");
+
+        // Claude with disabled thinking keeps temperature (omits topP with temp)
+        let disabled = build_body(
+            &spec,
+            &req(
+                claude,
+                Sampling {
+                    temperature: Some(0.3),
+                    top_p: Some(0.9),
+                    reasoning_effort: Some(ReasoningEffort::Off),
+                    ..Sampling::default()
+                },
+            ),
+        );
+        assert_eq!(
+            disabled["additionalModelRequestFields"]["thinking"],
+            json!({"type": "disabled"})
+        );
+        assert_eq!(
+            disabled["inferenceConfig"]["temperature"].as_f64(),
+            Some(0.3)
+        );
+        assert!(
+            disabled["inferenceConfig"].get("topP").is_none(),
+            "{disabled}"
+        );
+
+        // Non-Claude Bedrock model ignores reasoning controls and preserves temperature + topP
+        let llama = build_body(
+            &spec,
+            &req(
+                "meta.llama3-70b-instruct-v1:0",
+                Sampling {
+                    temperature: Some(0.0),
+                    top_p: Some(1.0),
+                    reasoning_effort: Some(ReasoningEffort::High),
+                    thinking_budget: Some(4096),
+                    ..Sampling::default()
+                },
+            ),
+        );
+        assert!(
+            llama.get("additionalModelRequestFields").is_none(),
+            "{llama}"
+        );
+        assert_eq!(llama["inferenceConfig"]["temperature"].as_f64(), Some(0.0));
+        assert_eq!(llama["inferenceConfig"]["topP"].as_f64(), Some(1.0));
+    }
+
+    #[test]
+    fn ollama_and_cohere_handle_reasoning_controls() {
+        let ollama = ProviderSpec::ollama_native();
+
+        let off = build_body(
+            &ollama,
+            &req(
+                "qwen3:8b",
+                Sampling {
+                    reasoning_effort: Some(ReasoningEffort::Off),
+                    ..Sampling::default()
+                },
+            ),
+        );
+        assert_eq!(off["think"], json!(false));
+
+        let zero = build_body(
+            &ollama,
+            &req(
+                "qwen3:8b",
+                Sampling {
+                    thinking_budget: Some(0),
+                    ..Sampling::default()
+                },
+            ),
+        );
+        assert_eq!(zero["think"], json!(false));
+
+        for (effort, expected) in [
+            (ReasoningEffort::Minimal, "low"),
+            (ReasoningEffort::Low, "low"),
+            (ReasoningEffort::Medium, "medium"),
+            (ReasoningEffort::High, "high"),
+        ] {
+            let body = build_body(
+                &ollama,
+                &req(
+                    "qwen3:8b",
+                    Sampling {
+                        reasoning_effort: Some(effort),
+                        ..Sampling::default()
+                    },
+                ),
+            );
+            assert_eq!(body["think"], json!(expected), "{effort:?}: {body}");
+        }
+
+        let budget_only = build_body(
+            &ollama,
+            &req(
+                "qwen3:8b",
+                Sampling {
+                    thinking_budget: Some(2048),
+                    ..Sampling::default()
+                },
+            ),
+        );
+        assert_eq!(budget_only["think"], json!(true));
+
+        let unset = build_body(&ollama, &req("qwen3:8b", Sampling::default()));
+        assert!(unset.get("think").is_none(), "{unset}");
+
+        // Cohere ignores reasoning controls cleanly while keeping sampling
+        let cohere = build_body(
+            &ProviderSpec::cohere(),
+            &req(
+                "command-a-03-2025",
+                Sampling {
+                    temperature: Some(0.1),
+                    top_p: Some(0.9),
+                    reasoning_effort: Some(ReasoningEffort::High),
+                    thinking_budget: Some(2048),
+                    ..Sampling::default()
+                },
+            ),
+        );
+        assert_eq!(cohere["temperature"].as_f64(), Some(0.1));
+        assert_eq!(cohere["p"].as_f64(), Some(0.9));
+        assert!(cohere.get("thinking").is_none(), "{cohere}");
+        assert!(cohere.get("reasoning_effort").is_none(), "{cohere}");
+        assert!(cohere.get("think").is_none(), "{cohere}");
     }
 }
