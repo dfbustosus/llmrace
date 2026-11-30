@@ -1,7 +1,7 @@
 #![no_main]
 
 use libfuzzer_sys::fuzz_target;
-use llmrace::provider::{ProviderSpec, ReasoningEffort, Sampling};
+use llmrace::provider::{PromptCache, ProviderSpec, ReasoningEffort, Sampling};
 
 const MAX_INPUT_BYTES: usize = 16 * 1024;
 
@@ -62,6 +62,9 @@ fuzz_target!(|data: &[u8]| {
                     "validated profile must not have conflicting reasoning_effort and thinking_budget"
                 );
             }
+            let prompt_cache = profile.prompt_cache.as_deref().map(|raw| {
+                PromptCache::parse(raw).expect("validated profile prompt_cache must parse")
+            });
             let sampling = Sampling {
                 temperature: profile.temperature,
                 top_p: profile.top_p,
@@ -70,7 +73,12 @@ fuzz_target!(|data: &[u8]| {
                 json_output: None,
                 reasoning_effort,
                 thinking_budget: profile.thinking_budget,
+                prompt_cache,
             };
+            if prompt_cache.is_some() {
+                assert!(!sampling.is_unset());
+            }
+            let _ = llmrace::report::request_sha256("fuzz", &[], &sampling, 64, None);
             let _ = sampling.checked();
         }
         for name in cfg.providers.keys() {
