@@ -484,14 +484,9 @@ impl BaselineReport {
 ///         server_ms: None, request_id: None, ratelimit_remaining: None,
 ///         ..llmrace::bench::RunMetrics::default()
 ///     }],
-///     failures: Vec::new(),
-///     retry_attempts: 0,
-///     error: None,
 ///     prompt: "p".into(),
 ///     concurrency: 1,
-///     variant: None,
-///     tool_task: None,
-///     price_book: None,
+///     ..llmrace::bench::LaneSummary::default()
 /// };
 /// let report = evaluate(&[current], &baseline, 15.0);
 /// assert!(!report.any_regressed());
