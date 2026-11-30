@@ -64,7 +64,7 @@ use crate::bench::engine::spawn_lane_with_sender;
 use crate::bench::{BenchConfig, LaneSummary, LaneUpdate, WarmupMode};
 use crate::error::{Error, Result};
 use crate::provider::{
-    benchmark_client, split_model_override, ProviderSpec, ReasoningEffort, Sampling,
+    benchmark_client, split_model_override, PromptCache, ProviderSpec, ReasoningEffort, Sampling,
 };
 use crate::regression::{BaselineReport, RegressionReport};
 use crate::score::Weights;
@@ -250,6 +250,17 @@ impl Race {
     #[must_use]
     pub fn thinking_budget(mut self, tokens: u64) -> Self {
         self.bench.sampling.thinking_budget = Some(tokens);
+        self
+    }
+
+    /// Sets the prompt prefix caching breakpoint TTL (`5m` or `1h`) on the
+    /// race's [`Sampling`] controls.
+    ///
+    /// Note: calling [`Self::sampling`] afterward replaces the entire
+    /// [`Sampling`] struct, overwriting this setting.
+    #[must_use]
+    pub fn prompt_cache(mut self, cache: PromptCache) -> Self {
+        self.bench.sampling.prompt_cache = Some(cache);
         self
     }
 
@@ -841,5 +852,30 @@ mod tests {
             over_cap.to_string().contains("thinking_budget"),
             "{over_cap}"
         );
+    }
+
+    #[tokio::test]
+    async fn prompt_cache_builder_stamps_sampling_in_json_report() {
+        let outcome = Race::new([ProviderSpec::mock()])
+            .runs(1)
+            .warmup(0)
+            .prompt_cache(PromptCache::Ephemeral5m)
+            .run()
+            .await
+            .expect("race with prompt_cache must succeed");
+        let report: serde_json::Value =
+            serde_json::from_str(&outcome.json()).expect("valid JSON report");
+        assert_eq!(report["sampling"]["prompt_cache"], "5m");
+
+        let outcome_1h = Race::new([ProviderSpec::mock()])
+            .runs(1)
+            .warmup(0)
+            .prompt_cache(PromptCache::Ephemeral1h)
+            .run()
+            .await
+            .expect("race with 1h prompt_cache must succeed");
+        let report_1h: serde_json::Value =
+            serde_json::from_str(&outcome_1h.json()).expect("valid JSON report");
+        assert_eq!(report_1h["sampling"]["prompt_cache"], "1h");
     }
 }
