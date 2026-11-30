@@ -126,7 +126,9 @@
         "top_p": {"type": "number", "minimum": 0, "maximum": 1},
         "seed": {"type": "integer", "minimum": 0},
         "system": {"type": "string"},
-        "json_output": {"type": "string", "enum": ["object", "schema"]}
+        "json_output": {"type": "string", "enum": ["object", "schema"]},
+        "reasoning_effort": {"type": "string", "enum": ["off", "minimal", "low", "medium", "high"]},
+        "thinking_budget": {"type": "integer", "minimum": 0, "maximum": 1000000}
       }
     },
     "regression": {
