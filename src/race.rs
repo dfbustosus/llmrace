@@ -63,6 +63,7 @@
 use crate::bench::engine::spawn_lane_with_sender;
 use crate::bench::{ArrivalMode, BenchConfig, LaneSummary, LaneUpdate, WarmupMode};
 use crate::error::{Error, Result};
+use crate::judge::{JudgeConfig, JudgeReport};
 use crate::provider::{
     benchmark_client, split_model_override, PromptCache, ProviderSpec, ReasoningEffort, Sampling,
 };
@@ -137,6 +138,7 @@ pub struct Race {
     winner: bool,
     region: Option<String>,
     client: Option<UnwindSafeClient>,
+    judge: Option<JudgeConfig>,
 }
 
 impl Race {
@@ -154,6 +156,7 @@ impl Race {
             winner: false,
             region: None,
             client: None,
+            judge: None,
         }
     }
 
@@ -357,6 +360,43 @@ impl Race {
         self
     }
 
+    /// Configures an LLM judge for post-race response grading using default
+    /// judge concurrency, timeout, and token limits.
+    ///
+    /// Must be paired with a rubric via [`Self::rubric`] or per-prompt
+    /// workload rubrics.
+    #[must_use]
+    pub fn judge(mut self, spec: ProviderSpec, model: impl Into<String>) -> Self {
+        let model = model.into();
+        self.bench.judge_provider = Some(spec.id.to_string());
+        self.bench.judge_model = Some(model.clone());
+        self.judge = Some(JudgeConfig::new(spec, model));
+        self
+    }
+
+    /// Configures an LLM judge with custom concurrency, timeout, or max-token
+    /// limits via [`JudgeConfig`].
+    ///
+    /// Must be paired with a rubric via [`Self::rubric`] or per-prompt
+    /// workload rubrics.
+    #[must_use]
+    pub fn judge_config(mut self, config: JudgeConfig) -> Self {
+        self.bench.judge_provider = Some(config.spec.id.to_string());
+        self.bench.judge_model = Some(config.model.clone());
+        self.judge = Some(config);
+        self
+    }
+
+    /// Sets the grading rubric evaluated by the configured LLM judge.
+    ///
+    /// Used for single-prompt races and as the fallback rubric for workload
+    /// prompts that do not define their own `rubric`.
+    #[must_use]
+    pub fn rubric(mut self, rubric: impl Into<String>) -> Self {
+        self.bench.rubric = Some(rubric.into());
+        self
+    }
+
     /// Runs every lane concurrently and collects the summaries.
     ///
     /// A lane that panics or cannot start becomes a lane error; the other
@@ -374,7 +414,7 @@ impl Race {
         self.spawn_inner(true)
     }
 
-    fn spawn_inner(self, with_progress: bool) -> Result<RaceHandle> {
+    fn spawn_inner(mut self, with_progress: bool) -> Result<RaceHandle> {
         if self.providers.is_empty() {
             return Err(Error::Config("a race needs at least one provider".into()));
         }
@@ -399,12 +439,43 @@ impl Race {
                 self.bench.tool_task
             )));
         }
+        if let Some(rubric) = &self.bench.rubric {
+            crate::judge::validate_rubric(rubric).map_err(Error::Config)?;
+        }
+        for item in &self.bench.workload {
+            if let Some(rubric) = &item.rubric {
+                crate::judge::validate_rubric(rubric).map_err(Error::Config)?;
+            }
+        }
+        let any_rubric =
+            self.bench.rubric.is_some() || self.bench.workload.iter().any(|w| w.rubric.is_some());
+        if any_rubric && self.judge.is_none() {
+            return Err(Error::Config(
+                "rubric requires a judge (configure via Race::judge or --judge)".into(),
+            ));
+        }
+        if self.judge.is_some() && !any_rubric {
+            return Err(Error::Config(
+                "judge configured without a rubric (set Race::rubric or workload rubric)".into(),
+            ));
+        }
+        if let Some(judge) = &self.judge {
+            judge.validate()?;
+            judge.check_available()?;
+            self.bench.judge_provider = Some(judge.spec.id.to_string());
+            self.bench.judge_model = Some(judge.model.clone());
+        }
+        let pool_size = self
+            .bench
+            .effective_pool_size()
+            .max(self.judge.as_ref().map_or(1, |j| j.concurrency));
+        let client_timeout_secs = self
+            .bench
+            .timeout_secs
+            .max(self.judge.as_ref().map_or(0, |j| j.timeout_secs));
         let client = match self.client {
             Some(UnwindSafeClient(client)) => client,
-            None => benchmark_client(
-                Duration::from_secs(self.bench.timeout_secs),
-                self.bench.effective_pool_size(),
-            )?,
+            None => benchmark_client(Duration::from_secs(client_timeout_secs), pool_size)?,
         };
         let stop = Arc::new(AtomicBool::new(false));
         let (merged_tx, merged_rx) = if with_progress {
@@ -438,6 +509,8 @@ impl Race {
             stop,
             progress: merged_rx,
             handles,
+            client: UnwindSafeClient(client),
+            judge: self.judge,
             bench: self.bench,
             weights: self.weights,
             winner: self.winner,
@@ -456,6 +529,8 @@ pub struct RaceHandle {
     stop: Arc<AtomicBool>,
     progress: Option<mpsc::Receiver<LaneUpdate>>,
     handles: VecDeque<(String, String, tokio::task::JoinHandle<LaneSummary>)>,
+    client: UnwindSafeClient,
+    judge: Option<JudgeConfig>,
     bench: BenchConfig,
     weights: Weights,
     winner: bool,
@@ -515,6 +590,22 @@ impl RaceHandle {
                 }
             }
         }
+        let judge_report = if let Some(judge) = self.judge.take() {
+            Some(
+                crate::judge::grade_summaries(
+                    &self.client.0,
+                    &judge,
+                    &self.bench.prompt,
+                    self.bench.rubric.as_deref(),
+                    &self.bench.workload,
+                    &mut summaries,
+                    &self.stop,
+                )
+                .await?,
+            )
+        } else {
+            None
+        };
         Ok(RaceOutcome {
             summaries,
             request_sha256: std::mem::take(&mut self.request),
@@ -522,6 +613,7 @@ impl RaceHandle {
             weights: self.weights,
             winner: self.winner,
             region: self.region.take(),
+            judge_report,
         })
     }
 }
@@ -537,9 +629,15 @@ pub struct RaceOutcome {
     weights: Weights,
     winner: bool,
     region: Option<String>,
+    judge_report: Option<JudgeReport>,
 }
 
 impl RaceOutcome {
+    /// Post-race LLM judge grading summary, when a judge was configured.
+    #[must_use]
+    pub fn judge_report(&self) -> Option<&JudgeReport> {
+        self.judge_report.as_ref()
+    }
     /// Measured rounds in the longest lane, or the configured count.
     #[must_use]
     pub fn actual_runs(&self) -> usize {
@@ -610,6 +708,7 @@ impl RaceOutcome {
                 sampling: Some(&self.bench.sampling),
                 experiment: Some((&self.bench, &[])),
                 regression: None,
+                judge_cost_usd: self.judge_report.as_ref().and_then(|r| r.judge_cost_usd),
             },
         )
     }
@@ -712,6 +811,7 @@ mod tests {
             weights: Weights::default(),
             winner: true,
             region: None,
+            judge_report: None,
         };
         let podium = outcome.podium();
         assert!(podium.contains("podium"), "{podium}");
@@ -747,6 +847,8 @@ mod tests {
             stop: Arc::new(AtomicBool::new(false)),
             progress: None,
             handles,
+            client: UnwindSafeClient(reqwest::Client::new()),
+            judge: None,
             bench: BenchConfig::default(),
             weights: Weights::default(),
             winner: false,
@@ -796,6 +898,8 @@ mod tests {
             stop: Arc::clone(&stop),
             progress: None,
             handles,
+            client: UnwindSafeClient(reqwest::Client::new()),
+            judge: None,
             bench: BenchConfig::default(),
             weights: Weights::default(),
             winner: false,
@@ -995,5 +1099,100 @@ mod tests {
             .expect("open-loop mock race must succeed");
         assert_eq!(outcome.summaries.len(), 1);
         assert!(outcome.summaries[0].successful());
+    }
+
+    #[tokio::test]
+    async fn judge_and_rubric_builders_grade_with_mock_and_validate_pairing() {
+        fn assert_auto_traits<
+            T: Send + Sync + Unpin + std::panic::UnwindSafe + std::panic::RefUnwindSafe,
+        >() {
+        }
+        assert_auto_traits::<Race>();
+        assert_auto_traits::<JudgeConfig>();
+        assert_auto_traits::<RaceOutcome>();
+
+        // 1. Mispaired: rubric without judge fails fast.
+        let no_judge = Race::new([ProviderSpec::mock()])
+            .runs(1)
+            .warmup(0)
+            .rubric("Response must be accurate.")
+            .spawn()
+            .err()
+            .expect("rubric without judge must fail");
+        assert!(no_judge.to_string().contains("judge"), "{no_judge}");
+
+        // 2. Mispaired: judge without rubric fails fast.
+        let no_rubric = Race::new([ProviderSpec::mock()])
+            .runs(1)
+            .warmup(0)
+            .judge(ProviderSpec::mock(), "mock-default")
+            .spawn()
+            .err()
+            .expect("judge without rubric must fail");
+        assert!(no_rubric.to_string().contains("rubric"), "{no_rubric}");
+
+        // 3. Invalid rubric rejected.
+        assert!(Race::new([ProviderSpec::mock()])
+            .runs(1)
+            .warmup(0)
+            .judge(ProviderSpec::mock(), "mock-default")
+            .rubric("   ")
+            .spawn()
+            .is_err());
+
+        // 4. Mock judge pass (mock-default).
+        let pass_outcome = Race::new([ProviderSpec::mock()])
+            .runs(2)
+            .warmup(0)
+            .judge(ProviderSpec::mock(), "mock-default")
+            .rubric("Response must mention a lighthouse.")
+            .run()
+            .await
+            .expect("mock-default judge race must succeed");
+        let report = pass_outcome
+            .judge_report()
+            .expect("judge_report must be present");
+        assert_eq!(report.graded, 2);
+        assert_eq!(report.passed, 2);
+        assert_eq!(report.failed, 0);
+        assert_eq!(report.failed_judgments, 0);
+        assert_eq!(pass_outcome.summaries[0].judge_pass_rate(), Some(1.0));
+        assert!(pass_outcome.summaries[0].mean_judge_score().is_some());
+
+        // 5. Mock judge fail (mock-fail) via judge_config.
+        let mut fail_cfg = JudgeConfig::new(ProviderSpec::mock(), "mock-fail");
+        fail_cfg.concurrency = 2;
+        fail_cfg.timeout_secs = 15;
+        let fail_outcome = Race::new([ProviderSpec::mock()])
+            .runs(2)
+            .warmup(0)
+            .judge_config(fail_cfg)
+            .rubric("Must fail.")
+            .run()
+            .await
+            .expect("mock-fail judge race must succeed");
+        let fail_report = fail_outcome
+            .judge_report()
+            .expect("judge_report must be present");
+        assert_eq!(fail_report.graded, 2);
+        assert_eq!(fail_report.passed, 0);
+        assert_eq!(fail_report.failed, 2);
+        assert_eq!(fail_report.failed_judgments, 0);
+        assert_eq!(fail_outcome.summaries[0].judge_pass_rate(), Some(0.0));
+
+        // 6. Mock judge error (mock-error) records failed_judgments without crashing.
+        let err_outcome = Race::new([ProviderSpec::mock()])
+            .runs(2)
+            .warmup(0)
+            .judge(ProviderSpec::mock(), "mock-error")
+            .rubric("Must trigger judge error.")
+            .run()
+            .await
+            .expect("mock-error judge race must complete with failed judgments");
+        let err_report = err_outcome
+            .judge_report()
+            .expect("judge_report must be present");
+        assert_eq!(err_report.failed_judgments, 2);
+        assert_eq!(err_outcome.summaries[0].judge_errors, 2);
     }
 }
