@@ -146,6 +146,78 @@ class ConsumerContracts(unittest.TestCase):
         self.assertTrue(any(r["ruleId"] == "llmrace/inconclusive" for r in sarif["runs"][0]["results"]))
         Draft202012Validator(json.loads(self.cli("--schema").stdout)).validate(doc)
 
+    def test_slo_and_split_compare_gate_contracts(self):
+        schema = json.loads((ROOT / "docs" / "schema.json").read_text(encoding="utf-8"))
+        validator = Draft202012Validator(schema)
+
+        # 1. Passing --slo validates against Draft 2020-12 schema with JSON/JUnit/SARIF parity.
+        slo_pass_out = self.root / "slo_pass.json"
+        self.cli("mock", "--no-tui", "-n", "2", "--warmup", "0",
+                 "--slo", "max_ttfb_p95_ms=5000,max_error_rate=0.05",
+                 "--json", "--junit", "--sarif", "--out", slo_pass_out, expected=0)
+        slo_pass_doc = json.loads(slo_pass_out.read_text(encoding="utf-8"))
+        validator.validate(slo_pass_doc)
+        self.assertEqual(slo_pass_doc["slo_breaches"], [])
+        self.assertNotIn('<testsuite name="slo"', slo_pass_out.with_suffix(".xml").read_text(encoding="utf-8"))
+        slo_pass_sarif = json.loads(slo_pass_out.with_suffix(".sarif").read_text(encoding="utf-8"))
+        self.assertFalse(any(r["ruleId"] == "llmrace/slo-breach" for r in slo_pass_sarif["runs"][0]["results"]))
+
+        # 2. Failing --slo exits 1, validates against Draft 2020-12 schema, and matches JUnit + SARIF.
+        slo_fail_out = self.root / "slo_fail.json"
+        self.cli("mock", "--no-tui", "-n", "2", "--warmup", "0",
+                 "--slo", "min_goodput_tps=999999",
+                 "--json", "--junit", "--sarif", "--out", slo_fail_out, expected=1)
+        slo_fail_doc = json.loads(slo_fail_out.read_text(encoding="utf-8"))
+        validator.validate(slo_fail_doc)
+        self.assertTrue(len(slo_fail_doc["slo_breaches"]) >= 1)
+        self.assertEqual(slo_fail_doc["slo_breaches"][0]["metric"], "min_goodput_tps")
+        slo_fail_xml = slo_fail_out.with_suffix(".xml").read_text(encoding="utf-8")
+        self.assertIn('<testsuite name="slo"', slo_fail_xml)
+        self.assertIn("<failure ", slo_fail_xml)
+        slo_fail_sarif = json.loads(slo_fail_out.with_suffix(".sarif").read_text(encoding="utf-8"))
+        self.assertTrue(any(r["id"] == "llmrace/slo-breach"
+                            for r in slo_fail_sarif["runs"][0]["tool"]["driver"]["rules"]))
+        self.assertTrue(any(r["ruleId"] == "llmrace/slo-breach"
+                            for r in slo_fail_sarif["runs"][0]["results"]))
+
+        # 3. Split-job --compare a.json,b.json --gate --junit --sarif pass (0) and fail (1).
+        a_json = self.root / "compare_a.json"
+        b_ok_json = self.root / "compare_b_ok.json"
+        b_reg_json = self.root / "compare_b_reg.json"
+        self.cli("mock", "--no-tui", "-n", "2", "--warmup", "0", "--json", "--out", a_json)
+        a_doc = json.loads(a_json.read_text(encoding="utf-8"))
+        b_ok_json.write_text(json.dumps(a_doc), encoding="utf-8")
+
+        reg_doc = json.loads(json.dumps(a_doc))
+        prov = reg_doc["providers"][0]
+        prov["mean_total_ms"] = max(prov.get("mean_total_ms", 50.0), 10.0) * 5.0
+        prov["p95_total_ms"] = max(prov.get("p95_total_ms", 50.0), 10.0) * 5.0
+        prov["mean_ttfb_ms"] = max(prov.get("mean_ttfb_ms", 10.0), 5.0) * 5.0
+        prov["mean_tokens_per_sec"] = 1.0
+        for r in prov.get("runs", []):
+            r["total_ms"] = prov["mean_total_ms"]
+            r["ttfb_ms"] = prov["mean_ttfb_ms"]
+        b_reg_json.write_text(json.dumps(reg_doc), encoding="utf-8")
+
+        cmp_pass_out = self.root / "cmp_pass.json"
+        self.cli("--compare", f"{a_json},{b_ok_json}", "--gate", "--json", "--junit", "--sarif",
+                 "--out", cmp_pass_out, expected=0)
+        self.assertFalse(json.loads(cmp_pass_out.read_text(encoding="utf-8"))["gate_failed"])
+        cmp_pass_xml = cmp_pass_out.with_suffix(".xml").read_text(encoding="utf-8")
+        self.assertIn('tests="1" failures="0"', cmp_pass_xml)
+        self.assertIn("regression gate", cmp_pass_xml)
+        cmp_pass_sarif = json.loads(cmp_pass_out.with_suffix(".sarif").read_text(encoding="utf-8"))
+        self.assertEqual(len(cmp_pass_sarif["runs"][0]["results"]), 0)
+
+        cmp_fail_out = self.root / "cmp_fail.json"
+        self.cli("--compare", f"{a_json},{b_reg_json}", "--gate", "--json", "--junit", "--sarif",
+                 "--out", cmp_fail_out, expected=1)
+        self.assertTrue(json.loads(cmp_fail_out.read_text(encoding="utf-8"))["gate_failed"])
+        self.assertIn("<failure ", cmp_fail_out.with_suffix(".xml").read_text(encoding="utf-8"))
+        cmp_fail_sarif = json.loads(cmp_fail_out.with_suffix(".sarif").read_text(encoding="utf-8"))
+        self.assertTrue(any(r["ruleId"] == "llmrace/regression"
+                            for r in cmp_fail_sarif["runs"][0]["results"]))
+
     def test_profile_banner_keeps_stdout_clean(self):
         (self.root / "llmrace.toml").write_text(
             '[profiles.demo]\nproviders = ["mock"]\nruns = 1\nwarmup = 0\n',
@@ -425,6 +497,86 @@ class ConsumerContracts(unittest.TestCase):
         providers = json.loads(doc_resps[1]["result"]["content"][0]["text"])
         openai_entry = next(entry for entry in providers if entry["id"] == "openai")
         self.assertTrue(openai_entry["available"])
+
+    def test_mcp_json_format_and_slo_contract(self):
+        schema = json.loads((ROOT / "docs" / "schema.json").read_text(encoding="utf-8"))
+        validator = Draft202012Validator(schema)
+
+        baseline_json = self.root / "mcp_baseline.json"
+        self.cli("mock", "--no-tui", "-n", "1", "--warmup", "0", "--out", baseline_json)
+
+        frames = [
+            json.dumps({"jsonrpc": "2.0", "id": 1, "method": "initialize",
+                        "params": {"protocolVersion": "2024-11-05", "capabilities": {},
+                                   "clientInfo": {"name": "contracts", "version": "1.0"}}}),
+            json.dumps({"jsonrpc": "2.0", "id": 2, "method": "tools/call",
+                        "params": {"name": "llmrace_race", "arguments": {
+                            "providers": ["mock"], "runs": 1, "warmup": 0,
+                            "format": "json",
+                            "slo": {"max_ttfb_p95_ms": 5000, "max_error_rate": 0.05},
+                        }}}),
+            json.dumps({"jsonrpc": "2.0", "id": 3, "method": "tools/call",
+                        "params": {"name": "llmrace_race", "arguments": {
+                            "providers": ["mock"], "runs": 1, "warmup": 0,
+                            "format": "json",
+                            "slo": {"min_goodput_tps": 999999},
+                        }}}),
+            json.dumps({"jsonrpc": "2.0", "id": 4, "method": "tools/call",
+                        "params": {"name": "llmrace_gate", "arguments": {
+                            "providers": ["mock"], "baseline": str(baseline_json),
+                            "runs": 1, "warmup": 0, "max_regression": 5000,
+                            "format": "json",
+                            "slo": {"max_ttfb_p95_ms": 5000},
+                        }}}),
+            json.dumps({"jsonrpc": "2.0", "id": 5, "method": "tools/call",
+                        "params": {"name": "llmrace_gate", "arguments": {
+                            "providers": ["mock"], "baseline": str(baseline_json),
+                            "runs": 1, "warmup": 0, "max_regression": 5000,
+                            "format": "json",
+                            "slo": {"min_goodput_tps": 999999},
+                        }}}),
+        ]
+        proc = subprocess.run([str(BINARY), "--mcp"], input="\n".join(frames) + "\n",
+                              cwd=self.root, env=self.env, text=True, encoding="utf-8",
+                              capture_output=True, timeout=15)
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        resps = [json.loads(line) for line in proc.stdout.splitlines() if line.strip()]
+        self.assertEqual(len(resps), 5, proc.stdout)
+
+        # id=2: llmrace_race format=json pass
+        r2 = resps[1]["result"]
+        self.assertFalse(r2["isError"], r2)
+        text2 = json.loads(r2["content"][0]["text"])
+        self.assertEqual(text2, r2["structuredContent"])
+        validator.validate(text2)
+        self.assertEqual(text2["slo_breaches"], [])
+
+        # id=3: llmrace_race format=json slo breach -> isError: true
+        r3 = resps[2]["result"]
+        self.assertTrue(r3["isError"], r3)
+        text3 = json.loads(r3["content"][0]["text"])
+        self.assertEqual(text3, r3["structuredContent"])
+        validator.validate(text3)
+        self.assertTrue(len(text3["slo_breaches"]) >= 1)
+        self.assertEqual(text3["slo_breaches"][0]["metric"], "min_goodput_tps")
+
+        # id=4: llmrace_gate format=json pass
+        r4 = resps[3]["result"]
+        self.assertFalse(r4["isError"], r4)
+        text4 = json.loads(r4["content"][0]["text"])
+        self.assertEqual(text4, r4["structuredContent"])
+        self.assertTrue(text4["gate"]["ok"])
+        self.assertEqual(text4["slo_breaches"], [])
+        validator.validate(text4["report"])
+
+        # id=5: llmrace_gate format=json slo breach -> isError: true
+        r5 = resps[4]["result"]
+        self.assertTrue(r5["isError"], r5)
+        text5 = json.loads(r5["content"][0]["text"])
+        self.assertEqual(text5, r5["structuredContent"])
+        self.assertFalse(text5["gate"]["ok"])
+        self.assertTrue(len(text5["slo_breaches"]) >= 1)
+        validator.validate(text5["report"])
 
     def test_storage_sqlite_and_doctor_contract(self):
         version_info = json.loads(self.cli("--version-json").stdout)
