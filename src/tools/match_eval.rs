@@ -1,7 +1,7 @@
 //! Answer matching (`exact`, `contains`, `regex`, `json_schema`), bounded
 //! regex caching, and combined tool + answer task evaluation.
 
-use super::{find, validate_args, value_matches_schema};
+use super::{find, validate_args, value_matches_schema, ToolDefinition};
 use serde_json::Value;
 use std::collections::{HashMap, VecDeque};
 use std::sync::{Arc, OnceLock, RwLock};
@@ -97,6 +97,122 @@ pub fn answer_matches_mode(answer: &str, expect: &str, mode: crate::workload::Ex
     }
 }
 
+/// Inputs for evaluating one response's tool selection, tool arguments, and
+/// optional expected answer.
+#[derive(Debug, Clone, Copy)]
+pub struct ToolEval<'a> {
+    /// Whether built-in or workload tool calling was active on the round.
+    pub tools: bool,
+    /// Built-in tool task registry name (fallback when no workload schema is present).
+    pub tool_task: &'a str,
+    /// Function/tool name streamed by the model, when present.
+    pub tool_name: Option<&'a str>,
+    /// Accumulated streamed tool-call argument JSON.
+    pub tool_args: &'a str,
+    /// Workload-declared tool definitions sent on this request (empty for built-in or text-only).
+    pub tool_definitions: &'a [ToolDefinition],
+    /// Expected tool function name that must be selected.
+    pub expect_tool: Option<&'a str>,
+    /// Legacy single custom tool parameter schema (used when `tool_definitions` is empty).
+    pub tool_parameters: Option<&'a Value>,
+    /// Optional expected text/JSON answer.
+    pub expect: Option<&'a str>,
+    /// Matching mode for [`Self::expect`].
+    pub mode: crate::workload::ExpectMatch,
+    /// Accumulated visible response text.
+    pub answer: &'a str,
+}
+
+/// Outcome of evaluating one response via [`evaluate_task`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct TaskEvalOutcome {
+    /// Overall task pass (`None` when neither tool calling nor `expect` applied).
+    pub task_ok: Option<bool>,
+    /// Whether the expected tool was selected (`None` when not checked or not
+    /// reported by a legacy single-tool stream).
+    pub tool_selected_ok: Option<bool>,
+}
+
+/// Evaluates tool selection, tool argument schema/validator compliance, and
+/// optional `expect` answer matching for a single response.
+#[must_use]
+pub fn evaluate_task(eval: ToolEval<'_>) -> TaskEvalOutcome {
+    let tool_checked =
+        eval.tools || !eval.tool_definitions.is_empty() || eval.tool_parameters.is_some();
+    let mut tool_selected_ok = None;
+    let mut checks = Vec::new();
+
+    if tool_checked {
+        tool_selected_ok = if let Some(expected) = eval.expect_tool {
+            Some(eval.tool_name == Some(expected))
+        } else if eval.tool_definitions.len() == 1 {
+            let expected = eval.tool_definitions[0].name.as_str();
+            eval.tool_name.map(|got| got == expected)
+        } else if eval.tool_definitions.is_empty() && eval.tool_parameters.is_none() {
+            eval.tool_name
+                .and_then(|got| find(eval.tool_task).map(|task| got == task.function))
+        } else {
+            None
+        };
+
+        let effective_args = if eval.tool_args.trim().is_empty() && eval.tool_name.is_some() {
+            "{}"
+        } else {
+            eval.tool_args
+        };
+
+        let args_valid = if !eval.tool_definitions.is_empty() {
+            let target_schema = if let Some(expected) = eval.expect_tool {
+                eval.tool_definitions
+                    .iter()
+                    .find(|t| t.name == expected)
+                    .map(|t| &t.parameters)
+            } else if eval.tool_definitions.len() == 1 {
+                Some(&eval.tool_definitions[0].parameters)
+            } else {
+                eval.tool_name.and_then(|got| {
+                    eval.tool_definitions
+                        .iter()
+                        .find(|t| t.name == got)
+                        .map(|t| &t.parameters)
+                })
+            };
+            target_schema.is_some_and(|schema| {
+                serde_json::from_str::<Value>(effective_args)
+                    .ok()
+                    .is_some_and(|value| value_matches_schema(&value, schema))
+            })
+        } else if let Some(schema) = eval.tool_parameters {
+            serde_json::from_str::<Value>(effective_args)
+                .ok()
+                .is_some_and(|value| value_matches_schema(&value, schema))
+        } else {
+            let validate = find(eval.tool_task)
+                .map(|task| task.validate)
+                .unwrap_or(validate_args);
+            !effective_args.is_empty() && validate(effective_args)
+        };
+
+        let tool_valid = tool_selected_ok != Some(false) && args_valid;
+        checks.push(tool_valid);
+    }
+
+    if let Some(expect) = eval.expect {
+        checks.push(answer_matches_mode(eval.answer, expect, eval.mode));
+    }
+
+    let task_ok = if checks.is_empty() {
+        None
+    } else {
+        Some(checks.into_iter().all(|ok| ok))
+    };
+
+    TaskEvalOutcome {
+        task_ok,
+        tool_selected_ok,
+    }
+}
+
 /// Whether this successful response passed the task.
 ///
 /// `None` when the round had no task. Tool validity and an `expect`
@@ -149,29 +265,19 @@ pub fn task_ok_with_tool(
     mode: crate::workload::ExpectMatch,
     answer: &str,
 ) -> Option<bool> {
-    let mut checks = Vec::new();
-    if tools {
-        let valid = match tool_parameters {
-            Some(schema) => serde_json::from_str::<Value>(tool_args)
-                .ok()
-                .is_some_and(|value| value_matches_schema(&value, schema)),
-            None => {
-                let validate = find(tool_task)
-                    .map(|task| task.validate)
-                    .unwrap_or(validate_args);
-                !tool_args.is_empty() && validate(tool_args)
-            }
-        };
-        checks.push(valid);
-    }
-    if let Some(expect) = expect {
-        checks.push(answer_matches_mode(answer, expect, mode));
-    }
-    if checks.is_empty() {
-        None
-    } else {
-        Some(checks.into_iter().all(|ok| ok))
-    }
+    evaluate_task(ToolEval {
+        tools,
+        tool_task,
+        tool_name: None,
+        tool_args,
+        tool_definitions: &[],
+        expect_tool: None,
+        tool_parameters,
+        expect,
+        mode,
+        answer,
+    })
+    .task_ok
 }
 
 #[cfg(test)]
@@ -199,5 +305,124 @@ mod tests {
         assert!(!guard.map.contains_key("^llmrace_fifo_cache_test_0$"));
         assert!(!guard.map.contains_key(&oversized));
         assert!(!guard.map.contains_key("[invalid"));
+    }
+
+    #[test]
+    fn evaluate_task_handles_multi_tool_selection_zero_args_and_legacy_streams() {
+        use serde_json::json;
+
+        let defs = vec![
+            ToolDefinition {
+                name: "get_weather".into(),
+                description: "weather".into(),
+                parameters: json!({
+                    "type": "object",
+                    "properties": {"city": {"type": "string"}},
+                    "required": ["city"]
+                }),
+            },
+            ToolDefinition {
+                name: "get_time".into(),
+                description: "current UTC time".into(),
+                parameters: json!({"type": "object"}),
+            },
+        ];
+
+        // Correct multi-tool selection + valid args.
+        let ok = evaluate_task(ToolEval {
+            tools: true,
+            tool_task: "weather",
+            tool_name: Some("get_weather"),
+            tool_args: r#"{"city":"Paris"}"#,
+            tool_definitions: &defs,
+            expect_tool: Some("get_weather"),
+            tool_parameters: None,
+            expect: None,
+            mode: crate::workload::ExpectMatch::Exact,
+            answer: "",
+        });
+        assert_eq!(ok.tool_selected_ok, Some(true));
+        assert_eq!(ok.task_ok, Some(true));
+
+        // Wrong tool selected fails even if args would match another tool.
+        let wrong_tool = evaluate_task(ToolEval {
+            tools: true,
+            tool_task: "weather",
+            tool_name: Some("get_time"),
+            tool_args: r#"{"city":"Paris"}"#,
+            tool_definitions: &defs,
+            expect_tool: Some("get_weather"),
+            tool_parameters: None,
+            expect: None,
+            mode: crate::workload::ExpectMatch::Exact,
+            answer: "",
+        });
+        assert_eq!(wrong_tool.tool_selected_ok, Some(false));
+        assert_eq!(wrong_tool.task_ok, Some(false));
+
+        // Missing tool_name when expect_tool is set fails closed.
+        let missing_name = evaluate_task(ToolEval {
+            tools: true,
+            tool_task: "weather",
+            tool_name: None,
+            tool_args: r#"{"city":"Paris"}"#,
+            tool_definitions: &defs,
+            expect_tool: Some("get_weather"),
+            tool_parameters: None,
+            expect: None,
+            mode: crate::workload::ExpectMatch::Exact,
+            answer: "",
+        });
+        assert_eq!(missing_name.tool_selected_ok, Some(false));
+        assert_eq!(missing_name.task_ok, Some(false));
+
+        // Zero-arg tool call with empty tool_args and present tool_name succeeds.
+        let zero_arg = evaluate_task(ToolEval {
+            tools: true,
+            tool_task: "weather",
+            tool_name: Some("get_time"),
+            tool_args: "",
+            tool_definitions: &defs,
+            expect_tool: Some("get_time"),
+            tool_parameters: None,
+            expect: None,
+            mode: crate::workload::ExpectMatch::Exact,
+            answer: "",
+        });
+        assert_eq!(zero_arg.tool_selected_ok, Some(true));
+        assert_eq!(zero_arg.task_ok, Some(true));
+
+        // Legacy single-tool stream omitting tool_name keeps tool_selected_ok = None
+        // while still validating arguments.
+        let legacy_single = evaluate_task(ToolEval {
+            tools: true,
+            tool_task: "weather",
+            tool_name: None,
+            tool_args: r#"{"city":"Paris"}"#,
+            tool_definitions: &defs[..1],
+            expect_tool: None,
+            tool_parameters: None,
+            expect: None,
+            mode: crate::workload::ExpectMatch::Exact,
+            answer: "",
+        });
+        assert_eq!(legacy_single.tool_selected_ok, None);
+        assert_eq!(legacy_single.task_ok, Some(true));
+
+        // Built-in tool task checks tool_name when reported.
+        let builtin_wrong = evaluate_task(ToolEval {
+            tools: true,
+            tool_task: "weather",
+            tool_name: Some("calculate"),
+            tool_args: r#"{"city":"Paris"}"#,
+            tool_definitions: &[],
+            expect_tool: None,
+            tool_parameters: None,
+            expect: None,
+            mode: crate::workload::ExpectMatch::Exact,
+            answer: "",
+        });
+        assert_eq!(builtin_wrong.tool_selected_ok, Some(false));
+        assert_eq!(builtin_wrong.task_ok, Some(false));
     }
 }
