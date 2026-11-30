@@ -132,7 +132,7 @@ pub(super) fn experiment_manifest_with<S: serde::Serialize>(
         config.max_tokens,
         config.tools.then_some(config.tool_task.as_str()),
     );
-    serde_json::json!({
+    let mut manifest = serde_json::json!({
         "measurement_version": 2,
         "request_sha256": request,
         "concurrency": config.concurrency,
@@ -145,7 +145,23 @@ pub(super) fn experiment_manifest_with<S: serde::Serialize>(
         "timeout_secs": config.timeout_secs,
         "duration_secs": config.duration_secs,
         "variants": variants,
-    })
+    });
+    if config.arrival_mode.is_open_loop() {
+        if let Some(map) = manifest.as_object_mut() {
+            map.insert(
+                "arrival_mode".to_string(),
+                serde_json::json!(config.arrival_mode.kind_name()),
+            );
+            if let Some(rps) = config.arrival_mode.target_rps().filter(|r| r.is_finite()) {
+                map.insert("target_rps".to_string(), serde_json::json!(rps));
+            }
+            map.insert(
+                "max_in_flight".to_string(),
+                serde_json::json!(config.effective_max_in_flight()),
+            );
+        }
+    }
+    manifest
 }
 
 pub(super) fn hash_experiment_manifest(manifest: &serde_json::Value) -> String {
@@ -280,5 +296,80 @@ mod tests {
             "1h cache must differ from None"
         );
         assert_ne!(cache_5m_hash, cache_1h_hash, "5m cache must differ from 1h");
+    }
+
+    #[test]
+    fn experiment_sha256_preserves_closed_loop_manifest_and_distinguishes_open_loop() {
+        use crate::bench::{ArrivalMode, BenchConfig};
+
+        let closed = BenchConfig {
+            prompt: "hi".into(),
+            max_tokens: 64,
+            ..BenchConfig::default()
+        };
+        let closed_manifest = experiment_manifest(&closed, &[]);
+        let closed_obj = closed_manifest.as_object().expect("manifest object");
+        assert_eq!(
+            closed_obj.len(),
+            9,
+            "closed-loop manifest must keep exact 9 keys"
+        );
+        assert!(!closed_obj.contains_key("arrival_mode"));
+        assert!(!closed_obj.contains_key("target_rps"));
+        assert!(!closed_obj.contains_key("max_in_flight"));
+        let closed_hash = experiment_sha256(&closed, &[]);
+        assert_eq!(
+            closed_hash, "d2cd5a2dbfc06a5af2f117f6c0dd8f31d1ef755714153155cb1cc28373b60c37",
+            "closed-loop experiment_sha256 must remain byte-for-byte backward-compatible"
+        );
+
+        let const_default_cap = BenchConfig {
+            arrival_mode: ArrivalMode::ConstantRps(10.0),
+            max_in_flight: None,
+            ..closed.clone()
+        };
+        let const_explicit_64 = BenchConfig {
+            arrival_mode: ArrivalMode::ConstantRps(10.0),
+            max_in_flight: Some(ArrivalMode::DEFAULT_MAX_IN_FLIGHT),
+            ..closed.clone()
+        };
+        let const_cap_16 = BenchConfig {
+            arrival_mode: ArrivalMode::ConstantRps(10.0),
+            max_in_flight: Some(16),
+            ..closed.clone()
+        };
+        let const_20rps = BenchConfig {
+            arrival_mode: ArrivalMode::ConstantRps(20.0),
+            max_in_flight: None,
+            ..closed.clone()
+        };
+        let poisson_10rps = BenchConfig {
+            arrival_mode: ArrivalMode::PoissonRps(10.0),
+            max_in_flight: None,
+            ..closed.clone()
+        };
+
+        let h_default = experiment_sha256(&const_default_cap, &[]);
+        let h_64 = experiment_sha256(&const_explicit_64, &[]);
+        let h_16 = experiment_sha256(&const_cap_16, &[]);
+        let h_20 = experiment_sha256(&const_20rps, &[]);
+        let h_poisson = experiment_sha256(&poisson_10rps, &[]);
+
+        assert_ne!(h_default, closed_hash);
+        assert_eq!(
+            h_default, h_64,
+            "None and Some(DEFAULT_MAX_IN_FLIGHT) must hash identically"
+        );
+        assert_ne!(h_default, h_16, "max_in_flight must affect experiment hash");
+        assert_ne!(h_default, h_20, "target_rps must affect experiment hash");
+        assert_ne!(
+            h_default, h_poisson,
+            "constant vs poisson must affect experiment hash"
+        );
+
+        let open_manifest = experiment_manifest(&poisson_10rps, &[]);
+        assert_eq!(open_manifest["arrival_mode"], "poisson");
+        assert_eq!(open_manifest["target_rps"], 10.0);
+        assert_eq!(open_manifest["max_in_flight"], 64);
     }
 }
