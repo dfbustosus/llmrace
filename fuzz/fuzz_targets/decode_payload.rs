@@ -20,6 +20,11 @@ fuzz_target!(|data: &[u8]| {
             if let Some(ev) = decode_payload(text, wire) {
                 assert_ne!(ev.token.as_deref(), Some(""));
                 assert_ne!(ev.tool_args.as_deref(), Some(""));
+                assert_ne!(ev.tool_name.as_deref(), Some(""));
+                assert!(ev
+                    .tool_name
+                    .as_deref()
+                    .is_none_or(|n| n.len() <= llmrace::tools::MAX_TOOL_NAME_BYTES));
                 if let Some(ms) = ev.server_total_ms {
                     assert!(ms.is_finite() && (0.0..=86_400_000.0).contains(&ms));
                 }
