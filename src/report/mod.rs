@@ -13,7 +13,7 @@ pub use json::{
     json_report_cited, json_report_with_region, render_json_report, sampling_json,
     JsonReportOptions,
 };
-pub use junit::{junit_xml, junit_xml_with_gate};
+pub use junit::{junit_xml, junit_xml_with_gate, junit_xml_with_slo};
 pub(crate) use markdown::variant_table;
 pub use markdown::{histogram_section, markdown, terminal_table};
 
