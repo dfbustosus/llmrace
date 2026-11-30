@@ -1774,3 +1774,131 @@ fn toml_custom_provider_shadowing_builtin_fails_cleanly() {
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn reasoning_effort_and_thinking_budget_stamp_reports_validate_and_hash() {
+    let dir = unique_temp_dir("reasoning-cli");
+
+    // 1. Valid flags stamp race.json and Markdown report.
+    let out_md = dir.join("race.md");
+    let ok = Command::new(env!("CARGO_BIN_EXE_llmrace"))
+        .current_dir(&dir)
+        .args([
+            "mock",
+            "--no-tui",
+            "-n",
+            "1",
+            "--warmup",
+            "0",
+            "--reasoning-effort",
+            "low",
+            "--thinking-budget",
+            "2048",
+            "--json",
+            "--out",
+        ])
+        .arg(&out_md)
+        .output()
+        .expect("spawn llmrace with reasoning flags");
+    assert!(
+        ok.status.success(),
+        "{}",
+        String::from_utf8_lossy(&ok.stderr)
+    );
+    let json_raw = std::fs::read_to_string(out_md.with_extension("json")).expect("read race.json");
+    let report: serde_json::Value = serde_json::from_str(&json_raw).expect("parse race.json");
+    assert_eq!(report["sampling"]["reasoning_effort"], "low");
+    assert_eq!(report["sampling"]["thinking_budget"], 2048);
+    let md = std::fs::read_to_string(&out_md).expect("read race.md");
+    assert!(
+        md.contains("reasoning low"),
+        "Markdown must include reasoning effort: {md}"
+    );
+    assert!(
+        md.contains("thinking_budget 2048"),
+        "Markdown must include thinking_budget: {md}"
+    );
+
+    // 2. Contradictory combinations fail with non-zero exit and a clear error message.
+    for (effort, budget) in [("off", "1024"), ("high", "0")] {
+        let bad = Command::new(env!("CARGO_BIN_EXE_llmrace"))
+            .current_dir(&dir)
+            .args([
+                "mock",
+                "--no-tui",
+                "-n",
+                "1",
+                "--warmup",
+                "0",
+                "--reasoning-effort",
+                effort,
+                "--thinking-budget",
+                budget,
+            ])
+            .output()
+            .expect("spawn llmrace with contradictory reasoning flags");
+        assert!(
+            !bad.status.success(),
+            "expected failure for --reasoning-effort {effort} --thinking-budget {budget}"
+        );
+        let stderr = String::from_utf8_lossy(&bad.stderr);
+        assert!(
+            stderr.contains("conflicts with thinking_budget"),
+            "expected clear conflict error for {effort}/{budget}, got: {stderr}"
+        );
+    }
+
+    // 3. --reasoning-effort off changes request_sha256 compared to an unset run.
+    let unset_md = dir.join("unset.md");
+    let off_md = dir.join("off.md");
+    let unset = Command::new(env!("CARGO_BIN_EXE_llmrace"))
+        .current_dir(&dir)
+        .args([
+            "mock", "--no-tui", "-n", "1", "--warmup", "0", "--json", "--out",
+        ])
+        .arg(&unset_md)
+        .output()
+        .expect("spawn unset run");
+    assert!(
+        unset.status.success(),
+        "{}",
+        String::from_utf8_lossy(&unset.stderr)
+    );
+    let off = Command::new(env!("CARGO_BIN_EXE_llmrace"))
+        .current_dir(&dir)
+        .args([
+            "mock",
+            "--no-tui",
+            "-n",
+            "1",
+            "--warmup",
+            "0",
+            "--reasoning-effort",
+            "off",
+            "--json",
+            "--out",
+        ])
+        .arg(&off_md)
+        .output()
+        .expect("spawn off run");
+    assert!(
+        off.status.success(),
+        "{}",
+        String::from_utf8_lossy(&off.stderr)
+    );
+    let unset_json: serde_json::Value = serde_json::from_str(
+        &std::fs::read_to_string(unset_md.with_extension("json")).expect("read unset.json"),
+    )
+    .expect("parse unset.json");
+    let off_json: serde_json::Value = serde_json::from_str(
+        &std::fs::read_to_string(off_md.with_extension("json")).expect("read off.json"),
+    )
+    .expect("parse off.json");
+    assert_eq!(off_json["sampling"]["reasoning_effort"], "off");
+    assert_ne!(
+        unset_json["request_sha256"], off_json["request_sha256"],
+        "--reasoning-effort off must differ in request_sha256 from unset"
+    );
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
