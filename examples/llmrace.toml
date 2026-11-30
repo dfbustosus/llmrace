@@ -60,6 +60,12 @@ warmup = 1
 # One retry keeps transient blips from failing the gate.
 retries = 1
 
+# Declarative SLO thresholds for the CI profile (CLI `--slo` overrides field-by-field).
+[profiles.ci.slo]
+max_ttfb_p95_ms = 1500
+max_error_rate = 0.01
+min_task_pass_rate = 0.95
+
 # Quality + cost-efficiency eval: LLM-as-judge grading ranked by cost per correct answer ($/pass).
 [profiles.eval]
 providers = ["openai", "anthropic", "gemini"]
