@@ -70,6 +70,16 @@ class ConsumerContracts(unittest.TestCase):
         self.assertEqual(reasoning_doc["sampling"]["reasoning_effort"], "low")
         self.assertEqual(reasoning_doc["sampling"]["thinking_budget"], 2048)
 
+        cache_out = self.root / "cache.json"
+        self.cli("mock", "--no-tui", "-n", "1", "--warmup", "0",
+                 "--prompt-cache", "5m", "--json", "--out", cache_out)
+        cache_doc = json.loads(cache_out.read_text(encoding="utf-8"))
+        validator.validate(cache_doc)
+        self.assertEqual(cache_doc["sampling"]["prompt_cache"], "5m")
+        provider = cache_doc["providers"][0]
+        for key in ("cache_hit_rate", "cold_ttfb_ms", "warm_ttfb_ms", "cache_savings_usd"):
+            self.assertIn(key, provider)
+
     def test_strict_gate_agrees_with_json_junit_and_sarif(self):
         baseline = self.root / "baseline.json"
         # Deliberately impossible tail baseline, with other metrics permissive.
@@ -209,13 +219,23 @@ class ConsumerContracts(unittest.TestCase):
                             "providers": ["mock"], "runs": 1, "warmup": 0,
                             "reasoning_effort": "off", "thinking_budget": 1024,
                         }}}),
+            json.dumps({"jsonrpc": "2.0", "id": 12, "method": "tools/call",
+                        "params": {"name": "llmrace_race", "arguments": {
+                            "providers": ["mock"], "runs": 1, "warmup": 0,
+                            "prompt_cache": "5m",
+                        }}}),
+            json.dumps({"jsonrpc": "2.0", "id": 13, "method": "tools/call",
+                        "params": {"name": "llmrace_race", "arguments": {
+                            "providers": ["mock"], "runs": 1, "warmup": 0,
+                            "prompt_cache": "24h",
+                        }}}),
         ]
         proc = subprocess.run([str(BINARY), "--mcp"], input="\n".join(frames) + "\n",
                               cwd=self.root, env=self.env, text=True, encoding="utf-8",
                               capture_output=True, timeout=15)
         self.assertEqual(proc.returncode, 0, proc.stderr)
         responses = [json.loads(line) for line in proc.stdout.splitlines() if line.strip()]
-        self.assertEqual(len(responses), 13, proc.stdout)
+        self.assertEqual(len(responses), 15, proc.stdout)
 
         # 1. initialize
         self.assertEqual(responses[0]["id"], 1)
@@ -278,6 +298,13 @@ class ConsumerContracts(unittest.TestCase):
         self.assertEqual(responses[12]["id"], 11)
         self.assertTrue(responses[12]["result"]["isError"])
         self.assertIn("conflicts with thinking_budget", responses[12]["result"]["content"][0]["text"])
+
+        # 10. prompt_cache accepted ("5m") and rejected ("24h")
+        self.assertEqual(responses[13]["id"], 12)
+        self.assertFalse(responses[13]["result"]["isError"])
+        self.assertIn("cache 5m", responses[13]["result"]["content"][0]["text"])
+        self.assertEqual(responses[14]["id"], 13)
+        self.assertTrue(responses[14]["result"]["isError"])
 
         # Secret hygiene: llmrace_doctor reports availability without echoing key values
         sentinel = "llmrace-sentinel-value"
