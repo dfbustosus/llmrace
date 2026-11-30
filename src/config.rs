@@ -16,21 +16,6 @@ use std::path::PathBuf;
 const MAX_CONFIG_BYTES: usize = 1024 * 1024;
 const MAX_CUSTOM_PROVIDERS: usize = 64;
 
-fn de_opt_f64<'de, D>(deserializer: D) -> std::result::Result<Option<f64>, D::Error>
-where
-    D: serde::Deserializer<'de>,
-{
-    let value = Option::<toml::Value>::deserialize(deserializer)?;
-    match value {
-        None => Ok(None),
-        Some(toml::Value::Float(f)) => Ok(Some(f)),
-        Some(toml::Value::Integer(i)) => Ok(Some(i as f64)),
-        Some(other) => Err(serde::de::Error::custom(format!(
-            "expected a number, got {other}"
-        ))),
-    }
-}
-
 /// One custom provider entry inside the config file's `[providers.<name>]` table.
 ///
 /// Static `headers` values are redacted in [`std::fmt::Debug`] output. Prefer
@@ -111,7 +96,7 @@ pub struct Profile {
     pub concurrency: Option<usize>,
     /// Target open-loop arrival rate in requests per second (`0.01..=10000`;
     /// integers are accepted). Mutually exclusive with `concurrency > 1`.
-    #[serde(default, deserialize_with = "de_opt_f64")]
+    #[serde(default, deserialize_with = "crate::util::de_opt_f64")]
     pub rps: Option<f64>,
     /// Open-loop arrival distribution (`constant` or `poisson`; requires `rps`).
     #[serde(default)]
@@ -130,10 +115,10 @@ pub struct Profile {
     #[serde(default)]
     pub retries: Option<usize>,
     /// Sampling temperature (`0.0` is valid; integers are accepted).
-    #[serde(default, deserialize_with = "de_opt_f64")]
+    #[serde(default, deserialize_with = "crate::util::de_opt_f64")]
     pub temperature: Option<f64>,
     /// Nucleus sampling top-p.
-    #[serde(default, deserialize_with = "de_opt_f64")]
+    #[serde(default, deserialize_with = "crate::util::de_opt_f64")]
     pub top_p: Option<f64>,
     /// Deterministic seed for providers that support one.
     #[serde(default)]
@@ -166,10 +151,10 @@ pub struct Profile {
     #[serde(default)]
     pub tools: Option<String>,
     /// Maximum tolerated mean TTFB in milliseconds.
-    #[serde(default, deserialize_with = "de_opt_f64")]
+    #[serde(default, deserialize_with = "crate::util::de_opt_f64")]
     pub max_ttfb: Option<f64>,
     /// Maximum tolerated regression percentage against a baseline.
-    #[serde(default, deserialize_with = "de_opt_f64")]
+    #[serde(default, deserialize_with = "crate::util::de_opt_f64")]
     pub max_regression: Option<f64>,
     /// Require statistical significance (Welch p < 0.05) to fail a regression gate.
     #[serde(default)]
@@ -187,6 +172,9 @@ pub struct Profile {
     /// Grading rubric evaluated by the configured LLM judge (max 8192 bytes).
     #[serde(default)]
     pub rubric: Option<String>,
+    /// Multi-metric SLO policy evaluated as a CI gate (`[profiles.<name>.slo]`).
+    #[serde(default)]
+    pub slo: Option<crate::gates::SloPolicy>,
 }
 
 /// Root of a `llmrace.toml` file.
@@ -631,6 +619,10 @@ fn validate_profile(
                 "profile '{name}': unknown judge provider '{prov_name}'"
             )));
         }
+    }
+    if let Some(slo) = &p.slo {
+        slo.validate()
+            .map_err(|msg| Error::Config(format!("profile '{name}': slo: {msg}")))?;
     }
     Ok(())
 }
@@ -1231,6 +1223,62 @@ mod tests {
             assert!(
                 err.contains(expected_substr),
                 "expected '{expected_substr}' in '{err}' for:\n{bad_toml}"
+            );
+        }
+    }
+
+    #[test]
+    fn profile_validation_checks_slo_policy() {
+        let valid = Config::from_toml_str(
+            r#"
+            [profiles.ci]
+            providers = ["mock"]
+            runs = 3
+
+            [profiles.ci.slo]
+            max_ttfb_p95_ms = 500
+            max_total_p95_ms = 2500.5
+            max_itl_p95_ms = 40
+            min_goodput_tps = 35
+            max_error_rate = 0.05
+            min_task_pass_rate = 1
+            max_cost_per_run_usd = 0.01
+            max_cost_per_pass_usd = 0.02
+            "#,
+        )
+        .unwrap();
+        let slo = valid.profile("ci").unwrap().slo.expect("slo present");
+        assert_eq!(slo.max_ttfb_p95_ms, Some(500.0));
+        assert_eq!(slo.max_total_p95_ms, Some(2500.5));
+        assert_eq!(slo.max_itl_p95_ms, Some(40.0));
+        assert_eq!(slo.min_goodput_tps, Some(35.0));
+        assert_eq!(slo.max_error_rate, Some(0.05));
+        assert_eq!(slo.min_task_pass_rate, Some(1.0));
+        assert_eq!(slo.max_cost_per_run_usd, Some(0.01));
+        assert_eq!(slo.max_cost_per_pass_usd, Some(0.02));
+
+        for bad_toml in [
+            // Unknown field typo (deny_unknown_fields)
+            "[profiles.ci.slo]\nmax_ttfb_p99_ms = 500\n",
+            // Out-of-range rates
+            "[profiles.ci.slo]\nmax_error_rate = 1.1\n",
+            "[profiles.ci.slo]\nmax_error_rate = -0.01\n",
+            "[profiles.ci.slo]\nmin_task_pass_rate = 1.5\n",
+            "[profiles.ci.slo]\nmin_task_pass_rate = -0.1\n",
+            // Negative thresholds
+            "[profiles.ci.slo]\nmax_ttfb_p95_ms = -1\n",
+            "[profiles.ci.slo]\nmax_total_p95_ms = -0.5\n",
+            "[profiles.ci.slo]\nmax_itl_p95_ms = -10\n",
+            "[profiles.ci.slo]\nmin_goodput_tps = -5.0\n",
+            "[profiles.ci.slo]\nmax_cost_per_run_usd = -0.01\n",
+            "[profiles.ci.slo]\nmax_cost_per_pass_usd = -0.02\n",
+            // Non-finite values
+            "[profiles.ci.slo]\nmax_ttfb_p95_ms = nan\n",
+            "[profiles.ci.slo]\nmax_total_p95_ms = inf\n",
+        ] {
+            assert!(
+                Config::from_toml_str(bad_toml).is_err(),
+                "must reject invalid slo:\n{bad_toml}"
             );
         }
     }
