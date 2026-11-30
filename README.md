@@ -169,6 +169,15 @@ llmrace openai openai-responses gemini --json-output
 llmrace openai groq --response-schema answer.schema.json \
   --workload examples/workloads/short-answer.jsonl
 
+# Control reasoning effort / thinking budget across wires (off | minimal | low | medium | high).
+# Mapped per wire: OpenAI reasoning_effort / Responses reasoning.effort, Anthropic & Bedrock
+# Claude thinking/output_config, Gemini/Vertex thinkingConfig, native Ollama think.
+# Anthropic and Bedrock require --max-tokens strictly greater than --thinking-budget.
+llmrace openai anthropic gemini ollama-native \
+  --reasoning-effort low --thinking-budget 2048 --max-tokens 4096
+# Explicitly disable thinking where supported (distinct from leaving it unset):
+llmrace openai anthropic gemini --reasoning-effort off
+
 # Declare an overall winner (weighted ttfb/tps/p95/cost composite)
 llmrace openai groq --winner
 llmrace openai groq --winner --weights ttfb=50,tps=50
@@ -282,7 +291,7 @@ Methodology notes:
 - All requests in a run share `max_tokens` and sampling parameters. Omit a workload and they also share one prompt. Omit `--temperature`, `--top-p`, `--seed` and `--system` to keep each provider's own default. `--reproducible` fills whichever of temperature, top-p and seed are still unset, after the profile is applied, with 0, 1 and 0. A flag or a profile value already set wins. When you set them, the values are stamped into the markdown, JSON and HTML reports, and the request hash changes, so the gate will not compare a pinned race with an unpinned one. OpenAI reasoning models (gpt-5, o-series) ignore temperature, top-p and seed, because those APIs reject the fields; the system prompt is still sent
 - `--json-output` and `--response-schema FILE` ask every lane for structured output: `response_format` on OpenAI chat and Cohere, `text.format` on the Responses API, `responseMimeType`/`responseSchema` on Gemini and Vertex, `format` on native Ollama (`ollama-native` / `--wire ollama`). Anthropic (for `--json-output`), Bedrock and the mock have no such field and ignore it — compare like with like. The request hash records that enforcement was requested, and a workload with `match: json_schema` grades whether the answer actually complied
 - Per-request timeouts (`--timeout`) are enforced mid-stream; panics in a single request never abort the race
-- **Reasoning models** (gpt-5, o-series): TTFT honestly includes thinking time — the model emits nothing visible while it reasons. When the provider reports server processing time, tokens/s uses the wider of the observed streaming window and the server window, so burst delivery after thinking cannot inflate throughput ([#125](https://github.com/dfbustosus/llmrace/issues/125)). Gemini `thoughtsTokenCount` is billed as output on top of `candidatesTokenCount`. OpenAI `completion_tokens` already includes `reasoning_tokens`, so that count is recorded and not added again. When the provider sends no count, the visible-stream estimate remains
+- **Reasoning models** (gpt-5, o-series, Claude thinking, Gemini thinking, Ollama thinking): TTFT honestly includes thinking time — the model emits nothing visible while it reasons. `--reasoning-effort <off|minimal|low|medium|high>` and `--thinking-budget <tokens>` translate to each wire's native field (`reasoning_effort` / `reasoning.effort` on OpenAI, `thinking` + `output_config.effort` on Anthropic and Bedrock Claude, `thinkingConfig` on Gemini/Vertex, `think` on native Ollama; Anthropic and Bedrock require `--max-tokens` > `--thinking-budget`), stamp the values into reports, and change `request_sha256` (including `off` vs unset). When the provider reports server processing time, tokens/s uses the wider of the observed streaming window and the server window, so burst delivery after thinking cannot inflate throughput ([#125](https://github.com/dfbustosus/llmrace/issues/125)). Gemini `thoughtsTokenCount` is billed as output on top of `candidatesTokenCount`. OpenAI `completion_tokens` already includes `reasoning_tokens`, so that count is recorded and not added again. When the provider sends no count, the visible-stream estimate remains
 
 ## Reports
 
