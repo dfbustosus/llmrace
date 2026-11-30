@@ -12,6 +12,7 @@
 //! - [`error`]: typed error surface of the `llmrace` library
 //! - [`gates`]: TTFB quality gates over race results
 //! - [`history`]: persistent run history and trend analysis
+//! - [`judge`]: LLM-as-judge rubric grading engine
 //! - [`merge`]: cross-region merging of distributed probe reports
 //! - [`notify`]: alert webhooks and desktop notifications
 //! - [`prom`]: Prometheus text-format rendering and pushgateway export
@@ -77,6 +78,7 @@ pub mod doctor;
 pub mod error;
 pub mod gates;
 pub mod history;
+pub mod judge;
 pub mod merge;
 pub mod notify;
 pub mod prom;
