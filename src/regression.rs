@@ -241,6 +241,7 @@ impl RegressionReport {
         out.push_str(&"-".repeat(out.len()));
         out.push('\n');
         for c in &self.comparisons {
+            let name = crate::util::sanitize_control_chars(&c.name);
             for m in &c.metrics {
                 let mark = if m.regressed { " ✗" } else { "" };
                 let p_note = match m.p_value {
@@ -249,19 +250,25 @@ impl RegressionReport {
                     None => String::new(),
                 };
                 let label = match &m.prompt_id {
-                    Some(id) => format!("prompt {id} {}", m.label),
+                    Some(id) => format!(
+                        "prompt {} {}",
+                        crate::util::sanitize_control_chars(id),
+                        m.label
+                    ),
                     None => m.label.to_string(),
                 };
                 out.push_str(&format!(
                     "{:<14} {:<24} {:>16.1} \u{2192} {:<16.1} {:>+8.1}%{}{}\n",
-                    c.name, label, m.baseline, m.current, m.delta_pct, p_note, mark
+                    name, label, m.baseline, m.current, m.delta_pct, p_note, mark
                 ));
             }
         }
         for name in &self.new_providers {
+            let name = crate::util::sanitize_control_chars(name);
             out.push_str(&format!("{name:<14} new provider (no baseline)\n"));
         }
         for name in &self.skipped_providers {
+            let name = crate::util::sanitize_control_chars(name);
             out.push_str(&format!("{name:<14} in baseline but not benchmarked\n"));
         }
         if self.request_mismatch {
@@ -693,6 +700,25 @@ pub fn compare_baselines(
                 .push(unavailable(missing, LABEL_AVAILABILITY));
         }
     }
+    if (!max_regression_pct.is_finite() || max_regression_pct < 0.0)
+        && report.comparisons.is_empty()
+    {
+        report.comparisons.push(ProviderComparison {
+            name: "regression".into(),
+            variant: None,
+            baseline_model: String::new(),
+            current_model: String::new(),
+            metrics: vec![MetricComparison {
+                label: LABEL_CONFIGURATION,
+                baseline: 0.0,
+                current: max_regression_pct,
+                delta_pct: 0.0,
+                regressed: true,
+                p_value: None,
+                prompt_id: None,
+            }],
+        });
+    }
     report
 }
 
@@ -731,6 +757,17 @@ fn compare_lane_metrics(
             metric_welch(&base.runs, &current.runs, |r| r.tokens_per_sec),
         ),
     ];
+    if !max_regression_pct.is_finite() || max_regression_pct < 0.0 {
+        metrics.push(MetricComparison {
+            label: LABEL_CONFIGURATION,
+            baseline: 0.0,
+            current: max_regression_pct,
+            delta_pct: 0.0,
+            regressed: true,
+            p_value: None,
+            prompt_id: None,
+        });
+    }
     // Older baselines omit these. A missing baseline value is not a
     // zero, so the gate skips the metric instead of inventing a change.
     if let (Some(base_rate), Some(current_rate)) = (base.failure_rate, current.failure_rate) {
@@ -924,12 +961,13 @@ fn latency_metric(
     threshold: f64,
     welch: Option<(f64, f64)>,
 ) -> MetricComparison {
+    let invalid_threshold = !threshold.is_finite() || threshold < 0.0;
     let delta_pct = if baseline.abs() < f64::EPSILON {
         0.0
     } else {
         (current - baseline) / baseline * 100.0
     };
-    let regressed = delta_pct > threshold;
+    let regressed = invalid_threshold || !delta_pct.is_finite() || delta_pct > threshold;
     MetricComparison {
         label,
         baseline,
@@ -960,26 +998,28 @@ fn prompt_task_metric_inner(
     current: f64,
     threshold: f64,
 ) -> MetricComparison {
+    let invalid_threshold = !threshold.is_finite() || threshold < 0.0;
     let points = (current - baseline) * 100.0;
     MetricComparison {
         label: LABEL_TASK_SUCCESS,
         baseline,
         current,
         delta_pct: points,
-        regressed: points < -threshold,
+        regressed: invalid_threshold || !points.is_finite() || points < -threshold,
         p_value: None,
         prompt_id,
     }
 }
 
 fn failure_rate_metric(baseline: f64, current: f64, threshold: f64) -> MetricComparison {
+    let invalid_threshold = !threshold.is_finite() || threshold < 0.0;
     let points = (current - baseline) * 100.0;
     MetricComparison {
         label: LABEL_FAILURE_RATE,
         baseline,
         current,
         delta_pct: points,
-        regressed: points > threshold,
+        regressed: invalid_threshold || !points.is_finite() || points > threshold,
         p_value: None,
         prompt_id: None,
     }
@@ -992,12 +1032,13 @@ fn throughput_metric(
     threshold: f64,
     welch: Option<(f64, f64)>,
 ) -> MetricComparison {
+    let invalid_threshold = !threshold.is_finite() || threshold < 0.0;
     let delta_pct = if baseline.abs() < f64::EPSILON {
         0.0
     } else {
         (current - baseline) / baseline * 100.0
     };
-    let regressed = delta_pct < -threshold;
+    let regressed = invalid_threshold || !delta_pct.is_finite() || delta_pct < -threshold;
     MetricComparison {
         label,
         baseline,
@@ -1249,5 +1290,58 @@ mod tests {
         assert_eq!(report.status(true), "inconclusive");
         assert!(!report.gate_failed_with_policy(true, false));
         assert!(report.gate_failed_with_policy(true, true));
+    }
+
+    #[test]
+    fn non_finite_or_negative_regression_threshold_fails_closed() {
+        let base = provider_with_totals(&[100.0, 101.0, 99.0], Some(100.0), Some(101.0));
+        let cur = provider_with_totals(&[100.0, 101.0, 99.0], Some(100.0), Some(101.0));
+
+        for bad in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY, -1.0] {
+            let report = compare_baselines(&cur, &base, bad);
+            assert!(report.any_regressed(), "bad threshold {bad} must regress");
+            assert!(
+                report.gate_failed(false),
+                "bad threshold {bad} must fail gate"
+            );
+            assert!(
+                report.gate_failed(true),
+                "bad threshold {bad} must fail significance gate"
+            );
+            assert_eq!(report.status(true), "fail");
+        }
+    }
+
+    #[test]
+    fn terminal_table_sanitizes_control_chars_from_untrusted_reports() {
+        let report = RegressionReport {
+            comparisons: vec![ProviderComparison {
+                name: "evil\x1b[31m\x07prov".into(),
+                variant: None,
+                baseline_model: "m".into(),
+                current_model: "m".into(),
+                metrics: vec![MetricComparison {
+                    label: LABEL_MEAN_LATENCY,
+                    baseline: 100.0,
+                    current: 100.0,
+                    delta_pct: 0.0,
+                    regressed: false,
+                    p_value: None,
+                    prompt_id: Some("p\x1b[2J\nid".into()),
+                }],
+            }],
+            new_providers: vec!["new\x1b[32mp".into()],
+            skipped_providers: vec!["old\x07\rp".into()],
+            request_mismatch: false,
+        };
+        let table = report.terminal_table(15.0);
+        assert!(
+            !table.contains('\x1b') && !table.contains('\x07') && !table.contains('\r'),
+            "control chars leaked into terminal_table: {table:?}"
+        );
+        assert!(table.contains("evil[31mprov"), "{table}");
+        assert!(table.contains("prompt p[2J id"), "{table}");
+        assert!(table.contains("new[32mp"), "{table}");
+        assert!(table.contains("old p"), "{table}");
     }
 }
