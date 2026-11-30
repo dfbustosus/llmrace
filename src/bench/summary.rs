@@ -774,6 +774,93 @@ impl LaneSummary {
         self.runs.iter().filter(|r| r.cache_read_tokens > 0).count()
     }
 
+    /// Token-weighted prompt cache hit rate across rounds that reported prompt
+    /// tokens (`sum(min(cache_read_tokens, prompt_tokens)) / sum(prompt_tokens)`),
+    /// clamped to `0.0..=1.0`. `None` when no round reported prompt tokens.
+    #[must_use]
+    pub fn cache_hit_rate(&self) -> Option<f64> {
+        let mut cached: u128 = 0;
+        let mut prompt: u128 = 0;
+        for r in &self.runs {
+            let mut observe = |m: &RunMetrics| {
+                if m.prompt_tokens > 0 {
+                    cached += u128::from(m.cache_read_tokens.min(m.prompt_tokens));
+                    prompt += u128::from(m.prompt_tokens);
+                }
+            };
+            if r.requests.is_empty() {
+                observe(r);
+            } else {
+                for m in r.requests.iter().filter_map(super::RequestOutcome::metrics) {
+                    observe(m);
+                }
+            }
+        }
+        if prompt == 0 {
+            return None;
+        }
+        let rate = (cached as f64 / prompt as f64).clamp(0.0, 1.0);
+        rate.is_finite().then_some(rate)
+    }
+
+    /// Median `(cold_ttfb_ms, warm_ttfb_ms)` across measured requests (or
+    /// rounds when `requests` is empty) that reported prompt tokens and a
+    /// finite non-negative `ttfb_ms`.
+    ///
+    /// Observations with `cache_read_tokens == 0` are classified as cold and
+    /// those with `cache_read_tokens > 0` as warm. Returns `None` unless both
+    /// cold and warm observations are present.
+    #[must_use]
+    pub fn cold_vs_warm_ttfb_ms(&self) -> Option<(f64, f64)> {
+        let mut cold = Vec::new();
+        let mut warm = Vec::new();
+        for r in &self.runs {
+            let mut observe = |m: &RunMetrics| {
+                if m.prompt_tokens > 0 && m.ttfb_ms.is_finite() && m.ttfb_ms >= 0.0 {
+                    if m.cache_read_tokens == 0 {
+                        cold.push(m.ttfb_ms);
+                    } else {
+                        warm.push(m.ttfb_ms);
+                    }
+                }
+            };
+            if !r.requests.is_empty() {
+                for m in r
+                    .requests
+                    .iter()
+                    .filter_map(super::metrics::RequestOutcome::metrics)
+                {
+                    observe(m);
+                }
+            } else {
+                observe(r);
+            }
+        }
+        if cold.is_empty() || warm.is_empty() {
+            return None;
+        }
+        let cold_med = Sample::from_values(cold).median().max(0.0);
+        let warm_med = Sample::from_values(warm).median().max(0.0);
+        (cold_med.is_finite() && warm_med.is_finite()).then_some((cold_med, warm_med))
+    }
+
+    /// Net USD saved (or extra spent when negative) per round from prompt
+    /// caching, when prompt tokens were measured and published cache rates
+    /// cover all active cache buckets.
+    ///
+    /// Returns `None` when prompt tokens were estimated, when pricing is
+    /// unknown, when no cache tokens were reported, or when a non-zero cache
+    /// bucket lacks a published rate.
+    #[must_use]
+    pub fn cache_savings_usd(&self) -> Option<f64> {
+        if !self.prompt_tokens_measured() {
+            return None;
+        }
+        let rates =
+            crate::cost::token_rates_for(self.price_book.as_ref(), &self.name, &self.model)?;
+        crate::cost::cache_savings_usd(rates, self.priced_usage())
+    }
+
     /// `(passed, checked)` for the task, when this lane had one.
     ///
     /// The denominator counts only checked rounds (rounds with `task_ok` set
@@ -1107,5 +1194,191 @@ mod tests {
             ..LaneSummary::default()
         };
         assert_eq!(present.median_server_total_ms(), Some(400.0));
+    }
+
+    #[test]
+    fn cache_hit_rate_clamps_handles_overflow_and_ignores_unmeasured() {
+        assert_eq!(LaneSummary::default().cache_hit_rate(), None);
+
+        let unmeasured = LaneSummary {
+            runs: vec![RunMetrics {
+                prompt_tokens: 0,
+                cache_read_tokens: 500,
+                ..RunMetrics::default()
+            }],
+            ..LaneSummary::default()
+        };
+        assert_eq!(unmeasured.cache_hit_rate(), None);
+
+        // cache_read > prompt is clamped per round to prompt_tokens
+        let clamped = LaneSummary {
+            runs: vec![
+                RunMetrics {
+                    prompt_tokens: 1_000,
+                    cache_read_tokens: 1_500,
+                    ..RunMetrics::default()
+                },
+                RunMetrics {
+                    prompt_tokens: 1_000,
+                    cache_read_tokens: 0,
+                    ..RunMetrics::default()
+                },
+            ],
+            ..LaneSummary::default()
+        };
+        let rate = clamped.cache_hit_rate().expect("rate");
+        assert!((rate - 0.5).abs() < 1e-12, "got {rate}");
+
+        // u64::MAX across multiple rounds must not overflow
+        let huge = LaneSummary {
+            runs: vec![
+                RunMetrics {
+                    prompt_tokens: u64::MAX,
+                    cache_read_tokens: u64::MAX,
+                    ..RunMetrics::default()
+                },
+                RunMetrics {
+                    prompt_tokens: u64::MAX,
+                    cache_read_tokens: 0,
+                    ..RunMetrics::default()
+                },
+            ],
+            ..LaneSummary::default()
+        };
+        let huge_rate = huge.cache_hit_rate().expect("huge rate");
+        assert!((huge_rate - 0.5).abs() < 1e-12, "got {huge_rate}");
+    }
+
+    #[test]
+    fn cold_vs_warm_ttfb_splits_concurrent_requests_and_filters_invalid_values() {
+        // Mixed cold + warm inside a single concurrency==2 round, plus invalid TTFBs filtered
+        let cold_req = RequestOutcome {
+            elapsed_ms: 400.0,
+            attempts: vec![RequestAttempt::Success(RunMetrics {
+                prompt_tokens: 2_000,
+                cache_read_tokens: 0,
+                ttfb_ms: 300.0,
+                ..RunMetrics::default()
+            })],
+        };
+        let warm_req = RequestOutcome {
+            elapsed_ms: 200.0,
+            attempts: vec![RequestAttempt::Success(RunMetrics {
+                prompt_tokens: 2_000,
+                cache_read_tokens: 1_800,
+                ttfb_ms: 80.0,
+                ..RunMetrics::default()
+            })],
+        };
+        let bad_reqs = [f64::NAN, f64::INFINITY, -1.0].map(|bad| RequestOutcome {
+            elapsed_ms: 100.0,
+            attempts: vec![RequestAttempt::Success(RunMetrics {
+                prompt_tokens: 2_000,
+                cache_read_tokens: 1_800,
+                ttfb_ms: bad,
+                ..RunMetrics::default()
+            })],
+        });
+        let mut reqs = vec![cold_req, warm_req];
+        reqs.extend(bad_reqs);
+
+        let mixed = LaneSummary {
+            name: "anthropic".into(),
+            model: "claude-sonnet-4-5".into(),
+            concurrency: 2,
+            runs: vec![RunMetrics {
+                requests: reqs,
+                prompt_tokens: 10_000,
+                cache_read_tokens: 7_200,
+                ttfb_ms: 80.0,
+                ..RunMetrics::default()
+            }],
+            ..LaneSummary::default()
+        };
+        assert_eq!(mixed.cold_vs_warm_ttfb_ms(), Some((300.0, 80.0)));
+
+        // Only cold or only warm returns None
+        let cold_only = LaneSummary {
+            runs: vec![RunMetrics {
+                prompt_tokens: 1_000,
+                cache_read_tokens: 0,
+                ttfb_ms: 250.0,
+                ..RunMetrics::default()
+            }],
+            ..LaneSummary::default()
+        };
+        assert_eq!(cold_only.cold_vs_warm_ttfb_ms(), None);
+
+        let warm_only = LaneSummary {
+            runs: vec![RunMetrics {
+                prompt_tokens: 1_000,
+                cache_read_tokens: 800,
+                ttfb_ms: 90.0,
+                ..RunMetrics::default()
+            }],
+            ..LaneSummary::default()
+        };
+        assert_eq!(warm_only.cold_vs_warm_ttfb_ms(), None);
+    }
+
+    #[test]
+    fn cache_savings_usd_respects_discount_coverage_and_write_premiums() {
+        // Warm read-heavy Anthropic lane -> positive savings
+        let warm = LaneSummary {
+            name: "anthropic".into(),
+            model: "claude-sonnet-4-5".into(),
+            runs: vec![RunMetrics {
+                prompt_tokens: 10_000,
+                cache_read_tokens: 9_000,
+                tokens: 100,
+                ..RunMetrics::default()
+            }],
+            ..LaneSummary::default()
+        };
+        let saved = warm.cache_savings_usd().expect("warm savings");
+        assert!(saved > 0.0, "got {saved}");
+
+        // Cold Anthropic write-only lane -> negative savings (write premium)
+        let cold = LaneSummary {
+            name: "anthropic".into(),
+            model: "claude-sonnet-4-5".into(),
+            runs: vec![RunMetrics {
+                prompt_tokens: 10_000,
+                cache_write_tokens: 9_000,
+                tokens: 100,
+                ..RunMetrics::default()
+            }],
+            ..LaneSummary::default()
+        };
+        let premium = cold.cache_savings_usd().expect("write premium");
+        assert!(premium < 0.0, "got {premium}");
+
+        // Lane with cache tokens on a model with no published cache rate -> None
+        let uncovered = LaneSummary {
+            name: "groq".into(),
+            model: "llama-3.3-70b-versatile".into(),
+            runs: vec![RunMetrics {
+                prompt_tokens: 10_000,
+                cache_read_tokens: 8_000,
+                tokens: 100,
+                ..RunMetrics::default()
+            }],
+            ..LaneSummary::default()
+        };
+        assert!(!uncovered.cache_discount_applied());
+        assert_eq!(uncovered.cache_savings_usd(), None);
+
+        // Unmeasured prompt tokens -> None
+        let unmeasured = LaneSummary {
+            name: "anthropic".into(),
+            model: "claude-sonnet-4-5".into(),
+            runs: vec![RunMetrics {
+                prompt_tokens: 0,
+                tokens: 100,
+                ..RunMetrics::default()
+            }],
+            ..LaneSummary::default()
+        };
+        assert_eq!(unmeasured.cache_savings_usd(), None);
     }
 }
