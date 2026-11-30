@@ -227,6 +227,7 @@ mod tests {
             seed: Some(7),
             system: Some("sys <tag>".into()),
             json_output: Some(JsonOutput::Object),
+            ..Sampling::default()
         };
         let prompt = "compare <code> · <script>";
         let html = html_report_with_sampling(
