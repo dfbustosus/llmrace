@@ -482,6 +482,7 @@ async fn mock_stream_emits_tokens_and_usage() {
         sampling: llmrace::provider::Sampling::default(),
         messages: &[],
         tool: None,
+        tool_definitions: &[],
     };
     let mut stream = stream_completion(&client, &spec, &req).await.unwrap();
     let mut tokens = 0u64;
