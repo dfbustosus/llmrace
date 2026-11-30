@@ -38,12 +38,31 @@ pub struct RunMetrics {
     pub reasoning_billed_separately: bool,
     /// Accumulated tool-call argument JSON (empty when the run had none).
     pub tool_args: String,
+    /// First tool function name emitted on the stream, when a tool call occurred.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tool_name: Option<String>,
+    /// Whether the model selected the expected tool function (`None` when not checked).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tool_selected_ok: Option<bool>,
     /// Workload prompt id for this round. Empty when the race used one prompt.
     pub prompt_id: String,
     /// Whether the response passed the task. `None` when the round had no
-    /// task (no `--tools` and no `expect`). A `false` is still a successful
-    /// HTTP call.
+    /// task (no `--tools`, no `expect`, and no rubric). A `false` is still a
+    /// successful HTTP call.
     pub task_ok: Option<bool>,
+    /// LLM-as-judge pass verdict (`None` when not judge-graded or when the judge erred).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub judge_pass: Option<bool>,
+    /// LLM-as-judge score in `0.0..=1.0` (`None` when not judge-graded or when the judge erred).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub judge_score: Option<f64>,
+    /// Sanitized short explanation from the judge (or sanitized error when the judge failed).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub judge_reason: Option<String>,
+    /// Bounded visible response text captured for post-race LLM-as-judge grading.
+    /// Never serialized into JSON reports.
+    #[serde(skip)]
+    pub response_text: Option<String>,
     /// Provider-reported server-side processing time in milliseconds,
     /// from response headers (e.g. OpenAI's `openai-processing-ms`).
     pub server_ms: Option<f64>,
@@ -80,6 +99,7 @@ pub struct RequestOutcome {
 /// The measured outcome of an individual HTTP attempt.
 #[derive(Debug, Clone, PartialEq, serde::Serialize)]
 #[serde(tag = "status", content = "result", rename_all = "snake_case")]
+#[allow(clippy::large_enum_variant)] // Public Semver API: Success(RunMetrics) cannot be boxed in a minor release.
 pub enum RequestAttempt {
     /// A complete response, including its usage and task result.
     Success(RunMetrics),
@@ -326,6 +346,15 @@ pub struct BenchConfig {
     /// Maximum simultaneous in-flight requests in open-loop arrival mode.
     /// Defaults to [`ArrivalMode::DEFAULT_MAX_IN_FLIGHT`] when `None`.
     pub max_in_flight: Option<usize>,
+    /// Race-level grading rubric for LLM-as-judge evaluation (overridden per
+    /// prompt by [`crate::workload::WorkloadPrompt::rubric`]).
+    pub rubric: Option<String>,
+    /// Judge provider id recorded in the experiment manifest when LLM-as-judge
+    /// grading is configured.
+    pub judge_provider: Option<String>,
+    /// Judge model id recorded in the experiment manifest when LLM-as-judge
+    /// grading is configured.
+    pub judge_model: Option<String>,
 }
 
 impl BenchConfig {
@@ -393,6 +422,9 @@ impl Default for BenchConfig {
             warmup_mode: WarmupMode::SamePrompt,
             arrival_mode: ArrivalMode::ClosedLoop,
             max_in_flight: None,
+            rubric: None,
+            judge_provider: None,
+            judge_model: None,
         }
     }
 }
