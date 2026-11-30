@@ -6,7 +6,7 @@
 
 use anyhow::Result;
 use llmrace::bench::WarmupMode;
-use llmrace::provider::{JsonOutput, ProviderSpec, ReasoningEffort, Sampling};
+use llmrace::provider::{JsonOutput, PromptCache, ProviderSpec, ReasoningEffort, Sampling};
 use llmrace::race::{GatePolicy, Race, DEFAULT_PROMPT};
 use llmrace::regression::BaselineReport;
 use serde_json::{json, Value};
@@ -284,6 +284,14 @@ fn shared_race_properties() -> serde_json::Map<String, Value> {
             "description": "Explicit thinking token budget (0 disables thinking where supported)"
         }),
     );
+    props.insert(
+        "prompt_cache".into(),
+        json!({
+            "type": "string",
+            "enum": ["5m", "1h"],
+            "description": "Prompt prefix caching breakpoint TTL (5m or 1h)"
+        }),
+    );
     props
 }
 
@@ -512,6 +520,13 @@ async fn build_race(args: &Value) -> Result<Race, String> {
     };
     let thinking_budget =
         opt_u64_in_range(args, "thinking_budget", 0, Sampling::MAX_THINKING_BUDGET)?;
+    let prompt_cache = match opt_str(args, "prompt_cache")? {
+        None => None,
+        Some(raw) => Some(
+            PromptCache::parse(raw)
+                .ok_or_else(|| format!("invalid prompt_cache '{raw}' (expected 5m or 1h)"))?,
+        ),
+    };
     let winner = opt_bool(args, "winner")?;
 
     let mut race = Race::new(specs).prompt(DEFAULT_PROMPT);
@@ -557,6 +572,7 @@ async fn build_race(args: &Value) -> Result<Race, String> {
         json_output,
         reasoning_effort,
         thinking_budget,
+        prompt_cache,
         ..Sampling::default()
     }
     .checked()?;
@@ -1018,6 +1034,51 @@ mod tests {
                 props["thinking_budget"]["maximum"],
                 Sampling::MAX_THINKING_BUDGET
             );
+        }
+    }
+
+    #[tokio::test]
+    async fn build_race_prompt_cache_stamps_sampling_and_validates() {
+        for ttl in ["5m", "1h"] {
+            let race = build_race(&json!({
+                "providers": ["mock"],
+                "runs": 1,
+                "warmup": 0,
+                "prompt_cache": ttl
+            }))
+            .await
+            .unwrap();
+            let outcome = race.run().await.unwrap();
+            let report: Value = serde_json::from_str(&outcome.json()).unwrap();
+            assert_eq!(report["sampling"]["prompt_cache"], ttl);
+        }
+
+        let bad_ttl = build_race(&json!({
+            "providers": ["mock"],
+            "prompt_cache": "24h"
+        }))
+        .await
+        .err()
+        .unwrap();
+        assert!(bad_ttl.contains("invalid prompt_cache"), "{bad_ttl}");
+
+        assert!(build_race(&json!({
+            "providers": ["mock"],
+            "prompt_cache": 300
+        }))
+        .await
+        .is_err());
+
+        let list = tools_list();
+        let tools = list["tools"].as_array().unwrap();
+        for tool_name in ["llmrace_race", "llmrace_gate"] {
+            let tool = tools
+                .iter()
+                .find(|t| t["name"] == tool_name)
+                .expect("tool listed");
+            let props = &tool["inputSchema"]["properties"];
+            assert_eq!(props["prompt_cache"]["type"], "string");
+            assert_eq!(props["prompt_cache"]["enum"], json!(["5m", "1h"]));
         }
     }
 }
