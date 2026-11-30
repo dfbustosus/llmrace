@@ -135,9 +135,18 @@ pub(super) async fn race_collect(
         }
         Ok(all)
     } else {
-        let rounds_label = match bench.duration_secs {
+        let base_rounds = match bench.duration_secs {
             Some(secs) => format!("\u{2264}{secs}s"),
             None => format!("{} rounds", bench.runs),
+        };
+        let rounds_label = if let Some(rps) = bench.arrival_mode.target_rps() {
+            format!(
+                "{base_rounds} @ {} {rps} rps (cap {})",
+                bench.arrival_mode.kind_name(),
+                bench.effective_max_in_flight()
+            )
+        } else {
+            base_rounds
         };
         collect_with_tui(lanes, handles, receivers, &cfg.prompt, &rounds_label, stop).await
     }
