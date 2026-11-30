@@ -1,6 +1,6 @@
 //! Amazon Bedrock `converse-stream` binary event-stream decoder.
 
-use super::decode::{bedrock_metadata_event, InputUsage};
+use super::decode::{bedrock_metadata_event, bounded_tool_name, InputUsage};
 use super::{extract_server_timing, ServerTiming, StreamEvent};
 use crate::error::{Error, Result};
 use std::pin::Pin;
@@ -17,6 +17,7 @@ pub struct BedrockStream {
     upstream_done: bool,
     completed: bool,
     reasoning_emitted: bool,
+    primary_tool_index: Option<u64>,
     timing: ServerTiming,
 }
 
@@ -36,6 +37,7 @@ impl BedrockStream {
             upstream_done: false,
             completed: false,
             reasoning_emitted: false,
+            primary_tool_index: None,
             timing,
         }
     }
@@ -72,6 +74,22 @@ impl BedrockStream {
         let v: serde_json::Value = serde_json::from_slice(payload)
             .map_err(|e| Error::Protocol(format!("invalid Bedrock JSON: {e}")))?;
         match event_type.as_str() {
+            "contentBlockStart" => {
+                if let Some(name) =
+                    bounded_tool_name(v.pointer("/start/toolUse/name").and_then(|c| c.as_str()))
+                {
+                    let allow = match v.get("contentBlockIndex").and_then(|c| c.as_u64()) {
+                        Some(idx) => *self.primary_tool_index.get_or_insert(idx) == idx,
+                        None => true,
+                    };
+                    if allow {
+                        self.pending.push_back(Ok(StreamEvent {
+                            tool_name: Some(name),
+                            ..StreamEvent::default()
+                        }));
+                    }
+                }
+            }
             // legacy invoke-with-response-stream shapes
             "chunk" | "contentBlockDelta" => {
                 let token = v
@@ -80,11 +98,19 @@ impl BedrockStream {
                     .and_then(|c| c.as_str())
                     .filter(|s| !s.is_empty())
                     .map(str::to_string);
-                let tool_args = v
+                let mut tool_args = v
                     .pointer("/delta/toolUse/input")
                     .and_then(|c| c.as_str())
                     .filter(|s| !s.is_empty())
                     .map(str::to_string);
+                if tool_args.is_some() {
+                    if let Some(idx) = v.get("contentBlockIndex").and_then(|c| c.as_u64()) {
+                        let primary = *self.primary_tool_index.get_or_insert(idx);
+                        if idx != primary {
+                            tool_args = None;
+                        }
+                    }
+                }
                 let reasoning_seen = event_type == "contentBlockDelta"
                     && v.pointer("/delta/reasoningContent")
                         .filter(|rc| !rc.is_null())
@@ -228,6 +254,7 @@ mod tests {
             upstream_done: false,
             completed: false,
             reasoning_emitted: false,
+            primary_tool_index: None,
             timing: ServerTiming::default(),
         };
         let text_frame = EventFrame {
@@ -290,6 +317,7 @@ mod tests {
             upstream_done: false,
             completed: false,
             reasoning_emitted: false,
+            primary_tool_index: None,
             timing,
         };
         assert_eq!(
@@ -304,5 +332,79 @@ mod tests {
             Some("amzn-bedrock-req-789")
         );
         assert_eq!(forwarded.ratelimit_remaining.as_deref(), Some("99"));
+    }
+
+    #[test]
+    fn bedrock_content_block_start_emits_tool_name_only_for_tool_use() {
+        use crate::provider::event_stream::EventFrame;
+        let mut stream = BedrockStream {
+            stream: Box::pin(futures_util::stream::empty()),
+            buf: Vec::new(),
+            start: 0,
+            prelude_checked: false,
+            pending: std::collections::VecDeque::new(),
+            upstream_done: false,
+            completed: false,
+            reasoning_emitted: false,
+            primary_tool_index: None,
+            timing: ServerTiming::default(),
+        };
+        let non_tool = EventFrame {
+            event_type: "contentBlockStart".into(),
+            message_type: "event".into(),
+            payload: br#"{"contentBlockIndex":0,"start":{}}"#.to_vec(),
+        };
+        stream.enqueue_frame(&non_tool).expect("non-tool start");
+        assert!(
+            stream.pending.is_empty(),
+            "non-tool contentBlockStart must not emit an event"
+        );
+
+        let tool_start = EventFrame {
+            event_type: "contentBlockStart".into(),
+            message_type: "event".into(),
+            payload: br#"{"contentBlockIndex":1,"start":{"toolUse":{"toolUseId":"id1","name":"get_weather"}}}"#.to_vec(),
+        };
+        stream.enqueue_frame(&tool_start).expect("tool start");
+        assert_eq!(stream.pending.len(), 1);
+        let ev = stream
+            .pending
+            .pop_front()
+            .expect("tool event")
+            .expect("ok event");
+        assert_eq!(ev.tool_name.as_deref(), Some("get_weather"));
+        assert!(ev.token.is_none());
+        assert!(ev.tool_args.is_none());
+
+        // Tool args for the primary block (index 1) pass through, while parallel
+        // tool block index 2 (both start and input delta) is ignored.
+        let args1 = EventFrame {
+            event_type: "contentBlockDelta".into(),
+            message_type: "event".into(),
+            payload:
+                br#"{"contentBlockIndex":1,"delta":{"toolUse":{"input":"{\"city\":\"Paris\"}"}}}"#
+                    .to_vec(),
+        };
+        stream.enqueue_frame(&args1).expect("primary args");
+        let tool2_start = EventFrame {
+            event_type: "contentBlockStart".into(),
+            message_type: "event".into(),
+            payload: br#"{"contentBlockIndex":2,"start":{"toolUse":{"toolUseId":"id2","name":"get_time"}}}"#.to_vec(),
+        };
+        let tool2_args = EventFrame {
+            event_type: "contentBlockDelta".into(),
+            message_type: "event".into(),
+            payload: br#"{"contentBlockIndex":2,"delta":{"toolUse":{"input":"{\"tz\":\"UTC\"}"}}}"#
+                .to_vec(),
+        };
+        stream.enqueue_frame(&tool2_start).expect("parallel start");
+        stream.enqueue_frame(&tool2_args).expect("parallel args");
+        assert_eq!(stream.pending.len(), 1);
+        let ev_args = stream
+            .pending
+            .pop_front()
+            .expect("primary args event")
+            .expect("ok args");
+        assert_eq!(ev_args.tool_args.as_deref(), Some("{\"city\":\"Paris\"}"));
     }
 }
