@@ -69,22 +69,21 @@ pub(super) fn build_body(spec: &ProviderSpec, req: &CompletionRequest<'_>) -> se
     if let Some(json_output) = &req.sampling.json_output {
         apply_json_output(&mut body, spec.wire, json_output);
     }
-    if let Some(tool) = req.tool {
-        attach_tool(&mut body, spec.wire, tool);
+    if !req.tool_definitions.is_empty() {
+        attach_tools(&mut body, spec.wire, req.tool_definitions);
+    } else if let Some(tool) = req.tool {
+        attach_tools(&mut body, spec.wire, std::slice::from_ref(tool));
     } else if req.tools {
         let task = req
             .tool_task
             .and_then(crate::tools::find)
             .unwrap_or_else(default_tool_task);
-        attach_tool(
-            &mut body,
-            spec.wire,
-            &crate::tools::ToolDefinition {
-                name: task.function.to_string(),
-                description: task.description.to_string(),
-                parameters: (task.parameters)(),
-            },
-        );
+        let def = crate::tools::ToolDefinition {
+            name: task.function.to_string(),
+            description: task.description.to_string(),
+            parameters: (task.parameters)(),
+        };
+        attach_tools(&mut body, spec.wire, std::slice::from_ref(&def));
     }
     apply_prompt_cache(&mut body, spec, req);
     body
@@ -191,17 +190,20 @@ fn apply_json_output(body: &mut serde_json::Value, wire: Wire, json_output: &Jso
     }
 }
 
-fn attach_tool(body: &mut serde_json::Value, wire: Wire, tool: &crate::tools::ToolDefinition) {
+fn attach_tools(body: &mut serde_json::Value, wire: Wire, tools: &[crate::tools::ToolDefinition]) {
+    if tools.is_empty() {
+        return;
+    }
     match wire {
         Wire::Mock => {}
-        Wire::Bedrock => body["toolConfig"] = crate::tools::tool_body(wire, tool),
+        Wire::Bedrock => body["toolConfig"] = crate::tools::tools_body(wire, tools),
         Wire::OpenAiCompat
         | Wire::OpenAiResponses
         | Wire::Anthropic
         | Wire::Gemini
         | Wire::Vertex
         | Wire::Cohere
-        | Wire::Ollama => body["tools"] = crate::tools::tool_body(wire, tool),
+        | Wire::Ollama => body["tools"] = crate::tools::tools_body(wire, tools),
     }
 }
 
@@ -615,6 +617,7 @@ mod tests {
             sampling,
             messages: &[],
             tool: None,
+            tool_definitions: &[],
         }
     }
 
@@ -1705,5 +1708,97 @@ mod tests {
                 spec.id
             );
         }
+    }
+
+    #[test]
+    fn multi_tool_definitions_precedence_and_prompt_cache_breakpoints() {
+        use crate::tools::ToolDefinition;
+
+        let tools = [
+            ToolDefinition {
+                name: "get_weather".into(),
+                description: "Weather".into(),
+                parameters: json!({"type": "object", "required": ["city"]}),
+            },
+            ToolDefinition {
+                name: "get_time".into(),
+                description: "UTC clock".into(),
+                parameters: json!({"type": "object"}),
+            },
+        ];
+        let single_fallback = ToolDefinition {
+            name: "fallback_tool".into(),
+            description: "fallback".into(),
+            parameters: json!({"type": "object"}),
+        };
+        let mut r = req(
+            "claude-sonnet-4-5",
+            Sampling {
+                prompt_cache: Some(PromptCache::Ephemeral5m),
+                ..Sampling::default()
+            },
+        );
+        r.tool_definitions = &tools;
+        r.tool = Some(&single_fallback);
+        r.tools = true;
+
+        // Anthropic: tool_definitions wins over tool and tools, cache_control on last tool only.
+        let anth = build_body(&ProviderSpec::anthropic(), &r);
+        let anth_tools = anth["tools"].as_array().expect("anthropic tools");
+        assert_eq!(anth_tools.len(), 2);
+        assert_eq!(anth_tools[0]["name"], "get_weather");
+        assert!(anth_tools[0].get("cache_control").is_none());
+        assert_eq!(anth_tools[1]["name"], "get_time");
+        assert_eq!(anth_tools[1]["cache_control"], json!({"type": "ephemeral"}));
+
+        // Bedrock: single trailing cachePoint after all toolSpecs.
+        let br = build_body(&ProviderSpec::bedrock(), &r);
+        let br_tools = br["toolConfig"]["tools"].as_array().expect("bedrock tools");
+        assert_eq!(br_tools.len(), 3);
+        assert_eq!(br_tools[0]["toolSpec"]["name"], "get_weather");
+        assert_eq!(br_tools[1]["toolSpec"]["name"], "get_time");
+        assert_eq!(br_tools[2], json!({"cachePoint": {"type": "default"}}));
+
+        // OpenAI: prompt_cache_key changes when second tool in array changes.
+        let mut r_oa1 = req(
+            "gpt-4o-mini",
+            Sampling {
+                prompt_cache: Some(PromptCache::Ephemeral5m),
+                ..Sampling::default()
+            },
+        );
+        r_oa1.tool_definitions = &tools;
+        let tools_modified = [
+            tools[0].clone(),
+            ToolDefinition {
+                name: "get_time_v2".into(),
+                description: "UTC clock".into(),
+                parameters: json!({"type": "object"}),
+            },
+        ];
+        let mut r_oa2 = r_oa1.clone();
+        r_oa2.tool_definitions = &tools_modified;
+        let k1 = build_body(&ProviderSpec::openai(), &r_oa1)["prompt_cache_key"]
+            .as_str()
+            .expect("k1")
+            .to_string();
+        let k2 = build_body(&ProviderSpec::openai(), &r_oa2)["prompt_cache_key"]
+            .as_str()
+            .expect("k2")
+            .to_string();
+        assert_ne!(
+            k1, k2,
+            "prompt_cache_key must depend on every tool in array"
+        );
+
+        // Gemini: single function_declarations wrapper containing both tools.
+        let gem = build_body(&ProviderSpec::gemini(), &r);
+        assert_eq!(gem["tools"].as_array().map(Vec::len), Some(1));
+        assert_eq!(
+            gem["tools"][0]["function_declarations"]
+                .as_array()
+                .map(Vec::len),
+            Some(2)
+        );
     }
 }
