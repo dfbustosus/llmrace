@@ -80,6 +80,36 @@ class ConsumerContracts(unittest.TestCase):
         for key in ("cache_hit_rate", "cold_ttfb_ms", "warm_ttfb_ms", "cache_savings_usd"):
             self.assertIn(key, provider)
 
+        open_loop_out = self.root / "open_loop.json"
+        self.cli("mock", "--no-tui", "--warmup", "0",
+                 "--rps", "50", "--arrival", "poisson", "--max-in-flight", "4",
+                 "--runs", "4", "--json", "--out", open_loop_out)
+        open_loop_doc = json.loads(open_loop_out.read_text(encoding="utf-8"))
+        validator.validate(open_loop_doc)
+        canonical = json.dumps(open_loop_doc["experiment"], sort_keys=True, separators=(",", ":"), ensure_ascii=False)
+        self.assertEqual(open_loop_doc["experiment_sha256"], hashlib.sha256(canonical.encode()).hexdigest())
+        self.assertEqual(open_loop_doc["experiment"]["arrival_mode"], "poisson")
+        self.assertEqual(open_loop_doc["experiment"]["target_rps"], 50.0)
+        self.assertEqual(open_loop_doc["experiment"]["max_in_flight"], 4)
+        open_provider = open_loop_doc["providers"][0]
+        for key in ("achieved_rps", "request_total_p50_ms", "request_total_p95_ms",
+                    "request_total_p99_ms", "request_ttfb_p99_ms", "itl_p99_ms"):
+            self.assertIsInstance(open_provider[key], (int, float), f"{key}: {open_provider}")
+
+        ramp_rps_out = self.root / "ramp_rps.json"
+        self.cli("mock", "--no-tui", "--warmup", "0",
+                 "--ramp-rps", "50,100", "--runs", "4", "--json", "--out", ramp_rps_out)
+        ramp_rps_doc = json.loads(ramp_rps_out.read_text(encoding="utf-8"))
+        self.assertEqual(ramp_rps_doc["mode"], "ramp_rps")
+        self.assertEqual(ramp_rps_doc["rps_levels"], [50.0, 100.0])
+        ramp_provider = ramp_rps_doc["providers"][0]
+        self.assertEqual(ramp_provider["provider"], "mock")
+        for key in ("achieved_rps_by_target_rps", "wall_tokens_per_sec_by_target_rps",
+                    "request_ttfb_p95_ms_by_target_rps", "request_total_p95_ms_by_target_rps"):
+            self.assertIn(key, ramp_provider)
+            for level in ("50", "100"):
+                self.assertIsInstance(ramp_provider[key][level], (int, float))
+
     def test_strict_gate_agrees_with_json_junit_and_sarif(self):
         baseline = self.root / "baseline.json"
         # Deliberately impossible tail baseline, with other metrics permissive.
@@ -229,13 +259,23 @@ class ConsumerContracts(unittest.TestCase):
                             "providers": ["mock"], "runs": 1, "warmup": 0,
                             "prompt_cache": "24h",
                         }}}),
+            json.dumps({"jsonrpc": "2.0", "id": 14, "method": "tools/call",
+                        "params": {"name": "llmrace_race", "arguments": {
+                            "providers": ["mock"], "runs": 4, "warmup": 0,
+                            "rps": 50, "arrival": "poisson", "max_in_flight": 4,
+                        }}}),
+            json.dumps({"jsonrpc": "2.0", "id": 15, "method": "tools/call",
+                        "params": {"name": "llmrace_race", "arguments": {
+                            "providers": ["mock"], "runs": 100, "warmup": 0,
+                            "rps": 0.01,
+                        }}}),
         ]
         proc = subprocess.run([str(BINARY), "--mcp"], input="\n".join(frames) + "\n",
                               cwd=self.root, env=self.env, text=True, encoding="utf-8",
                               capture_output=True, timeout=15)
         self.assertEqual(proc.returncode, 0, proc.stderr)
         responses = [json.loads(line) for line in proc.stdout.splitlines() if line.strip()]
-        self.assertEqual(len(responses), 15, proc.stdout)
+        self.assertEqual(len(responses), 17, proc.stdout)
 
         # 1. initialize
         self.assertEqual(responses[0]["id"], 1)
@@ -305,6 +345,18 @@ class ConsumerContracts(unittest.TestCase):
         self.assertIn("cache 5m", responses[13]["result"]["content"][0]["text"])
         self.assertEqual(responses[14]["id"], 13)
         self.assertTrue(responses[14]["result"]["isError"])
+
+        # 11. Open-loop arrival-rate race succeeds with tail latency & achieved RPS;
+        # schedule-budget overflow (100 runs at 0.01 RPS > 600s) is rejected cleanly.
+        self.assertEqual(responses[15]["id"], 14)
+        self.assertFalse(responses[15]["result"]["isError"], responses[15])
+        open_md = responses[15]["result"]["content"][0]["text"]
+        self.assertIn("Request tail latency & throughput:", open_md)
+        self.assertIn("total p95", open_md)
+        self.assertIn("req/s", open_md)
+        self.assertEqual(responses[16]["id"], 15)
+        self.assertTrue(responses[16]["result"]["isError"], responses[16])
+        self.assertIn("600s MCP budget", responses[16]["result"]["content"][0]["text"])
 
         # Secret hygiene: llmrace_doctor reports availability without echoing key values
         sentinel = "llmrace-sentinel-value"
