@@ -3,7 +3,8 @@
 use super::collect::{race_collect, SignalGuard};
 use super::config::{resolve_model, RunConfig};
 use super::reports::{
-    export_metrics, load_regression, record_history, regression_gate, ttfb_gate, write_reports,
+    export_metrics, load_regression, record_history, regression_gate, ttfb_gate,
+    write_reports_with_judge,
 };
 use anyhow::Result;
 use llmrace::bench::LaneSummary;
@@ -52,10 +53,19 @@ pub(crate) async fn run_race_with_stop(
             cfg.bench.warmup,
             load_label,
         ));
-        cfg.status(format!(
-            "   prompt: \"{}\"\n",
-            cfg.prompt.replace('\n', " ")
-        ));
+        if let Some(judge) = &cfg.judge {
+            cfg.status(format!("   prompt: \"{}\"", cfg.prompt.replace('\n', " ")));
+            cfg.status(format!(
+                "   judge:  {}/{}\n",
+                llmrace::util::sanitize_control_chars(&judge.spec.id),
+                llmrace::util::sanitize_control_chars(&judge.model),
+            ));
+        } else {
+            cfg.status(format!(
+                "   prompt: \"{}\"\n",
+                cfg.prompt.replace('\n', " ")
+            ));
+        }
     }
     if cfg.bench.tools {
         cfg.status(format!(
@@ -77,10 +87,39 @@ pub(crate) async fn run_race_with_stop(
         );
     }
 
-    let summaries = race_collect(&cfg, None, false, Arc::clone(&stop)).await?;
+    let mut summaries = race_collect(&cfg, None, false, Arc::clone(&stop)).await?;
     if stop.load(Ordering::Relaxed) {
         eprintln!("\u{23f9} interrupted — writing partial results");
     }
+
+    let judge_cost_usd = if let Some(judge) = &cfg.judge {
+        if !cfg.quiet {
+            cfg.status(format!(
+                "\u{2696} grading responses with judge {}/{}\u{2026}",
+                llmrace::util::sanitize_control_chars(&judge.spec.id),
+                llmrace::util::sanitize_control_chars(&judge.model),
+            ));
+        }
+        let judge_report = llmrace::judge::grade_summaries(
+            &cfg.client,
+            judge,
+            &cfg.bench.prompt,
+            cfg.bench.rubric.as_deref(),
+            &cfg.bench.workload,
+            &mut summaries,
+            &stop,
+        )
+        .await?;
+        if judge_report.failed_judgments > 0 {
+            eprintln!(
+                "\u{26a0} judge warning: {} judgment(s) failed during grading",
+                judge_report.failed_judgments
+            );
+        }
+        judge_report.judge_cost_usd
+    } else {
+        None
+    };
 
     if !cfg.quiet {
         let table = report::terminal_table(&summaries);
@@ -93,10 +132,11 @@ pub(crate) async fn run_race_with_stop(
     }
 
     let loaded = load_regression(&summaries, &cfg);
-    write_reports(
+    write_reports_with_judge(
         &summaries,
         &cfg,
         loaded.as_ref().ok().and_then(|report| report.as_ref()),
+        judge_cost_usd,
     )?;
     export_metrics(&summaries, &cfg).await?;
     if cfg.record {
