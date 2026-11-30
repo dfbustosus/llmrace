@@ -7,6 +7,25 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.50.0] - 2026-11-30
+
+Multi-tool selection with wrong-tool detection across all 7 streaming wires, built-in post-measurement LLM-as-judge grading (`--judge`, `--rubric`), and exact per-request cost-per-correct-answer (`$/pass`) telemetry and scoring.
+
+### Added
+
+- **Multi-tool selection & wrong-tool detection (`src/tools/`, `src/workload.rs`, `src/provider/`)**:
+  - Added `tools::tools_body(wire, tools)` encoding multi-tool arrays natively across all wires (single `function_declarations` wrapper on Gemini/Vertex, `toolConfig` on Bedrock, skipping empty slices) while keeping `tool_body` and `registry()` backward-compatible
+  - Added `StreamEvent::tool_name` (included in `has_payload()`) decoded across all 7 streaming wires (`OpenAiCompat`, `OpenAiResponses`, `Anthropic`, `Gemini`/`Vertex`, `Cohere`, `Bedrock`, `Ollama`), with stateful first-tool-block locking in `SseStream` and `BedrockStream` so reasoning-before-tool (`output_index: 1`) succeeds while parallel tool call #2 is suppressed, plus zero-argument tool-call (`{}`) fallback without distorting TTFT/ITL
+  - Added additive `WorkloadPrompt::{tools, expect_tool, rubric}` with cumulative schema node/regex budgets (`MAX_TOOLS_PER_PROMPT = 64`, `MAX_PROMPT_SCHEMA_NODES = 4096`, `MAX_PROMPT_SCHEMA_PATTERNS = 64`, `MAX_WORKLOAD_SCHEMA_PATTERNS = 256`, `MAX_RUBRIC_BYTES = 8192`) and `tools::{ToolEval, TaskEvalOutcome, evaluate_task}` distinguishing tool selection (`tool_selected_ok`, `LaneSummary::tool_selection_rate()`) from argument schema validity
+- **Built-in LLM-as-judge grading (`src/judge.rs`, `src/race.rs`, `src/config.rs`, `src/main.rs`, `src/mcp.rs`)**:
+  - Added `llmrace::judge` (`JudgeConfig`, `JudgeVerdict`, `JudgeReport`, `validate_rubric`, `parse_judge_spec`, `parse_judge_verdict`, `grade_summaries`) running strictly post-measurement so candidate TTFT, total latency, ITL, `measured_wall_ms`, `achieved_rps`, and `cost_per_run_usd` are never contaminated
+  - Hardened judge prompts with system/user role separation, per-call unpredictable 64-bit nonce delimiters neutralizing embedded nonces and control characters, 16 KiB input/output caps, non-clamping `0.0..=1.0` JSON validation, fail-closed `task_ok = Some(false)` + `LaneSummary::judge_errors` on HTTP/timeout/parse/task errors, preflight `check_available()`, Gemini/Vertex JSON mode compatibility, and offline deterministic `Wire::Mock` grading
+  - Added CLI `--judge <provider[=model]>` and `--rubric <TEXT>` (supporting colon model IDs like `ollama=llama3.2:1b`, rejecting `--ramp`/`--ramp-rps`/`--watch`, clearing per `--suite` entry), `Profile::{judge, rubric}`, `Race::{judge, judge_config, rubric}`, `RaceOutcome::judge_report()`, and MCP `judge`/`rubric` with SSRF (built-in providers only) and 256-call amplification caps
+- **Cost-per-correct-answer (`$/pass`), quality-adjusted scoring, reports, schema & 8th fuzz target (`src/bench/summary.rs`, `src/score.rs`, `src/report/`, `docs/schema.json`, `fuzz/`)**:
+  - Added exact per-request `LaneSummary::cost_per_pass_usd()` (accurate under `--concurrency > 1`, partial failures, mixed workloads, `$0.00` models, and `None` on zero passes), `mean_judge_score()`, `judge_pass_rate()`, and `judge_errors`
+  - Added `Weights::cost_per_pass` (`--weights cost_per_pass=...`, default `0.0`) with monotonic 0%-pass penalty (`(worst_pass_ratio * 2.0).max(100.0)`) and full `applied_weights()` parity
+  - Conditionally hashed multi-tools, `expect_tool`, `rubric`, `rubric_sha256`, `judge_provider`, and `judge_model` while keeping legacy `request_sha256` and `experiment_sha256` byte-for-byte unchanged; synced `docs/schema.json`; surfaced conditional `$/pass` and escaped Judge/Tool selection callouts in Markdown; added 8th fuzz target `fuzz/fuzz_targets/judge_response.rs`
+
 ## [1.49.0] - 2026-11-29
 
 Open-loop arrival-rate load testing (`--rps`, `--arrival constant|poisson`, `--max-in-flight`, `--ramp-rps`) and per-request end-to-end & ITL tail distributions (`p50`/`p95`/`p99`) across the engine, CLI, TOML profiles, Rust library, reports, JSON Schema, and MCP.
