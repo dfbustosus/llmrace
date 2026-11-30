@@ -54,6 +54,9 @@ pub fn request_sha256(
     if let Some(budget) = sampling.thinking_budget {
         push_field(&mut body, "thinking_budget", &budget.to_string());
     }
+    if let Some(cache) = sampling.prompt_cache {
+        push_field(&mut body, "prompt_cache", cache.as_str());
+    }
     push_field(&mut body, "tools", tools.unwrap_or(""));
     if workload.is_empty() {
         push_field(&mut body, "prompt", sent_prompt);
@@ -186,7 +189,7 @@ pub(super) fn counted_rounds(summaries: &[LaneSummary], fallback: usize) -> usiz
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::provider::{ReasoningEffort, Sampling};
+    use crate::provider::{PromptCache, ReasoningEffort, Sampling};
 
     #[test]
     fn request_sha256_preserves_default_digest_and_distinguishes_reasoning_controls() {
@@ -236,6 +239,26 @@ mod tests {
             64,
             None,
         );
+        let cache_5m_hash = request_sha256(
+            "hi",
+            &[],
+            &Sampling {
+                prompt_cache: Some(PromptCache::Ephemeral5m),
+                ..Sampling::default()
+            },
+            64,
+            None,
+        );
+        let cache_1h_hash = request_sha256(
+            "hi",
+            &[],
+            &Sampling {
+                prompt_cache: Some(PromptCache::Ephemeral1h),
+                ..Sampling::default()
+            },
+            64,
+            None,
+        );
 
         assert_ne!(off_hash, default_hash, "Some(Off) must differ from None");
         assert_ne!(
@@ -248,5 +271,14 @@ mod tests {
         );
         assert_ne!(high_hash, off_hash);
         assert_ne!(budget_hash, zero_budget_hash);
+        assert_ne!(
+            cache_5m_hash, default_hash,
+            "5m cache must differ from None"
+        );
+        assert_ne!(
+            cache_1h_hash, default_hash,
+            "1h cache must differ from None"
+        );
+        assert_ne!(cache_5m_hash, cache_1h_hash, "5m cache must differ from 1h");
     }
 }
