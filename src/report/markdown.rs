@@ -106,6 +106,40 @@ pub fn markdown(summaries: &[LaneSummary], prompt: &str, runs: usize, max_tokens
             sat_ttft.join(", ")
         ));
     }
+    let cache_lines: Vec<String> = summaries
+        .iter()
+        .filter(|s| s.successful())
+        .filter_map(|s| {
+            let rate = s.cache_hit_rate();
+            let cold_warm = s.cold_vs_warm_ttfb_ms();
+            let savings = s.cache_savings_usd();
+            if !(rate.is_some_and(|r| r > 0.0) || cold_warm.is_some() || savings.is_some()) {
+                return None;
+            }
+            let mut details = Vec::new();
+            if let Some(rate) = rate {
+                details.push(format!("{:.0}% hit", rate * 100.0));
+            }
+            if let Some((cold, warm)) = cold_warm {
+                details.push(format!(
+                    "TTFT {} → {} ms",
+                    crate::util::md_escape_cell(&fmt_ms(cold)),
+                    crate::util::md_escape_cell(&fmt_ms(warm))
+                ));
+            }
+            if let Some(savings) = savings {
+                details.push(format!("{} savings/run", cost::format_signed_usd(savings)));
+            }
+            Some(format!(
+                "{} ({})",
+                crate::util::md_escape_cell(&lane_label(s, summaries)),
+                details.join(", ")
+            ))
+        })
+        .collect();
+    if !cache_lines.is_empty() {
+        out.push_str(&format!("> Prompt cache: {}.\n", cache_lines.join(", ")));
+    }
     if summaries.iter().any(|s| s.failed_rounds() > 0) {
         out.push_str("> Fail is failed/measured rounds: any failed request marks its round as failed. JSON also reports the request-level failure rate. Rank is goodput: tokens/s × the round success rate.\n");
     }
@@ -477,5 +511,55 @@ mod tests {
         assert!(md.contains("id\\|1"), "{md}");
         assert!(md.contains("&lt;script&gt;\\|x"), "{md}");
         assert!(md.contains("prompt \\`with\\` \\| &lt;tag&gt;"), "{md}");
+    }
+
+    #[test]
+    fn markdown_prompt_cache_note_escapes_label_sub_ms_ttfb_and_negative_savings() {
+        let mut book = cost::PriceBook::new();
+        book.insert(
+            "p|1<script>/m",
+            cost::TokenRates {
+                input: 10.0,
+                output: 20.0,
+                cache_read: Some(5.0),
+                cache_write: Some(25.0),
+                cache_write_1h: None,
+            },
+        );
+        // Round 1 (cold): 10_000 prompt, 10_000 cache_write -> -15 * 10_000 / 1e6 = -$0.15
+        // Round 2 (warm): 10_000 prompt, 10_000 cache_read -> +5 * 10_000 / 1e6 = +$0.05
+        // Mean per round: -$0.050 savings/run, 50% hit rate, cold 120 ms -> warm 0.4 ms (&lt;1)
+        let lane = LaneSummary {
+            name: "p|1<script>".into(),
+            model: "m".into(),
+            concurrency: 1,
+            price_book: Some(book),
+            runs: vec![
+                RunMetrics {
+                    total_ms: 200.0,
+                    ttfb_ms: 120.0,
+                    tokens: 20,
+                    prompt_tokens: 10_000,
+                    cache_read_tokens: 0,
+                    cache_write_tokens: 10_000,
+                    ..RunMetrics::default()
+                },
+                RunMetrics {
+                    total_ms: 80.0,
+                    ttfb_ms: 0.4,
+                    tokens: 20,
+                    prompt_tokens: 10_000,
+                    cache_read_tokens: 10_000,
+                    cache_write_tokens: 0,
+                    ..RunMetrics::default()
+                },
+            ],
+            ..LaneSummary::default()
+        };
+        let md = markdown(&[lane], "hi", 2, 32);
+        assert!(
+            md.contains("> Prompt cache: p\\|1&lt;script&gt; (50% hit, TTFT 120 → &lt;1 ms, -$0.050 savings/run)."),
+            "{md}"
+        );
     }
 }
