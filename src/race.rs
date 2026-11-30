@@ -692,6 +692,24 @@ impl RaceOutcome {
     /// The JSON report the CLI writes with `--json`.
     #[must_use]
     pub fn json(&self) -> String {
+        self.render_json(None)
+    }
+
+    /// Evaluates a multi-metric [`SloPolicy`](crate::gates::SloPolicy) against
+    /// every lane in this outcome and returns all breaches.
+    #[must_use]
+    pub fn slo_breaches(&self, policy: &crate::gates::SloPolicy) -> Vec<crate::gates::SloBreach> {
+        crate::gates::evaluate_slo(&self.summaries, policy)
+    }
+
+    /// The JSON report the CLI writes with `--json`, including evaluated
+    /// [`SloBreach`](crate::gates::SloBreach) entries under `"slo_breaches"`.
+    #[must_use]
+    pub fn json_with_slo(&self, slo_breaches: &[crate::gates::SloBreach]) -> String {
+        self.render_json(Some(slo_breaches))
+    }
+
+    fn render_json(&self, slo_breaches: Option<&[crate::gates::SloBreach]>) -> String {
         crate::report::render_json_report(
             &self.summaries,
             &self.bench.prompt,
@@ -709,6 +727,7 @@ impl RaceOutcome {
                 experiment: Some((&self.bench, &[])),
                 regression: None,
                 judge_cost_usd: self.judge_report.as_ref().and_then(|r| r.judge_cost_usd),
+                slo_breaches,
             },
         )
     }
@@ -1194,5 +1213,49 @@ mod tests {
             .expect("judge_report must be present");
         assert_eq!(err_report.failed_judgments, 2);
         assert_eq!(err_outcome.summaries[0].judge_errors, 2);
+    }
+
+    #[tokio::test]
+    async fn race_outcome_slo_breaches_and_json_with_slo() {
+        fn assert_auto_traits<
+            T: Send + Sync + Unpin + std::panic::UnwindSafe + std::panic::RefUnwindSafe,
+        >() {
+        }
+        assert_auto_traits::<RaceOutcome>();
+        assert_auto_traits::<GatePolicy>();
+
+        let outcome = Race::new([ProviderSpec::mock()])
+            .runs(2)
+            .warmup(0)
+            .run()
+            .await
+            .expect("mock race must succeed");
+
+        let loose = crate::gates::SloPolicy {
+            max_ttfb_p95_ms: Some(60_000.0),
+            max_error_rate: Some(0.5),
+            ..Default::default()
+        };
+        let none = outcome.slo_breaches(&loose);
+        assert!(none.is_empty(), "expected no breaches: {none:?}");
+
+        let tight = crate::gates::SloPolicy {
+            max_ttfb_p95_ms: Some(0.0001),
+            min_goodput_tps: Some(1_000_000_000.0),
+            ..Default::default()
+        };
+        let breaches = outcome.slo_breaches(&tight);
+        assert!(!breaches.is_empty(), "expected SLO breaches");
+
+        let plain: serde_json::Value =
+            serde_json::from_str(&outcome.json()).expect("valid plain json");
+        assert!(plain.get("slo_breaches").is_none());
+
+        let with_slo: serde_json::Value =
+            serde_json::from_str(&outcome.json_with_slo(&breaches)).expect("valid slo json");
+        let arr = with_slo["slo_breaches"]
+            .as_array()
+            .expect("slo_breaches must be an array");
+        assert_eq!(arr.len(), breaches.len());
     }
 }
