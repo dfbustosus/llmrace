@@ -389,6 +389,7 @@ async fn irregular_chunk_boundaries_survive_the_full_stack() {
             sampling: llmrace::provider::Sampling::default(),
             messages: &[],
             tool: None,
+            tool_definitions: &[],
         },
     )
     .await
@@ -716,6 +717,7 @@ async fn azure_style_auth_sends_api_key_header_not_bearer() {
             sampling: llmrace::provider::Sampling::default(),
             messages: &[],
             tool: None,
+            tool_definitions: &[],
         },
     )
     .await
@@ -833,6 +835,7 @@ async fn gpt5_models_send_max_completion_tokens() {
                 sampling: llmrace::provider::Sampling::default(),
                 messages: &[],
                 tool: None,
+                tool_definitions: &[],
             },
         )
         .await
@@ -1192,6 +1195,7 @@ async fn ollama_native_ndjson_streams_thinking_tokens_usage_and_server_total_ms(
             sampling: llmrace::provider::Sampling::default(),
             messages: &[],
             tool: None,
+            tool_definitions: &[],
         },
     )
     .await
@@ -1326,6 +1330,7 @@ async fn ollama_native_ndjson_truncation_and_error_frames_fail() {
         sampling: llmrace::provider::Sampling::default(),
         messages: &[],
         tool: None,
+        tool_definitions: &[],
     };
 
     // (a) Truncated stream -> Error::Protocol.
@@ -1507,6 +1512,7 @@ async fn custom_headers_and_api_key_auth_reach_completion_and_list_models() {
             sampling: llmrace::provider::Sampling::default(),
             messages: &[],
             tool: None,
+            tool_definitions: &[],
         },
     )
     .await
