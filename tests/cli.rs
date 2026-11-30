@@ -2649,3 +2649,502 @@ fn judge_and_multi_tool_cli_reject_invalid_inputs() {
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn slo_gate_passes_and_fails_with_json_junit_sarif_and_profile_overlay() {
+    let dir = unique_temp_dir("slo-gate");
+
+    // 1. Passing SLO emits empty slo_breaches array and 0 SARIF slo-breach results.
+    let pass_out = dir.join("pass.md");
+    let pass = Command::new(env!("CARGO_BIN_EXE_llmrace"))
+        .current_dir(&dir)
+        .args([
+            "mock",
+            "--no-tui",
+            "-n",
+            "2",
+            "--warmup",
+            "0",
+            "--slo",
+            "max_ttfb_p95_ms=5000,max_error_rate=0.05",
+            "--json",
+            "--junit",
+            "--sarif",
+            "--out",
+            pass_out.to_str().expect("utf8 path"),
+        ])
+        .output()
+        .expect("run passing slo gate");
+    assert!(
+        pass.status.success(),
+        "expected SLO pass, stdout={}, stderr={}",
+        String::from_utf8_lossy(&pass.stdout),
+        String::from_utf8_lossy(&pass.stderr)
+    );
+    let pass_json: serde_json::Value = serde_json::from_str(
+        &std::fs::read_to_string(dir.join("pass.json")).expect("read pass.json"),
+    )
+    .expect("parse pass.json");
+    assert_eq!(pass_json["slo_breaches"], serde_json::json!([]));
+    let pass_sarif: serde_json::Value = serde_json::from_str(
+        &std::fs::read_to_string(dir.join("pass.sarif")).expect("read pass.sarif"),
+    )
+    .expect("parse pass.sarif");
+    let pass_slo_results = pass_sarif["runs"][0]["results"]
+        .as_array()
+        .expect("sarif results array")
+        .iter()
+        .filter(|r| r["ruleId"] == "llmrace/slo-breach")
+        .count();
+    assert_eq!(
+        pass_slo_results, 0,
+        "unexpected SARIF slo-breach: {pass_sarif}"
+    );
+    let pass_xml = std::fs::read_to_string(dir.join("pass.xml")).expect("read pass.xml");
+    assert!(
+        !pass_xml.contains("<testsuite name=\"slo\""),
+        "passing SLO must not emit failing slo suite: {pass_xml}"
+    );
+
+    // 2. Failing SLO exits 1 with JSON slo_breaches, SARIF rule + result, and JUnit slo suite.
+    let fail_out = dir.join("fail.md");
+    let fail = Command::new(env!("CARGO_BIN_EXE_llmrace"))
+        .current_dir(&dir)
+        .args([
+            "mock",
+            "--no-tui",
+            "-n",
+            "2",
+            "--warmup",
+            "0",
+            "--slo",
+            "min_goodput_tps=999999",
+            "--json",
+            "--junit",
+            "--sarif",
+            "--out",
+            fail_out.to_str().expect("utf8 path"),
+        ])
+        .output()
+        .expect("run failing slo gate");
+    assert_eq!(
+        fail.status.code(),
+        Some(1),
+        "expected exit 1 on SLO breach, stdout={}, stderr={}",
+        String::from_utf8_lossy(&fail.stdout),
+        String::from_utf8_lossy(&fail.stderr)
+    );
+    let fail_json: serde_json::Value = serde_json::from_str(
+        &std::fs::read_to_string(dir.join("fail.json")).expect("read fail.json"),
+    )
+    .expect("parse fail.json");
+    let breaches = fail_json["slo_breaches"]
+        .as_array()
+        .expect("slo_breaches array");
+    assert!(!breaches.is_empty(), "expected non-empty slo_breaches");
+    assert_eq!(breaches[0]["metric"], "min_goodput_tps");
+
+    let fail_sarif: serde_json::Value = serde_json::from_str(
+        &std::fs::read_to_string(dir.join("fail.sarif")).expect("read fail.sarif"),
+    )
+    .expect("parse fail.sarif");
+    let rules = fail_sarif["runs"][0]["tool"]["driver"]["rules"]
+        .as_array()
+        .expect("sarif driver rules");
+    assert!(
+        rules.iter().any(|r| r["id"] == "llmrace/slo-breach"),
+        "missing llmrace/slo-breach rule in driver.rules: {rules:?}"
+    );
+    let results = fail_sarif["runs"][0]["results"]
+        .as_array()
+        .expect("sarif results");
+    assert!(
+        results.iter().any(|r| r["ruleId"] == "llmrace/slo-breach"),
+        "missing llmrace/slo-breach result: {results:?}"
+    );
+
+    let fail_xml = std::fs::read_to_string(dir.join("fail.xml")).expect("read fail.xml");
+    assert!(
+        fail_xml.contains("<testsuite name=\"slo\""),
+        "missing slo testsuite in JUnit XML: {fail_xml}"
+    );
+    assert!(
+        fail_xml.contains("<failure "),
+        "missing failure element in JUnit XML: {fail_xml}"
+    );
+
+    // 3. min_task_pass_rate on a plain (no-task) run fails closed with "unavailable".
+    let unavail_out = dir.join("unavail.json");
+    let unavail = Command::new(env!("CARGO_BIN_EXE_llmrace"))
+        .current_dir(&dir)
+        .args([
+            "mock",
+            "--no-tui",
+            "-n",
+            "1",
+            "--warmup",
+            "0",
+            "--slo",
+            "min_task_pass_rate=0.95",
+            "--json",
+            "--out",
+            unavail_out.to_str().expect("utf8 path"),
+        ])
+        .output()
+        .expect("run unavailable task slo");
+    assert_eq!(
+        unavail.status.code(),
+        Some(1),
+        "expected fail-closed exit 1 for unavailable task rate"
+    );
+    let unavail_json: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(&unavail_out).expect("read unavail.json"))
+            .expect("parse unavail.json");
+    let unavail_detail = unavail_json["slo_breaches"][0]["detail"]
+        .as_str()
+        .expect("breach detail");
+    assert!(
+        unavail_detail.to_ascii_lowercase().contains("unavailable"),
+        "expected 'unavailable' in breach detail, got: {unavail_detail}"
+    );
+
+    // 4. [profiles.ci.slo] in llmrace.toml merged and overridden field-by-field by CLI --slo.
+    std::fs::write(
+        dir.join("llmrace.toml"),
+        r#"[profiles.ci]
+providers = ["mock"]
+runs = 1
+warmup = 0
+
+[profiles.ci.slo]
+max_ttfb_p95_ms = 5000
+min_goodput_tps = 999999
+"#,
+    )
+    .expect("write llmrace.toml");
+
+    // Without CLI override, profile's impossible min_goodput_tps fails.
+    let prof_fail = Command::new(env!("CARGO_BIN_EXE_llmrace"))
+        .current_dir(&dir)
+        .args([
+            "--profile",
+            "ci",
+            "--no-tui",
+            "--json",
+            "--out",
+            dir.join("prof_fail.json").to_str().expect("utf8 path"),
+        ])
+        .output()
+        .expect("run profile slo fail");
+    assert_eq!(prof_fail.status.code(), Some(1));
+
+    // Overriding min_goodput_tps via CLI relaxes it while keeping max_ttfb_p95_ms from profile -> passes!
+    let prof_override_ok = Command::new(env!("CARGO_BIN_EXE_llmrace"))
+        .current_dir(&dir)
+        .args([
+            "--profile",
+            "ci",
+            "--no-tui",
+            "--slo",
+            "min_goodput_tps=1",
+            "--json",
+            "--out",
+            dir.join("prof_ok.json").to_str().expect("utf8 path"),
+        ])
+        .output()
+        .expect("run profile slo override pass");
+    assert!(
+        prof_override_ok.status.success(),
+        "expected CLI overlay pass, stderr={}",
+        String::from_utf8_lossy(&prof_override_ok.stderr)
+    );
+    let prof_ok_json: serde_json::Value = serde_json::from_str(
+        &std::fs::read_to_string(dir.join("prof_ok.json")).expect("read prof_ok.json"),
+    )
+    .expect("parse prof_ok.json");
+    assert_eq!(prof_ok_json["slo_breaches"], serde_json::json!([]));
+
+    // Overriding max_ttfb_p95_ms to 0 while keeping min_goodput_tps=999999 from profile -> both breach!
+    let prof_both_out = dir.join("prof_both.json");
+    let prof_both = Command::new(env!("CARGO_BIN_EXE_llmrace"))
+        .current_dir(&dir)
+        .args([
+            "--profile",
+            "ci",
+            "--no-tui",
+            "--slo",
+            "max_ttfb_p95_ms=0",
+            "--json",
+            "--out",
+            prof_both_out.to_str().expect("utf8 path"),
+        ])
+        .output()
+        .expect("run profile slo both breach");
+    assert_eq!(prof_both.status.code(), Some(1));
+    let prof_both_json: serde_json::Value = serde_json::from_str(
+        &std::fs::read_to_string(&prof_both_out).expect("read prof_both.json"),
+    )
+    .expect("parse prof_both.json");
+    let metrics: Vec<&str> = prof_both_json["slo_breaches"]
+        .as_array()
+        .expect("slo_breaches array")
+        .iter()
+        .filter_map(|b| b["metric"].as_str())
+        .collect();
+    assert!(
+        metrics.contains(&"max_ttfb_p95_ms") && metrics.contains(&"min_goodput_tps"),
+        "expected merged profile + CLI breaches, got: {metrics:?}"
+    );
+
+    // 5. --suite rejects both CLI --slo and profile.slo (never silently drops SLO).
+    let suite_path = dir.join("suite.toml");
+    std::fs::write(
+        &suite_path,
+        r#"
+[[races]]
+name = "quick"
+prompt = "hello"
+runs = 1
+"#,
+    )
+    .expect("write suite.toml");
+    let suite_str = suite_path.to_str().expect("utf8 suite path");
+    for args in [
+        vec![
+            "mock",
+            "--no-tui",
+            "--suite",
+            suite_str,
+            "--slo",
+            "min_goodput_tps=999999",
+        ],
+        vec!["--profile", "ci", "--no-tui", "--suite", suite_str],
+    ] {
+        let out = Command::new(env!("CARGO_BIN_EXE_llmrace"))
+            .current_dir(&dir)
+            .args(&args)
+            .output()
+            .expect("spawn --suite with slo");
+        assert!(
+            !out.status.success(),
+            "expected failure for --suite + slo args {args:?}"
+        );
+    }
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn split_job_compare_gate_emits_artifacts_and_rejects_invalid_invocations() {
+    let dir = unique_temp_dir("split-compare-gate");
+
+    let a_path = dir.join("a.json");
+    let b_ok_path = dir.join("b_ok.json");
+    let b_reg_path = dir.join("b_reg.json");
+    let b_mismatch_path = dir.join("b_mismatch.json");
+
+    // Generate a real baseline report with mock provider.
+    let gen = Command::new(env!("CARGO_BIN_EXE_llmrace"))
+        .current_dir(&dir)
+        .args([
+            "mock",
+            "--no-tui",
+            "-n",
+            "2",
+            "--warmup",
+            "0",
+            "--json",
+            "--out",
+            a_path.to_str().expect("utf8 path"),
+        ])
+        .output()
+        .expect("generate a.json");
+    assert!(gen.status.success(), "generate a.json failed");
+
+    let a_raw = std::fs::read_to_string(&a_path).expect("read a.json");
+    std::fs::write(&b_ok_path, &a_raw).expect("write b_ok.json");
+
+    // Construct a regressed current report (5x slower latency and TTFB).
+    let mut reg_doc: serde_json::Value = serde_json::from_str(&a_raw).expect("parse a.json");
+    let prov = &mut reg_doc["providers"][0];
+    let orig_total = prov["mean_total_ms"].as_f64().unwrap_or(50.0).max(10.0);
+    let orig_p95 = prov["p95_total_ms"].as_f64().unwrap_or(50.0).max(10.0);
+    let orig_ttfb = prov["mean_ttfb_ms"].as_f64().unwrap_or(10.0).max(5.0);
+    prov["mean_total_ms"] = serde_json::json!(orig_total * 5.0);
+    prov["p95_total_ms"] = serde_json::json!(orig_p95 * 5.0);
+    prov["mean_ttfb_ms"] = serde_json::json!(orig_ttfb * 5.0);
+    prov["mean_tokens_per_sec"] = serde_json::json!(1.0);
+    if let Some(runs) = prov["runs"].as_array_mut() {
+        for r in runs {
+            r["total_ms"] = serde_json::json!(orig_total * 5.0);
+            r["ttfb_ms"] = serde_json::json!(orig_ttfb * 5.0);
+        }
+    }
+    std::fs::write(
+        &b_reg_path,
+        serde_json::to_string_pretty(&reg_doc).expect("serialize b_reg"),
+    )
+    .expect("write b_reg.json");
+
+    // Construct a request-mismatched current report.
+    let mut mismatch_doc: serde_json::Value = serde_json::from_str(&a_raw).expect("parse a.json");
+    mismatch_doc["request_sha256"] = serde_json::json!("0".repeat(64));
+    std::fs::write(
+        &b_mismatch_path,
+        serde_json::to_string_pretty(&mismatch_doc).expect("serialize b_mismatch"),
+    )
+    .expect("write b_mismatch.json");
+
+    // 1. Non-regressed --compare --gate exits 0 and emits JSON, JUnit (tests=1 failures=0), SARIF (0 results).
+    let pass_out = dir.join("cmp_pass.json");
+    let cmp_pass = Command::new(env!("CARGO_BIN_EXE_llmrace"))
+        .current_dir(&dir)
+        .args([
+            "--compare",
+            &format!("{},{}", a_path.display(), b_ok_path.display()),
+            "--gate",
+            "--json",
+            "--junit",
+            "--sarif",
+            "--out",
+            pass_out.to_str().expect("utf8 path"),
+        ])
+        .output()
+        .expect("run passing compare gate");
+    assert!(
+        cmp_pass.status.success(),
+        "expected exit 0, stdout={}, stderr={}",
+        String::from_utf8_lossy(&cmp_pass.stdout),
+        String::from_utf8_lossy(&cmp_pass.stderr)
+    );
+    let pass_json: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(&pass_out).expect("read cmp_pass.json"))
+            .expect("parse cmp_pass.json");
+    assert_eq!(pass_json["gate_failed"], serde_json::json!(false));
+    assert_eq!(pass_json["request_mismatch"], serde_json::json!(false));
+    let pass_xml = std::fs::read_to_string(dir.join("cmp_pass.xml")).expect("read cmp_pass.xml");
+    assert!(
+        pass_xml.contains("tests=\"1\" failures=\"0\""),
+        "expected passing single-case junit: {pass_xml}"
+    );
+    assert!(
+        pass_xml.contains("regression gate"),
+        "expected 'regression gate' testcase: {pass_xml}"
+    );
+    let pass_sarif: serde_json::Value = serde_json::from_str(
+        &std::fs::read_to_string(dir.join("cmp_pass.sarif")).expect("read cmp_pass.sarif"),
+    )
+    .expect("parse cmp_pass.sarif");
+    assert_eq!(
+        pass_sarif["runs"][0]["results"]
+            .as_array()
+            .expect("sarif results")
+            .len(),
+        0
+    );
+
+    // 2. Regressed current report exits 1 with gate_failed=true, JUnit failure, SARIF llmrace/regression.
+    let reg_out = dir.join("cmp_reg.json");
+    let cmp_reg = Command::new(env!("CARGO_BIN_EXE_llmrace"))
+        .current_dir(&dir)
+        .args([
+            "--compare",
+            &format!("{},{}", a_path.display(), b_reg_path.display()),
+            "--gate",
+            "--json",
+            "--junit",
+            "--sarif",
+            "--out",
+            reg_out.to_str().expect("utf8 path"),
+        ])
+        .output()
+        .expect("run regressed compare gate");
+    assert_eq!(
+        cmp_reg.status.code(),
+        Some(1),
+        "expected exit 1 on regression"
+    );
+    let reg_json: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(&reg_out).expect("read cmp_reg.json"))
+            .expect("parse cmp_reg.json");
+    assert_eq!(reg_json["gate_failed"], serde_json::json!(true));
+    let reg_xml = std::fs::read_to_string(dir.join("cmp_reg.xml")).expect("read cmp_reg.xml");
+    assert!(
+        reg_xml.contains("<failure "),
+        "expected JUnit failure for regression: {reg_xml}"
+    );
+    let reg_sarif: serde_json::Value = serde_json::from_str(
+        &std::fs::read_to_string(dir.join("cmp_reg.sarif")).expect("read cmp_reg.sarif"),
+    )
+    .expect("parse cmp_reg.sarif");
+    assert!(
+        reg_sarif["runs"][0]["results"]
+            .as_array()
+            .expect("sarif results")
+            .iter()
+            .any(|r| r["ruleId"] == "llmrace/regression"),
+        "expected llmrace/regression SARIF result: {reg_sarif}"
+    );
+
+    // 3. Request-mismatched report exits 1 with request_mismatch=true.
+    let mm_out = dir.join("cmp_mismatch.json");
+    let cmp_mm = Command::new(env!("CARGO_BIN_EXE_llmrace"))
+        .current_dir(&dir)
+        .args([
+            "--compare",
+            &format!("{},{}", a_path.display(), b_mismatch_path.display()),
+            "--gate",
+            "--json",
+            "--out",
+            mm_out.to_str().expect("utf8 path"),
+        ])
+        .output()
+        .expect("run request-mismatch compare gate");
+    assert_eq!(
+        cmp_mm.status.code(),
+        Some(1),
+        "expected exit 1 on request mismatch"
+    );
+    let mm_json: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(&mm_out).expect("read cmp_mismatch.json"))
+            .expect("parse cmp_mismatch.json");
+    assert_eq!(mm_json["gate_failed"], serde_json::json!(true));
+    assert_eq!(mm_json["request_mismatch"], serde_json::json!(true));
+
+    // 4. Reject invalid invocations.
+    let pair = format!("{},{}", a_path.display(), b_ok_path.display());
+    let triple = format!(
+        "{},{},{}",
+        a_path.display(),
+        b_ok_path.display(),
+        b_reg_path.display()
+    );
+    let a_str = a_path.to_str().expect("utf8 path");
+    let invalid_cases: &[(&str, &[&str])] = &[
+        ("--gate without --compare", &["mock", "--no-tui", "--gate"]),
+        ("--compare with 3 paths", &["--compare", &triple]),
+        (
+            "--slo combined with --compare",
+            &["--slo", "max_error_rate=0.1", "--compare", &pair],
+        ),
+        (
+            "--compare overwriting input report",
+            &["--compare", &pair, "--gate", "--json", "--out", a_str],
+        ),
+    ];
+    for (label, args) in invalid_cases {
+        let out = Command::new(env!("CARGO_BIN_EXE_llmrace"))
+            .current_dir(&dir)
+            .args(*args)
+            .output()
+            .expect("spawn invalid compare invocation");
+        assert!(
+            !out.status.success(),
+            "expected failure for {label}, stdout={}, stderr={}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
