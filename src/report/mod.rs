@@ -213,6 +213,12 @@ pub fn sampling_inline(sampling: &crate::provider::Sampling) -> Option<String> {
             crate::provider::JsonOutput::Schema(_) => "json schema".to_string(),
         });
     }
+    if let Some(effort) = sampling.reasoning_effort {
+        parts.push(format!("reasoning {}", effort.as_str()));
+    }
+    if let Some(budget) = sampling.thinking_budget {
+        parts.push(format!("thinking_budget {budget}"));
+    }
     Some(parts.join(", "))
 }
 
@@ -280,4 +286,38 @@ pub fn csv(summaries: &[LaneSummary]) -> String {
         }
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::provider::{ReasoningEffort, Sampling};
+
+    #[test]
+    fn sampling_inline_formats_reasoning_effort_and_thinking_budget() {
+        assert_eq!(sampling_inline(&Sampling::default()), None);
+        assert_eq!(
+            sampling_inline(&Sampling {
+                reasoning_effort: Some(ReasoningEffort::Off),
+                ..Sampling::default()
+            }),
+            Some("reasoning off".to_string())
+        );
+        assert_eq!(
+            sampling_inline(&Sampling {
+                thinking_budget: Some(0),
+                ..Sampling::default()
+            }),
+            Some("thinking_budget 0".to_string())
+        );
+        assert_eq!(
+            sampling_inline(&Sampling {
+                temperature: Some(0.0),
+                reasoning_effort: Some(ReasoningEffort::High),
+                thinking_budget: Some(4096),
+                ..Sampling::default()
+            }),
+            Some("temperature 0, reasoning high, thinking_budget 4096".to_string())
+        );
+    }
 }
