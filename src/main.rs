@@ -365,6 +365,27 @@ pub(crate) struct Cli {
     #[arg(help_heading = "Prompt shaping", long, num_args = 0..=1, default_missing_value = "weather", conflicts_with = "sweep")]
     tools: Option<String>,
 
+    /// LLM judge provider for post-race response grading (`provider` or
+    /// `provider=model`, e.g. `openai=gpt-4o-mini`, `ollama=llama3.2:1b`, or
+    /// `mock`). Requires `--rubric` or per-prompt workload rubrics.
+    #[arg(
+        help_heading = "Evaluation",
+        long,
+        value_name = "PROVIDER[=MODEL]",
+        conflicts_with_all = ["ramp", "ramp_rps", "watch"]
+    )]
+    judge: Option<String>,
+
+    /// Grading rubric evaluated by `--judge` (single-prompt or fallback for
+    /// workload prompts without their own `rubric`, max 8192 bytes).
+    #[arg(
+        help_heading = "Evaluation",
+        long,
+        value_name = "TEXT",
+        conflicts_with_all = ["ramp", "ramp_rps", "watch"]
+    )]
+    rubric: Option<String>,
+
     /// Push race metrics to a Prometheus pushgateway job URL after the race.
     #[arg(help_heading = "History & monitoring", long)]
     push_gateway: Option<String>,
@@ -748,7 +769,7 @@ pub(crate) fn build_run_config(
 ) -> Result<RunConfig> {
     let discovered = match config {
         Some(_) => None,
-        None if !cli.providers.is_empty() || cli.sweep.is_some() => {
+        None if !cli.providers.is_empty() || cli.sweep.is_some() || cli.judge.is_some() => {
             Some(llmrace::config::Config::discover().with_context(|| "loading llmrace.toml")?)
         }
         None => None,
@@ -777,6 +798,30 @@ pub(crate) fn build_run_config(
         Some(path) => llmrace::workload::load(std::path::Path::new(path))
             .map_err(|e| anyhow::anyhow!("{e}"))?,
         None => Vec::new(),
+    };
+    if let Some(rubric) = &cli.rubric {
+        llmrace::judge::validate_rubric(rubric)
+            .map_err(|msg| anyhow::anyhow!("invalid --rubric: {msg}"))?;
+    }
+    let any_rubric = cli.rubric.is_some() || workload.iter().any(|w| w.rubric.is_some());
+    if (cli.judge.is_some() || any_rubric)
+        && (cli.ramp.is_some() || cli.ramp_rps.is_some() || cli.watch)
+    {
+        anyhow::bail!("--judge / --rubric cannot be combined with --ramp, --ramp-rps, or --watch");
+    }
+    if any_rubric && cli.judge.is_none() {
+        anyhow::bail!("rubric requires --judge <provider[=model]>");
+    }
+    if cli.judge.is_some() && !any_rubric {
+        anyhow::bail!("--judge requires --rubric <TEXT> or a workload with per-prompt rubrics");
+    }
+    let judge = match &cli.judge {
+        Some(raw) => Some(resolve_judge_arg(raw, effective_config)?),
+        None => None,
+    };
+    let (judge_provider, judge_model) = match &judge {
+        Some(j) => (Some(j.spec.id.to_string()), Some(j.model.clone())),
+        None => (None, None),
     };
     let prompt_label = if let Some(path) = &cli.workload {
         format!("workload {path} ({} prompts)", workload.len())
@@ -814,13 +859,22 @@ pub(crate) fn build_run_config(
         warmup_mode: cli.warmup_mode(),
         arrival_mode,
         max_in_flight,
+        rubric: cli.rubric,
+        judge_provider,
+        judge_model,
     };
     bench
         .validate_arrival()
         .map_err(|msg| anyhow::anyhow!("{msg}"))?;
+    let pool_size = bench
+        .effective_pool_size()
+        .max(judge.as_ref().map_or(1, |j| j.concurrency));
+    let client_timeout_secs = cli
+        .timeout
+        .max(judge.as_ref().map_or(0, |j| j.timeout_secs));
     let client = llmrace::provider::benchmark_client(
-        std::time::Duration::from_secs(cli.timeout),
-        bench.effective_pool_size(),
+        std::time::Duration::from_secs(client_timeout_secs),
+        pool_size,
     )?;
     let weights = match &cli.weights {
         Some(spec) => llmrace::score::Weights::parse(spec)
@@ -870,6 +924,7 @@ pub(crate) fn build_run_config(
         watch: cli.watch,
         every_secs: cli.every,
         alert_rounds: cli.alert_rounds.max(1),
+        judge,
     })
 }
 
@@ -922,6 +977,26 @@ pub(crate) fn resolve_provider_arg(
         }
     }
     ProviderSpec::parse(arg).with_context(|| format!("unknown provider '{arg}' (try --list)"))
+}
+
+fn resolve_judge_arg(
+    raw: &str,
+    config: Option<&llmrace::config::Config>,
+) -> Result<llmrace::judge::JudgeConfig> {
+    let (prov, model_opt) =
+        llmrace::judge::parse_judge_spec(raw).map_err(|msg| anyhow::anyhow!("{msg}"))?;
+    let normalized = match model_opt {
+        Some(m) => format!("{prov}={m}"),
+        None => prov.to_string(),
+    };
+    let spec = resolve_provider_arg(&normalized, config)?;
+    let model = spec.default_model.to_string();
+    let judge = llmrace::judge::JudgeConfig::new(spec, model);
+    judge.validate().map_err(|e| anyhow::anyhow!("{e}"))?;
+    judge
+        .check_available()
+        .map_err(|e| anyhow::anyhow!("{e}"))?;
+    Ok(judge)
 }
 
 fn resolve_providers(
@@ -1120,6 +1195,16 @@ fn apply_profile_fields(
     if !explicit("weights") {
         if let Some(v) = &profile.weights {
             cli.weights = Some(v.clone());
+        }
+    }
+    if !explicit("judge") {
+        if let Some(v) = &profile.judge {
+            cli.judge = Some(v.clone());
+        }
+    }
+    if !explicit("rubric") {
+        if let Some(v) = &profile.rubric {
+            cli.rubric = Some(v.clone());
         }
     }
 }
@@ -1598,5 +1683,113 @@ mod tests {
         let (bad_mif, _) =
             parse_with_explicit(&["llmrace", "--rps", "5", "--max-in-flight", "0", "mock"]);
         assert!(resolve_arrival_from_cli(&bad_mif).is_err());
+    }
+
+    #[test]
+    fn cli_judge_and_rubric_parsing_profile_merging_and_validation() {
+        let parse_with_explicit = |args: &[&str]| {
+            let matches = <Cli as clap::CommandFactory>::command()
+                .try_get_matches_from(args)
+                .unwrap();
+            let cli = <Cli as clap::FromArgMatches>::from_arg_matches(&matches).unwrap();
+            (cli, matches)
+        };
+
+        // 1. Valid --judge mock + --rubric builds RunConfig and stamps BenchConfig.
+        let (cli, _) = parse_with_explicit(&[
+            "llmrace",
+            "mock",
+            "--judge",
+            "mock=mock-default",
+            "--rubric",
+            "Response must be concise.",
+        ]);
+        let run_cfg = build_run_config(cli, None).unwrap();
+        let judge = run_cfg.judge.as_ref().expect("judge must be configured");
+        assert_eq!(judge.spec.id.as_ref(), "mock");
+        assert_eq!(judge.model, "mock-default");
+        assert_eq!(run_cfg.bench.judge_provider.as_deref(), Some("mock"));
+        assert_eq!(run_cfg.bench.judge_model.as_deref(), Some("mock-default"));
+        assert_eq!(
+            run_cfg.bench.rubric.as_deref(),
+            Some("Response must be concise.")
+        );
+
+        // 2. Colon-containing model IDs (ollama=llama3.2:1b) resolve cleanly.
+        let ollama_judge = resolve_judge_arg("ollama=llama3.2:1b", None).unwrap();
+        assert_eq!(ollama_judge.spec.id.as_ref(), "ollama");
+        assert_eq!(ollama_judge.model, "llama3.2:1b");
+
+        // 3. Custom [providers.<name>] in llmrace.toml resolves for --judge.
+        let custom_cfg = llmrace::config::Config::from_toml_str(
+            r#"
+            [providers.local-judge]
+            endpoint = "http://localhost:8000/v1/chat/completions"
+            model = "qwen3:8b"
+            "#,
+        )
+        .unwrap();
+        let custom_default = resolve_judge_arg("local-judge", Some(&custom_cfg)).unwrap();
+        assert_eq!(custom_default.spec.id.as_ref(), "local-judge");
+        assert_eq!(custom_default.model, "qwen3:8b");
+        let custom_override =
+            resolve_judge_arg("local-judge=qwen3:32b", Some(&custom_cfg)).unwrap();
+        assert_eq!(custom_override.spec.id.as_ref(), "local-judge");
+        assert_eq!(custom_override.model, "qwen3:32b");
+
+        // 4. Profile merging applies judge/rubric unless overridden on CLI.
+        let profile = llmrace::config::Profile {
+            judge: Some("mock".into()),
+            rubric: Some("Profile rubric.".into()),
+            ..Default::default()
+        };
+        let (mut cli, matches) = parse_with_explicit(&["llmrace", "mock"]);
+        let explicit =
+            |id: &str| matches.value_source(id) == Some(clap::parser::ValueSource::CommandLine);
+        apply_profile_fields(&mut cli, &profile, &explicit);
+        assert_eq!(cli.judge.as_deref(), Some("mock"));
+        assert_eq!(cli.rubric.as_deref(), Some("Profile rubric."));
+
+        let (mut cli_override, matches) = parse_with_explicit(&[
+            "llmrace",
+            "mock",
+            "--judge",
+            "mock=mock-fail",
+            "--rubric",
+            "CLI rubric.",
+        ]);
+        let explicit =
+            |id: &str| matches.value_source(id) == Some(clap::parser::ValueSource::CommandLine);
+        apply_profile_fields(&mut cli_override, &profile, &explicit);
+        assert_eq!(cli_override.judge.as_deref(), Some("mock=mock-fail"));
+        assert_eq!(cli_override.rubric.as_deref(), Some("CLI rubric."));
+
+        // 5. Mispaired --judge without --rubric and --rubric without --judge fail cleanly.
+        let (judge_only, _) = parse_with_explicit(&["llmrace", "mock", "--judge", "mock"]);
+        let err = build_run_config(judge_only, None).unwrap_err().to_string();
+        assert!(err.contains("--rubric"), "{err}");
+
+        let (rubric_only, _) =
+            parse_with_explicit(&["llmrace", "mock", "--rubric", "Must be accurate."]);
+        let err = build_run_config(rubric_only, None).unwrap_err().to_string();
+        assert!(err.contains("--judge"), "{err}");
+
+        // 6. Malformed --judge and invalid --rubric are rejected.
+        for bad_judge in [
+            "",
+            "   ",
+            "openai=",
+            "=gpt-4o-mini",
+            "unknown-prov",
+            "mock\n",
+        ] {
+            assert!(
+                resolve_judge_arg(bad_judge, None).is_err(),
+                "must reject invalid --judge '{bad_judge}'"
+            );
+        }
+        let (blank_rubric, _) =
+            parse_with_explicit(&["llmrace", "mock", "--judge", "mock", "--rubric", "   "]);
+        assert!(build_run_config(blank_rubric, None).is_err());
     }
 }
