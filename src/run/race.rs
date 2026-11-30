@@ -31,13 +31,26 @@ pub(crate) async fn run_race_with_stop(
     stop: Arc<AtomicBool>,
 ) -> Result<(i32, Vec<LaneSummary>)> {
     if !cfg.quiet {
+        let load_label = if let Some(rps) = cfg.bench.arrival_mode.target_rps() {
+            format!(
+                "{} {rps} rps (max-in-flight {})",
+                cfg.bench.arrival_mode.kind_name(),
+                cfg.bench.effective_max_in_flight()
+            )
+        } else {
+            format!("c={}", cfg.bench.concurrency)
+        };
+        let rounds_desc = match cfg.bench.duration_secs {
+            Some(secs) => format!("{secs}s"),
+            None => format!("{} rounds", cfg.bench.runs),
+        };
         cfg.status(format!(
-            "\u{1f3c1} llmrace v{} — {} providers × {} rounds ({} warmup, c={})",
+            "\u{1f3c1} llmrace v{} — {} providers × {} ({} warmup, {})",
             env!("CARGO_PKG_VERSION"),
             cfg.providers.len(),
-            cfg.bench.runs,
+            rounds_desc,
             cfg.bench.warmup,
-            cfg.bench.concurrency
+            load_label,
         ));
         cfg.status(format!(
             "   prompt: \"{}\"\n",
