@@ -116,6 +116,7 @@ impl RequestOutcome {
     #[must_use]
     pub fn effective_ttfb_ms(&self) -> Option<f64> {
         self.metrics()
+            .filter(|m| self.elapsed_ms.is_finite() && m.total_ms.is_finite())
             .map(|m| m.ttfb_ms + (self.elapsed_ms - m.total_ms).max(0.0))
             .filter(|v| v.is_finite() && *v >= 0.0)
     }
@@ -182,6 +183,100 @@ pub enum WarmupMode {
     ConnectionProbe,
 }
 
+/// How requests are dispatched across a benchmark lane.
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub enum ArrivalMode {
+    /// Closed-loop dispatch (the default): each round launches `concurrency`
+    /// requests after the previous round completes.
+    #[default]
+    ClosedLoop,
+    /// Open-loop dispatch at a fixed request rate (requests per second).
+    ConstantRps(f64),
+    /// Open-loop dispatch following a Poisson process with exponentially
+    /// distributed inter-arrival gaps at the given mean rate (requests per
+    /// second).
+    PoissonRps(f64),
+}
+
+impl ArrivalMode {
+    /// Minimum allowed target arrival rate in requests per second.
+    pub const MIN_RPS: f64 = 0.01;
+    /// Maximum allowed target arrival rate in requests per second.
+    pub const MAX_RPS: f64 = 10_000.0;
+    /// Default cap on simultaneous in-flight requests in open-loop mode.
+    pub const DEFAULT_MAX_IN_FLIGHT: usize = 64;
+    /// Maximum allowed cap on simultaneous in-flight requests in open-loop mode.
+    pub const MAX_IN_FLIGHT: usize = 1024;
+
+    /// Returns `true` when requests are dispatched on an open-loop arrival schedule.
+    #[must_use]
+    pub fn is_open_loop(self) -> bool {
+        !matches!(self, Self::ClosedLoop)
+    }
+
+    /// Target arrival rate in requests per second, or `None` in closed-loop mode.
+    #[must_use]
+    pub fn target_rps(self) -> Option<f64> {
+        match self {
+            Self::ClosedLoop => None,
+            Self::ConstantRps(rps) | Self::PoissonRps(rps) => Some(rps),
+        }
+    }
+
+    /// Stable machine-readable name (`"closed_loop"`, `"constant"`, or `"poisson"`).
+    #[must_use]
+    pub fn kind_name(self) -> &'static str {
+        match self {
+            Self::ClosedLoop => "closed_loop",
+            Self::ConstantRps(_) => "constant",
+            Self::PoissonRps(_) => "poisson",
+        }
+    }
+
+    /// Validates that any open-loop target rate is finite and within
+    /// [`Self::MIN_RPS`]`..=`[`Self::MAX_RPS`].
+    pub fn checked(self) -> std::result::Result<Self, String> {
+        match self {
+            Self::ClosedLoop => Ok(self),
+            Self::ConstantRps(r) | Self::PoissonRps(r) => {
+                if r.is_finite() && (Self::MIN_RPS..=Self::MAX_RPS).contains(&r) {
+                    Ok(self)
+                } else {
+                    Err(format!(
+                        "invalid arrival rate {r}: must be finite and within {}..={} RPS",
+                        Self::MIN_RPS,
+                        Self::MAX_RPS
+                    ))
+                }
+            }
+        }
+    }
+
+    /// Validates that `n` is within `1..=`[`Self::MAX_IN_FLIGHT`].
+    pub fn check_max_in_flight(n: usize) -> std::result::Result<usize, String> {
+        if (1..=Self::MAX_IN_FLIGHT).contains(&n) {
+            Ok(n)
+        } else {
+            Err(format!(
+                "invalid max_in_flight {n}: must be within 1..={}",
+                Self::MAX_IN_FLIGHT
+            ))
+        }
+    }
+
+    /// Constructs and validates an open-loop [`ArrivalMode`] from an optional
+    /// kind (`"constant"` or `"poisson"`, defaulting to `"constant"`) and rate.
+    pub fn from_kind_and_rps(kind: Option<&str>, rps: f64) -> std::result::Result<Self, String> {
+        match kind {
+            None | Some("constant") => Self::ConstantRps(rps).checked(),
+            Some("poisson") => Self::PoissonRps(rps).checked(),
+            Some(other) => Err(format!(
+                "invalid arrival mode {other:?}: expected \"constant\" or \"poisson\""
+            )),
+        }
+    }
+}
+
 /// Tuning parameters of one benchmark lane.
 #[derive(Debug, Clone)]
 pub struct BenchConfig {
@@ -226,6 +321,56 @@ pub struct BenchConfig {
     pub price_book: Option<crate::cost::PriceBook>,
     /// What a warmup round sends.
     pub warmup_mode: WarmupMode,
+    /// Request arrival schedule (closed-loop by default, or open-loop constant/Poisson RPS).
+    pub arrival_mode: ArrivalMode,
+    /// Maximum simultaneous in-flight requests in open-loop arrival mode.
+    /// Defaults to [`ArrivalMode::DEFAULT_MAX_IN_FLIGHT`] when `None`.
+    pub max_in_flight: Option<usize>,
+}
+
+impl BenchConfig {
+    /// Resolved open-loop in-flight request cap, defaulting to
+    /// [`ArrivalMode::DEFAULT_MAX_IN_FLIGHT`] and clamped to
+    /// `1..=`[`ArrivalMode::MAX_IN_FLIGHT`].
+    #[must_use]
+    pub fn effective_max_in_flight(&self) -> usize {
+        self.max_in_flight
+            .unwrap_or(ArrivalMode::DEFAULT_MAX_IN_FLIGHT)
+            .clamp(1, ArrivalMode::MAX_IN_FLIGHT)
+    }
+
+    /// HTTP connection-pool size appropriate for this lane's dispatch mode.
+    #[must_use]
+    pub fn effective_pool_size(&self) -> usize {
+        if self.arrival_mode.is_open_loop() {
+            self.effective_max_in_flight()
+        } else {
+            self.concurrency.max(1)
+        }
+    }
+
+    /// Validates [`Self::arrival_mode`] and [`Self::max_in_flight`] settings
+    /// together with [`Self::concurrency`].
+    pub fn validate_arrival(&self) -> std::result::Result<(), String> {
+        self.arrival_mode.checked()?;
+        if let Some(n) = self.max_in_flight {
+            if !self.arrival_mode.is_open_loop() {
+                return Err(
+                    "max_in_flight requires an open-loop arrival mode (\"constant\" or \"poisson\")"
+                        .to_string(),
+                );
+            }
+            ArrivalMode::check_max_in_flight(n)?;
+        }
+        if self.arrival_mode.is_open_loop() && self.concurrency > 1 {
+            return Err(format!(
+                "open-loop arrival mode ({}) cannot be combined with concurrency > 1 (got {}); use max_in_flight to bound in-flight requests",
+                self.arrival_mode.kind_name(),
+                self.concurrency
+            ));
+        }
+        Ok(())
+    }
 }
 
 impl Default for BenchConfig {
@@ -246,6 +391,8 @@ impl Default for BenchConfig {
             workload: Vec::new(),
             price_book: None,
             warmup_mode: WarmupMode::SamePrompt,
+            arrival_mode: ArrivalMode::ClosedLoop,
+            max_in_flight: None,
         }
     }
 }
