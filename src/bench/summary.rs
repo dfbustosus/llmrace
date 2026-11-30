@@ -130,6 +130,10 @@ pub struct LaneSummary {
     /// and the built-in table only — the process-global override map is
     /// ignored, so parallel races cannot leak prices into each other.
     pub price_book: Option<crate::cost::PriceBook>,
+    /// Elapsed wall-clock duration of the measured phase in milliseconds
+    /// (excluding warmup rounds). `None` for manually constructed summaries
+    /// or lanes that completed no measured work.
+    pub measured_wall_ms: Option<f64>,
 }
 
 impl LaneSummary {
@@ -210,6 +214,52 @@ impl LaneSummary {
     #[must_use]
     pub fn request_ttfb_p95_ms(&self) -> Option<f64> {
         self.request_ttfb_sample().map(|s| s.percentile(95.0))
+    }
+
+    /// p99 per-request effective time-to-first-byte across successful requests
+    /// in measured rounds; `None` when no valid observations exist.
+    #[must_use]
+    pub fn request_ttfb_p99_ms(&self) -> Option<f64> {
+        self.request_ttfb_sample().map(|s| s.percentile(99.0))
+    }
+
+    fn request_total_sample(&self) -> Option<Sample> {
+        let mut values = Vec::new();
+        for r in &self.runs {
+            if !r.requests.is_empty() {
+                values.extend(
+                    r.requests
+                        .iter()
+                        .filter(|q| q.metrics().is_some())
+                        .map(|q| q.elapsed_ms)
+                        .filter(|v| v.is_finite() && *v >= 0.0),
+                );
+            } else if r.total_ms.is_finite() && r.total_ms >= 0.0 {
+                values.push(r.total_ms);
+            }
+        }
+        (!values.is_empty()).then(|| Sample::from_values(values))
+    }
+
+    /// p50 per-request total latency (including retry delays) across successful
+    /// requests in measured rounds; `None` when no valid observations exist.
+    #[must_use]
+    pub fn request_total_p50_ms(&self) -> Option<f64> {
+        self.request_total_sample().map(|s| s.percentile(50.0))
+    }
+
+    /// p95 per-request total latency (including retry delays) across successful
+    /// requests in measured rounds; `None` when no valid observations exist.
+    #[must_use]
+    pub fn request_total_p95_ms(&self) -> Option<f64> {
+        self.request_total_sample().map(|s| s.percentile(95.0))
+    }
+
+    /// p99 per-request total latency (including retry delays) across successful
+    /// requests in measured rounds; `None` when no valid observations exist.
+    #[must_use]
+    pub fn request_total_p99_ms(&self) -> Option<f64> {
+        self.request_total_sample().map(|s| s.percentile(99.0))
     }
 
     /// Mean time-to-first-byte.
@@ -471,6 +521,13 @@ impl LaneSummary {
         self.itl_sample().map(|s| s.percentile(95.0))
     }
 
+    /// p99 of inter-token gaps across all measured rounds; `None` when no
+    /// gap was observed.
+    #[must_use]
+    pub fn itl_p99_ms(&self) -> Option<f64> {
+        self.itl_sample().map(|s| s.percentile(99.0))
+    }
+
     /// Total stutters (inter-token gaps over [`super::STUTTER_MS`]) across rounds.
     #[must_use]
     pub fn stutters(&self) -> u64 {
@@ -562,6 +619,7 @@ impl LaneSummary {
             .runs
             .iter()
             .flat_map(|r| r.itl_gaps_ms.iter().copied())
+            .filter(|v| v.is_finite() && *v >= 0.0)
             .collect();
         if gaps.is_empty() {
             None
@@ -642,6 +700,41 @@ impl LaneSummary {
         } else {
             0.0
         }
+    }
+
+    /// Achieved successful requests per second over [`Self::measured_wall_ms`].
+    ///
+    /// Returns `None` when [`Self::measured_wall_ms`] is unset, non-finite, or
+    /// non-positive, or when no requests were measured. Returns `Some(0.0)`
+    /// when every measured request failed.
+    #[must_use]
+    pub fn achieved_rps(&self) -> Option<f64> {
+        let wall_ms = self
+            .measured_wall_ms
+            .filter(|w| w.is_finite() && *w > 0.0)?;
+        let measured = self.measured_requests();
+        if measured == 0 {
+            return None;
+        }
+        let ok = measured.saturating_sub(self.failed_requests()) as f64;
+        let rps = ok / (wall_ms / 1000.0);
+        rps.is_finite().then_some(rps)
+    }
+
+    /// Successful output tokens per second over [`Self::measured_wall_ms`].
+    ///
+    /// Returns `None` when [`Self::measured_wall_ms`] is unset, non-finite, or
+    /// non-positive, or when no requests were measured.
+    #[must_use]
+    pub fn wall_tokens_per_sec(&self) -> Option<f64> {
+        let wall_ms = self
+            .measured_wall_ms
+            .filter(|w| w.is_finite() && *w > 0.0)?;
+        if self.measured_requests() == 0 {
+            return None;
+        }
+        let tps = (self.total_tokens() as f64) / (wall_ms / 1000.0);
+        tps.is_finite().then_some(tps)
     }
 
     /// Fraction of measured rounds that failed.
@@ -1380,5 +1473,280 @@ mod tests {
             ..LaneSummary::default()
         };
         assert_eq!(unmeasured.cache_savings_usd(), None);
+    }
+
+    #[test]
+    fn arrival_mode_and_bench_config_validation_enforces_bounds() {
+        use crate::bench::metrics::{ArrivalMode, BenchConfig};
+
+        assert!(!ArrivalMode::ClosedLoop.is_open_loop());
+        assert_eq!(ArrivalMode::ClosedLoop.target_rps(), None);
+        assert_eq!(ArrivalMode::ClosedLoop.kind_name(), "closed_loop");
+        assert!(ArrivalMode::ClosedLoop.checked().is_ok());
+
+        let constant = ArrivalMode::from_kind_and_rps(None, 5.0).expect("default constant");
+        assert_eq!(constant, ArrivalMode::ConstantRps(5.0));
+        assert!(constant.is_open_loop());
+        assert_eq!(constant.target_rps(), Some(5.0));
+        assert_eq!(constant.kind_name(), "constant");
+
+        let poisson = ArrivalMode::from_kind_and_rps(Some("poisson"), 2.5).expect("poisson");
+        assert_eq!(poisson, ArrivalMode::PoissonRps(2.5));
+        assert_eq!(poisson.kind_name(), "poisson");
+
+        assert!(ArrivalMode::from_kind_and_rps(Some("burst"), 2.0).is_err());
+        assert!(ArrivalMode::ConstantRps(0.0).checked().is_err());
+        assert!(ArrivalMode::ConstantRps(-1.0).checked().is_err());
+        assert!(ArrivalMode::ConstantRps(f64::NAN).checked().is_err());
+        assert!(ArrivalMode::ConstantRps(f64::INFINITY).checked().is_err());
+        assert!(ArrivalMode::PoissonRps(ArrivalMode::MAX_RPS + 1.0)
+            .checked()
+            .is_err());
+        assert!(ArrivalMode::ConstantRps(ArrivalMode::MIN_RPS)
+            .checked()
+            .is_ok());
+        assert!(ArrivalMode::PoissonRps(ArrivalMode::MAX_RPS)
+            .checked()
+            .is_ok());
+
+        assert!(ArrivalMode::check_max_in_flight(0).is_err());
+        assert!(ArrivalMode::check_max_in_flight(ArrivalMode::MAX_IN_FLIGHT + 1).is_err());
+        assert_eq!(ArrivalMode::check_max_in_flight(1), Ok(1));
+        assert_eq!(
+            ArrivalMode::check_max_in_flight(ArrivalMode::MAX_IN_FLIGHT),
+            Ok(ArrivalMode::MAX_IN_FLIGHT)
+        );
+
+        let closed_with_cap = BenchConfig {
+            max_in_flight: Some(16),
+            ..BenchConfig::default()
+        };
+        assert!(closed_with_cap.validate_arrival().is_err());
+
+        let open_with_conc = BenchConfig {
+            arrival_mode: ArrivalMode::ConstantRps(5.0),
+            concurrency: 2,
+            ..BenchConfig::default()
+        };
+        assert!(open_with_conc.validate_arrival().is_err());
+
+        let open_default = BenchConfig {
+            arrival_mode: ArrivalMode::PoissonRps(10.0),
+            ..BenchConfig::default()
+        };
+        assert!(open_default.validate_arrival().is_ok());
+        assert_eq!(
+            open_default.effective_max_in_flight(),
+            ArrivalMode::DEFAULT_MAX_IN_FLIGHT
+        );
+        assert_eq!(
+            open_default.effective_pool_size(),
+            ArrivalMode::DEFAULT_MAX_IN_FLIGHT
+        );
+
+        let open_custom = BenchConfig {
+            arrival_mode: ArrivalMode::ConstantRps(10.0),
+            max_in_flight: Some(12),
+            ..BenchConfig::default()
+        };
+        assert!(open_custom.validate_arrival().is_ok());
+        assert_eq!(open_custom.effective_pool_size(), 12);
+
+        let closed_conc = BenchConfig {
+            concurrency: 4,
+            ..BenchConfig::default()
+        };
+        assert!(closed_conc.validate_arrival().is_ok());
+        assert_eq!(closed_conc.effective_pool_size(), 4);
+    }
+
+    #[test]
+    fn request_total_and_ttfb_p99_include_retry_elapsed_time_and_filter_invalid() {
+        let ok_req = |ttfb_ms: f64, total_ms: f64, elapsed_ms: f64| RequestOutcome {
+            elapsed_ms,
+            attempts: vec![RequestAttempt::Success(RunMetrics {
+                total_ms,
+                ttfb_ms,
+                tokens: 10,
+                ..RunMetrics::default()
+            })],
+        };
+        let fail_req = RequestOutcome {
+            elapsed_ms: 9_999.0,
+            attempts: vec![RequestAttempt::Failure(RoundFailure {
+                task_checked: false,
+                requests: Vec::new(),
+                elapsed_ms: 9_999.0,
+                class: FailureClass::Timeout,
+                attempts: 1,
+                message: "timeout".into(),
+                prompt_id: String::new(),
+            })],
+        };
+        let summary = LaneSummary {
+            name: "p".into(),
+            model: "m".into(),
+            concurrency: 1,
+            runs: vec![RunMetrics {
+                requests: vec![
+                    ok_req(20.0, 100.0, 100.0),
+                    ok_req(40.0, 150.0, 150.0),
+                    // Retried request: attempt total=120ms, elapsed including retry=520ms
+                    ok_req(30.0, 120.0, 520.0),
+                    // Non-finite elapsed_ms filtered out
+                    ok_req(25.0, 100.0, f64::NAN),
+                    // Failed request excluded from successful latency percentiles
+                    fail_req,
+                ],
+                total_ms: 520.0,
+                ttfb_ms: 20.0,
+                tokens: 40,
+                ..RunMetrics::default()
+            }],
+            ..LaneSummary::default()
+        };
+        // Valid successful elapsed_ms: [100.0, 150.0, 520.0]
+        assert_eq!(summary.request_total_p50_ms(), Some(150.0));
+        let p95 = summary.request_total_p95_ms().expect("p95");
+        let p99 = summary.request_total_p99_ms().expect("p99");
+        assert!(
+            (p95 - (150.0 + 0.9 * 370.0)).abs() < 1e-9,
+            "expected p95=483.0, got {p95}"
+        );
+        assert!(
+            (p99 - (150.0 + 0.98 * 370.0)).abs() < 1e-9,
+            "expected p99=512.6, got {p99}"
+        );
+        // Valid effective TTFB: [20.0, 40.0, 430.0] (4th has NaN elapsed_ms so filtered out)
+        let ttfb_p99 = summary.request_ttfb_p99_ms().expect("ttfb p99");
+        assert!(
+            (ttfb_p99 - (40.0 + 0.98 * 390.0)).abs() < 1e-9,
+            "got {ttfb_p99}"
+        );
+
+        // Fallback when requests is empty
+        let legacy = LaneSummary {
+            runs: vec![
+                RunMetrics {
+                    total_ms: 100.0,
+                    ..RunMetrics::default()
+                },
+                RunMetrics {
+                    total_ms: f64::INFINITY,
+                    ..RunMetrics::default()
+                },
+                RunMetrics {
+                    total_ms: 300.0,
+                    ..RunMetrics::default()
+                },
+            ],
+            ..LaneSummary::default()
+        };
+        assert_eq!(legacy.request_total_p50_ms(), Some(200.0));
+        assert!(legacy.request_total_p99_ms().is_some_and(|v| v > 295.0));
+    }
+
+    #[test]
+    fn itl_sample_filters_non_finite_and_negative_gaps() {
+        let summary = LaneSummary {
+            runs: vec![RunMetrics {
+                itl_gaps_ms: vec![10.0, f64::NAN, -5.0, f64::INFINITY, 20.0, 100.0],
+                ..RunMetrics::default()
+            }],
+            ..LaneSummary::default()
+        };
+        assert_eq!(summary.itl_p50_ms(), Some(20.0));
+        let p99 = summary.itl_p99_ms().expect("itl p99");
+        assert!((p99 - (20.0 + 0.98 * 80.0)).abs() < 1e-9, "got {p99}");
+
+        let only_bad = LaneSummary {
+            runs: vec![RunMetrics {
+                itl_gaps_ms: vec![f64::NAN, -1.0, f64::NEG_INFINITY],
+                ..RunMetrics::default()
+            }],
+            ..LaneSummary::default()
+        };
+        assert_eq!(only_bad.itl_p99_ms(), None);
+    }
+
+    #[test]
+    fn achieved_rps_and_wall_tokens_per_sec_handle_edges_and_all_failed() {
+        let empty = LaneSummary {
+            measured_wall_ms: Some(1000.0),
+            ..LaneSummary::default()
+        };
+        assert_eq!(empty.achieved_rps(), None);
+        assert_eq!(empty.wall_tokens_per_sec(), None);
+
+        let all_failed = LaneSummary {
+            concurrency: 1,
+            measured_wall_ms: Some(2000.0),
+            failures: vec![
+                RoundFailure {
+                    task_checked: false,
+                    requests: Vec::new(),
+                    elapsed_ms: 1000.0,
+                    class: FailureClass::Server,
+                    attempts: 1,
+                    message: "500".into(),
+                    prompt_id: String::new(),
+                },
+                RoundFailure {
+                    task_checked: false,
+                    requests: Vec::new(),
+                    elapsed_ms: 1000.0,
+                    class: FailureClass::Server,
+                    attempts: 1,
+                    message: "500".into(),
+                    prompt_id: String::new(),
+                },
+            ],
+            ..LaneSummary::default()
+        };
+        assert_eq!(all_failed.achieved_rps(), Some(0.0));
+        assert_eq!(all_failed.wall_tokens_per_sec(), Some(0.0));
+
+        let mixed = LaneSummary {
+            concurrency: 1,
+            measured_wall_ms: Some(2000.0),
+            runs: vec![
+                RunMetrics {
+                    tokens: 50,
+                    ..RunMetrics::default()
+                },
+                RunMetrics {
+                    tokens: 150,
+                    ..RunMetrics::default()
+                },
+            ],
+            failures: vec![RoundFailure {
+                task_checked: false,
+                requests: Vec::new(),
+                elapsed_ms: 500.0,
+                class: FailureClass::RateLimit,
+                attempts: 1,
+                message: "429".into(),
+                prompt_id: String::new(),
+            }],
+            ..LaneSummary::default()
+        };
+        // 2 successful out of 3 measured requests over 2.0s => 1.0 req/s; 200 tokens / 2.0s => 100 tok/s
+        assert_eq!(mixed.achieved_rps(), Some(1.0));
+        assert_eq!(mixed.wall_tokens_per_sec(), Some(100.0));
+
+        for bad_wall in [
+            None,
+            Some(0.0),
+            Some(-10.0),
+            Some(f64::NAN),
+            Some(f64::INFINITY),
+        ] {
+            let s = LaneSummary {
+                measured_wall_ms: bad_wall,
+                ..mixed.clone()
+            };
+            assert_eq!(s.achieved_rps(), None);
+            assert_eq!(s.wall_tokens_per_sec(), None);
+        }
     }
 }
