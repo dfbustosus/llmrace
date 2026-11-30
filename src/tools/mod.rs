@@ -10,10 +10,21 @@ use crate::provider::Wire;
 use serde_json::{json, Value};
 
 pub use match_eval::{
-    answer_matches, answer_matches_mode, compile_answer_regex, task_ok, task_ok_match,
-    task_ok_with_tool,
+    answer_matches, answer_matches_mode, compile_answer_regex, evaluate_task, task_ok,
+    task_ok_match, task_ok_with_tool, TaskEvalOutcome, ToolEval,
 };
-pub use schema::{check_schema, value_matches_schema};
+pub(crate) use schema::check_schema_with_budget;
+pub use schema::{
+    check_schema, value_matches_schema, MAX_PROMPT_SCHEMA_NODES, MAX_PROMPT_SCHEMA_PATTERNS,
+    MAX_WORKLOAD_SCHEMA_PATTERNS,
+};
+
+/// Maximum UTF-8 byte length of a declared or streamed tool function name.
+pub const MAX_TOOL_NAME_BYTES: usize = 128;
+/// Maximum UTF-8 byte length of a declared tool description.
+pub const MAX_TOOL_DESCRIPTION_BYTES: usize = 8_192;
+/// Maximum number of tool definitions allowed on a single workload prompt.
+pub const MAX_TOOLS_PER_PROMPT: usize = 64;
 
 /// One benchmarkable tool-calling task.
 #[derive(Debug, Clone, Copy)]
@@ -148,50 +159,97 @@ pub fn tool_schema(task: &ToolTask, wire: Wire) -> Value {
     )
 }
 
+/// The JSON value assigned to a wire's tools field for one or more definitions.
+///
+/// An empty slice yields `[]`. Bedrock receives a `toolConfig` document with
+/// all `toolSpec` entries under `tools`. Gemini and Vertex wrap all
+/// definitions inside a single `[{"function_declarations": [...]}]` element.
+/// Mock receives `[]`.
+#[must_use]
+pub fn tools_body(wire: Wire, tools: &[ToolDefinition]) -> Value {
+    if tools.is_empty() {
+        return json!([]);
+    }
+    match wire {
+        Wire::OpenAiCompat | Wire::Cohere | Wire::Ollama => Value::Array(
+            tools
+                .iter()
+                .map(|tool| {
+                    json!({
+                        "type": "function",
+                        "function": {
+                            "name": tool.name,
+                            "description": tool.description,
+                            "parameters": tool.parameters,
+                        }
+                    })
+                })
+                .collect(),
+        ),
+        Wire::OpenAiResponses => Value::Array(
+            tools
+                .iter()
+                .map(|tool| {
+                    json!({
+                        "type": "function",
+                        "name": tool.name,
+                        "description": tool.description,
+                        "parameters": tool.parameters,
+                    })
+                })
+                .collect(),
+        ),
+        Wire::Anthropic => Value::Array(
+            tools
+                .iter()
+                .map(|tool| {
+                    json!({
+                        "name": tool.name,
+                        "description": tool.description,
+                        "input_schema": tool.parameters,
+                    })
+                })
+                .collect(),
+        ),
+        Wire::Gemini | Wire::Vertex => {
+            let decls: Vec<Value> = tools
+                .iter()
+                .map(|tool| {
+                    json!({
+                        "name": tool.name,
+                        "description": tool.description,
+                        "parameters": tool.parameters,
+                    })
+                })
+                .collect();
+            json!([{ "function_declarations": decls }])
+        }
+        Wire::Bedrock => {
+            let specs: Vec<Value> = tools
+                .iter()
+                .map(|tool| {
+                    json!({
+                        "toolSpec": {
+                            "name": tool.name,
+                            "description": tool.description,
+                            "inputSchema": { "json": tool.parameters },
+                        }
+                    })
+                })
+                .collect();
+            json!({ "tools": specs })
+        }
+        Wire::Mock => json!([]),
+    }
+}
+
 /// The JSON value assigned to a wire's tools field for one definition.
 ///
 /// Bedrock receives a `toolConfig` document. Vertex uses the Gemini
 /// `function_declarations` shape. Mock receives nothing.
 #[must_use]
 pub fn tool_body(wire: Wire, tool: &ToolDefinition) -> Value {
-    match wire {
-        Wire::OpenAiCompat | Wire::Cohere | Wire::Ollama => json!([{
-            "type": "function",
-            "function": {
-                "name": tool.name,
-                "description": tool.description,
-                "parameters": tool.parameters,
-            }
-        }]),
-        Wire::OpenAiResponses => json!([{
-            "type": "function",
-            "name": tool.name,
-            "description": tool.description,
-            "parameters": tool.parameters,
-        }]),
-        Wire::Anthropic => json!([{
-            "name": tool.name,
-            "description": tool.description,
-            "input_schema": tool.parameters,
-        }]),
-        Wire::Gemini | Wire::Vertex => json!([{
-            "function_declarations": [{
-                "name": tool.name,
-                "description": tool.description,
-                "parameters": tool.parameters,
-            }]
-        }]),
-        Wire::Bedrock => json!({
-            "tools": [{
-                "toolSpec": {
-                    "name": tool.name,
-                    "description": tool.description,
-                    "inputSchema": { "json": tool.parameters },
-                }
-            }]
-        }),
-        Wire::Mock => json!([]),
-    }
+    tools_body(wire, std::slice::from_ref(tool))
 }
 
 /// Validates accumulated tool-call arguments as JSON containing a `city`.
@@ -245,5 +303,81 @@ mod tests {
             "required": ["city"]
         });
         assert!(check_schema(&pydantic_style).is_ok());
+    }
+
+    #[test]
+    fn tools_body_encodes_multi_tool_arrays_for_every_wire() {
+        let defs = vec![
+            ToolDefinition {
+                name: "get_weather".into(),
+                description: "Weather lookup".into(),
+                parameters: json!({"type": "object", "required": ["city"]}),
+            },
+            ToolDefinition {
+                name: "get_time".into(),
+                description: "Current UTC time".into(),
+                parameters: json!({"type": "object"}),
+            },
+        ];
+        // Empty slice always yields [].
+        for wire in [
+            Wire::OpenAiCompat,
+            Wire::OpenAiResponses,
+            Wire::Anthropic,
+            Wire::Gemini,
+            Wire::Vertex,
+            Wire::Cohere,
+            Wire::Bedrock,
+            Wire::Ollama,
+            Wire::Mock,
+        ] {
+            assert_eq!(tools_body(wire, &[]), json!([]));
+        }
+
+        for wire in [Wire::OpenAiCompat, Wire::Cohere, Wire::Ollama] {
+            let v = tools_body(wire, &defs);
+            assert_eq!(v.as_array().map(Vec::len), Some(2));
+            assert_eq!(v[0]["type"], "function");
+            assert_eq!(v[0]["function"]["name"], "get_weather");
+            assert_eq!(v[1]["function"]["name"], "get_time");
+        }
+
+        let resp = tools_body(Wire::OpenAiResponses, &defs);
+        assert_eq!(resp.as_array().map(Vec::len), Some(2));
+        assert_eq!(resp[0]["type"], "function");
+        assert_eq!(resp[0]["name"], "get_weather");
+        assert_eq!(resp[1]["name"], "get_time");
+
+        let anth = tools_body(Wire::Anthropic, &defs);
+        assert_eq!(anth.as_array().map(Vec::len), Some(2));
+        assert_eq!(anth[0]["name"], "get_weather");
+        assert!(anth[0].get("input_schema").is_some());
+        assert_eq!(anth[1]["name"], "get_time");
+
+        for wire in [Wire::Gemini, Wire::Vertex] {
+            let g = tools_body(wire, &defs);
+            // Single outer wrapper with all declarations inside.
+            assert_eq!(g.as_array().map(Vec::len), Some(1));
+            let decls = g[0]["function_declarations"].as_array().expect("decls");
+            assert_eq!(decls.len(), 2);
+            assert_eq!(decls[0]["name"], "get_weather");
+            assert_eq!(decls[1]["name"], "get_time");
+        }
+
+        let br = tools_body(Wire::Bedrock, &defs);
+        let br_tools = br["tools"].as_array().expect("bedrock tools");
+        assert_eq!(br_tools.len(), 2);
+        assert_eq!(br_tools[0]["toolSpec"]["name"], "get_weather");
+        assert_eq!(
+            br_tools[0]["toolSpec"]["inputSchema"]["json"]["required"][0],
+            "city"
+        );
+        assert_eq!(br_tools[1]["toolSpec"]["name"], "get_time");
+
+        assert_eq!(tools_body(Wire::Mock, &defs), json!([]));
+        assert_eq!(
+            tool_body(Wire::Anthropic, &defs[0]),
+            tools_body(Wire::Anthropic, &defs[..1])
+        );
     }
 }
