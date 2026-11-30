@@ -156,14 +156,30 @@ text {{ fill: #8b949e; font-size: 10px; }} .ttfb {{ fill: #8b949e; }} .gen {{ fi
 fn lane_bars(s: &LaneSummary) -> String {
     const WIDTH: f64 = 720.0;
     const ROW_H: f64 = 22.0;
-    let n = s.runs.len().max(1);
-    let max_total = s.runs.iter().map(|r| r.total_ms).fold(1.0, f64::max);
+    const MAX_BAR_ROWS: usize = 200;
+    let total_runs = s.runs.len();
+    let shown = total_runs.min(MAX_BAR_ROWS);
+    let n = shown.max(1);
+    let max_total = s
+        .runs
+        .iter()
+        .take(shown)
+        .map(|r| r.total_ms)
+        .fold(1.0, f64::max);
     let height = ROW_H * n as f64 + 26.0;
+    let heading = if total_runs > MAX_BAR_ROWS {
+        format!(
+            "{} (showing first {MAX_BAR_ROWS} of {total_runs} runs)",
+            s.name
+        )
+    } else {
+        s.name.clone()
+    };
     let mut svg = format!(
         "<svg viewBox='0 0 {WIDTH} {height}'><text x='4' y='14'>{}</text>",
-        crate::util::html_escape(&s.name)
+        crate::util::html_escape(&heading)
     );
-    for (i, r) in s.runs.iter().enumerate() {
+    for (i, r) in s.runs.iter().take(shown).enumerate() {
         let y = 22.0 + ROW_H * i as f64;
         let ttfb_w = (r.ttfb_ms / max_total) * (WIDTH - 140.0);
         let gen_w = ((r.total_ms - r.ttfb_ms).max(0.0) / max_total) * (WIDTH - 140.0);
@@ -259,5 +275,30 @@ mod tests {
         );
         let html_none = html_report_grouped(&[lane], prompt, 2, 64, &[]);
         assert_eq!(html_unset, html_none);
+    }
+
+    #[test]
+    fn html_lane_bars_caps_high_volume_runs_and_escapes_truncation_heading() {
+        let lane = LaneSummary {
+            name: "open<loop>".into(),
+            model: "m".into(),
+            concurrency: 1,
+            runs: (0..250)
+                .map(|_| RunMetrics {
+                    total_ms: 50.0,
+                    ttfb_ms: 10.0,
+                    tokens: 10,
+                    ..RunMetrics::default()
+                })
+                .collect(),
+            ..LaneSummary::default()
+        };
+        let html = html_report(&[lane], "hi", 250, 32, &[]);
+        assert!(
+            html.contains("open&lt;loop&gt; (showing first 200 of 250 runs)"),
+            "{html}"
+        );
+        assert_eq!(html.matches("class='ttfb'").count(), 200);
+        assert_eq!(html.matches("class='gen'").count(), 200);
     }
 }
