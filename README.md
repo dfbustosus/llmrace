@@ -178,6 +178,14 @@ llmrace openai anthropic gemini ollama-native \
 # Explicitly disable thinking where supported (distinct from leaving it unset):
 llmrace openai anthropic gemini --reasoning-effort off
 
+# Benchmark prompt prefix caching across wires (5m | 1h; alias: --cache-prefix).
+# Emits Anthropic cache_control (+ extended-cache-ttl beta for 1h), Bedrock cachePoint,
+# and OpenAI prompt_cache_key; pair with --warmup-mode probe to measure cold vs warm TTFT.
+llmrace openai anthropic --system "You are a concise analyst." \
+  --prompt-cache 5m --warmup-mode probe -n 5
+llmrace anthropic bedrock --system "You are a concise analyst." \
+  --cache-prefix 1h --warmup-mode probe -n 5
+
 # Declare an overall winner (weighted ttfb/tps/p95/cost composite)
 llmrace openai groq --winner
 llmrace openai groq --winner --weights ttfb=50,tps=50
@@ -281,6 +289,7 @@ Opt-in local daemons (`ollama-native`, `lmstudio`, `llamacpp`, `vllm`) and `[pro
 Methodology notes:
 
 - One **warmup round** per provider (excluded from stats) absorbs connection setup and TLS handshakes. `--warmup-mode probe` sends a minimal `ping` instead of the first workload prompt, so warmup does not prime that workload's prefix cache. Measured requests can still populate and reuse the cache. Mixed cache samples are labeled (`Cache mix`) and `race.json` counts `cache_hit_rounds`.
+- **Prompt caching** (`--prompt-cache <5m|1h>`, alias `--cache-prefix`): attaches native prefix breakpoints per wire — Anthropic `cache_control` (plus the `extended-cache-ttl-2025-04-11` beta header for `1h`), Bedrock Converse `cachePoint` (`ttl: "1h"` on Claude), and OpenAI deterministic `prompt_cache_key` routing hashes — while stripping breakpoints from `--warmup-mode probe` requests and stamping `prompt_cache` into reports and `request_sha256`. Reports compute token-weighted `cache_hit_rate`, median cold vs warm TTFT (`cold_ttfb_ms` / `warm_ttfb_ms`), and net per-round `cache_savings_usd` (positive for net savings, negative when cache writes outweigh reads).
 - **Every request outcome is retained.** A concurrent round with any failed request counts as a failed round, even when siblings succeed. JSON also reports request-level counts and `request_failure_rate`, and preserves each request's attempts. Retries reissue only the failed request; round wall time includes failed attempts and backoff. Latency, decode throughput and cost/run use rounds with at least one successful response. Fully failed rounds remain in `failures`. `end_to_end_tokens_per_sec` includes all measured wall time. Failed attempts without usage remain unpriced. History records fully failed lanes too.
 - Rounds are **concurrent across providers** but sequential within a provider, so providers don't throttle each other. Exception: `provider=model` lanes of the *same* provider race concurrently — the provider's rate limits and capacity are then shared between those lanes, which is exactly what a mixed-model race measures in practice
 - Rounds with 3σ latency outliers are flagged with `†`
