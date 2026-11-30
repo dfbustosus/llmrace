@@ -6,15 +6,19 @@
 
 use anyhow::Result;
 use llmrace::bench::{ArrivalMode, WarmupMode};
+use llmrace::gates::SloPolicy;
 use llmrace::provider::{JsonOutput, PromptCache, ProviderSpec, ReasoningEffort, Sampling};
-use llmrace::race::{GatePolicy, Race, DEFAULT_PROMPT};
+use llmrace::race::{GatePolicy, Race, RaceHandle, RaceOutcome, DEFAULT_PROMPT};
 use llmrace::regression::BaselineReport;
 use serde_json::{json, Value};
-use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncWriteExt, BufReader};
+use std::collections::VecDeque;
+use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncWrite, AsyncWriteExt, BufReader};
 
 const PROTOCOL_VERSION: &str = "2024-11-05";
 const MAX_LINE_BYTES: usize = 1024 * 1024;
 const MAX_FILE_BYTES: usize = 10 * 1024 * 1024;
+const MAX_PENDING_FRAMES: usize = 64;
+const MAX_PENDING_BYTES: usize = 4 * 1024 * 1024;
 const MCP_MAX_RPS: f64 = 100.0;
 const MCP_MAX_IN_FLIGHT: usize = 64;
 const MCP_MAX_SCHEDULE_SECS: f64 = 600.0;
@@ -86,12 +90,148 @@ async fn read_bounded_line<R: AsyncBufRead + Unpin>(
     }
 }
 
+struct AbortOnDrop(tokio::task::JoinHandle<()>);
+
+impl Drop for AbortOnDrop {
+    fn drop(&mut self) {
+        self.0.abort();
+    }
+}
+
+struct FrameQueue {
+    rx: tokio::sync::mpsc::Receiver<std::result::Result<LineRead, String>>,
+    pending: VecDeque<LineRead>,
+    pending_bytes: usize,
+    stdin_eof: bool,
+    io_error: Option<String>,
+}
+
+impl FrameQueue {
+    fn new(rx: tokio::sync::mpsc::Receiver<std::result::Result<LineRead, String>>) -> Self {
+        Self {
+            rx,
+            pending: VecDeque::new(),
+            pending_bytes: 0,
+            stdin_eof: false,
+            io_error: None,
+        }
+    }
+
+    fn frame_bytes(frame: &LineRead) -> usize {
+        match frame {
+            LineRead::Line(s) => s.len(),
+            LineRead::Eof | LineRead::TooLong | LineRead::InvalidUtf8 => 0,
+        }
+    }
+
+    fn push_pending(&mut self, frame: LineRead) -> std::result::Result<(), LineRead> {
+        let bytes = Self::frame_bytes(&frame);
+        if self.pending.len() >= MAX_PENDING_FRAMES
+            || self.pending_bytes.saturating_add(bytes) > MAX_PENDING_BYTES
+        {
+            return Err(frame);
+        }
+        self.pending_bytes = self.pending_bytes.saturating_add(bytes);
+        self.pending.push_back(frame);
+        Ok(())
+    }
+
+    fn cancel_queued(&mut self, target_id: &Value) -> bool {
+        if target_id.is_null() {
+            return false;
+        }
+        let Some(pos) = self.pending.iter().position(|frame| match frame {
+            LineRead::Line(raw) => {
+                serde_json::from_str::<Value>(raw.trim())
+                    .ok()
+                    .is_some_and(|v| {
+                        v.get("method").and_then(Value::as_str) != Some("notifications/cancelled")
+                            && v.get("id") == Some(target_id)
+                    })
+            }
+            _ => false,
+        }) else {
+            return false;
+        };
+        if let Some(removed) = self.pending.remove(pos) {
+            self.pending_bytes = self
+                .pending_bytes
+                .saturating_sub(Self::frame_bytes(&removed));
+            return true;
+        }
+        false
+    }
+
+    async fn next_frame(&mut self) -> Result<LineRead> {
+        if let Some(frame) = self.pending.pop_front() {
+            self.pending_bytes = self.pending_bytes.saturating_sub(Self::frame_bytes(&frame));
+            return Ok(frame);
+        }
+        if let Some(err) = self.io_error.take() {
+            anyhow::bail!("reading stdin: {err}");
+        }
+        if self.stdin_eof {
+            return Ok(LineRead::Eof);
+        }
+        match self.rx.recv().await {
+            None | Some(Ok(LineRead::Eof)) => {
+                self.stdin_eof = true;
+                Ok(LineRead::Eof)
+            }
+            Some(Ok(frame)) => Ok(frame),
+            Some(Err(err)) => {
+                self.stdin_eof = true;
+                anyhow::bail!("reading stdin: {err}");
+            }
+        }
+    }
+}
+
+fn extract_cancelled_request_id(line: &str) -> Option<Value> {
+    let msg: Value = serde_json::from_str(line.trim()).ok()?;
+    if msg.get("method").and_then(Value::as_str) != Some("notifications/cancelled") {
+        return None;
+    }
+    msg.get("params")?
+        .get("requestId")
+        .filter(|id| !id.is_null())
+        .cloned()
+}
+
 /// Runs the server until stdin closes.
 pub(crate) async fn serve() -> Result<()> {
-    let mut reader = BufReader::new(tokio::io::stdin());
-    let mut out = tokio::io::stdout();
+    serve_io(BufReader::new(tokio::io::stdin()), tokio::io::stdout()).await
+}
+
+async fn serve_io<R, W>(mut reader: R, mut out: W) -> Result<()>
+where
+    R: AsyncBufRead + Unpin + Send + 'static,
+    W: AsyncWrite + Unpin,
+{
+    let (tx, rx) = tokio::sync::mpsc::channel::<std::result::Result<LineRead, String>>(64);
+    let _reader_guard = AbortOnDrop(tokio::spawn(async move {
+        loop {
+            match read_bounded_line(&mut reader, MAX_LINE_BYTES).await {
+                Ok(LineRead::Eof) => {
+                    let _ = tx.send(Ok(LineRead::Eof)).await;
+                    break;
+                }
+                Ok(frame) => {
+                    if tx.send(Ok(frame)).await.is_err() {
+                        break;
+                    }
+                }
+                Err(e) => {
+                    let _ = tx.send(Err(e.to_string())).await;
+                    break;
+                }
+            }
+        }
+    }));
+
+    let mut queue = FrameQueue::new(rx);
     loop {
-        let line = match read_bounded_line(&mut reader, MAX_LINE_BYTES).await? {
+        let line = match queue.next_frame().await? {
             LineRead::Eof => break,
             LineRead::TooLong => {
                 write(
@@ -130,12 +270,22 @@ pub(crate) async fn serve() -> Result<()> {
         let id = msg.get("id").cloned().unwrap_or(Value::Null);
         match method {
             "initialize" => write(&mut out, result(id, initialize_result())).await?,
-            "notifications/initialized" | "notifications/cancelled" => {}
+            "notifications/initialized" => {}
+            "notifications/cancelled" => {
+                if let Some(cancel_id) = msg
+                    .get("params")
+                    .and_then(|p| p.get("requestId"))
+                    .filter(|v| !v.is_null())
+                {
+                    queue.cancel_queued(cancel_id);
+                }
+            }
             "ping" => write(&mut out, result(id, json!({}))).await?,
             "tools/list" => write(&mut out, result(id, tools_list())).await?,
             "tools/call" => {
-                let response = call_tool(id, &msg).await;
-                write(&mut out, response).await?;
+                if let Some(response) = call_tool(id, &msg, &mut queue, &mut out).await? {
+                    write(&mut out, response).await?;
+                }
             }
             _ => {
                 if msg.get("id").is_some() {
@@ -151,7 +301,7 @@ pub(crate) async fn serve() -> Result<()> {
     Ok(())
 }
 
-async fn write(out: &mut tokio::io::Stdout, msg: Value) -> Result<()> {
+async fn write<W: AsyncWrite + Unpin>(out: &mut W, msg: Value) -> Result<()> {
     out.write_all(msg.to_string().as_bytes()).await?;
     out.write_all(b"\n").await?;
     out.flush().await?;
@@ -174,19 +324,38 @@ fn initialize_result() -> Value {
     })
 }
 
-fn text_result(text: String) -> Value {
-    json!({"content": [{"type": "text", "text": text}], "isError": false})
+struct ToolOutput {
+    text: String,
+    structured: Option<Value>,
+    is_error: bool,
+}
+
+fn render_tool_output(out: ToolOutput) -> Value {
+    let mut obj = serde_json::Map::new();
+    obj.insert(
+        "content".into(),
+        json!([{"type": "text", "text": out.text}]),
+    );
+    if let Some(structured) = out.structured {
+        obj.insert("structuredContent".into(), structured);
+    }
+    obj.insert("isError".into(), Value::Bool(out.is_error));
+    Value::Object(obj)
 }
 
 fn error_result(text: String) -> Value {
-    json!({"content": [{"type": "text", "text": text}], "isError": true})
+    render_tool_output(ToolOutput {
+        text,
+        structured: None,
+        is_error: true,
+    })
 }
 
 fn tools_list() -> Value {
     json!({"tools": [
         {
             "name": "llmrace_race",
-            "description": "Race LLM providers head-to-head and return the markdown report. Providers are CLI ids like \"openai\" or \"openai=gpt-4o-mini\"; \"mock\" races offline.",
+            "description": "Race LLM providers head-to-head and return the markdown report or structured JSON (`format: \"json\"`), with optional multi-metric `slo` gating. Providers are CLI ids like \"openai\" or \"openai=gpt-4o-mini\"; \"mock\" races offline.",
             "inputSchema": race_schema(),
         },
         {
@@ -339,6 +508,32 @@ fn shared_race_properties() -> serde_json::Map<String, Value> {
             "description": "Grading rubric evaluated by judge (max 8192 bytes)"
         }),
     );
+    props.insert(
+        "format".into(),
+        json!({
+            "type": "string",
+            "enum": ["markdown", "json"],
+            "description": "Output format: markdown (default) or structured json (sets structuredContent)"
+        }),
+    );
+    props.insert(
+        "slo".into(),
+        json!({
+            "type": "object",
+            "additionalProperties": false,
+            "description": "Multi-metric SLO thresholds evaluated as a gate (breaches set isError: true)",
+            "properties": {
+                "max_ttfb_p95_ms": {"type": "number", "minimum": 0},
+                "max_total_p95_ms": {"type": "number", "minimum": 0},
+                "max_itl_p95_ms": {"type": "number", "minimum": 0},
+                "min_goodput_tps": {"type": "number", "minimum": 0},
+                "max_error_rate": {"type": "number", "minimum": 0, "maximum": 1},
+                "min_task_pass_rate": {"type": "number", "minimum": 0, "maximum": 1},
+                "max_cost_per_run_usd": {"type": "number", "minimum": 0},
+                "max_cost_per_pass_usd": {"type": "number", "minimum": 0},
+            }
+        }),
+    );
     props
 }
 
@@ -380,26 +575,133 @@ fn gate_schema() -> Value {
     })
 }
 
-async fn call_tool(id: Value, msg: &Value) -> Value {
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum OutputFormat {
+    Markdown,
+    Json,
+}
+
+fn opt_format(args: &Value) -> std::result::Result<OutputFormat, String> {
+    match opt_str(args, "format")? {
+        None | Some("markdown") => Ok(OutputFormat::Markdown),
+        Some("json") => Ok(OutputFormat::Json),
+        Some(other) => Err(format!(
+            "invalid format '{other}' (expected 'markdown' or 'json')"
+        )),
+    }
+}
+
+fn opt_slo(args: &Value) -> std::result::Result<Option<SloPolicy>, String> {
+    let Some(obj) = opt_object(args, "slo")? else {
+        return Ok(None);
+    };
+    let policy: SloPolicy =
+        serde_json::from_value(obj).map_err(|e| format!("invalid 'slo': {e}"))?;
+    policy
+        .validate()
+        .map_err(|e| format!("invalid 'slo': {e}"))?;
+    if policy.is_empty() {
+        return Ok(None);
+    }
+    Ok(Some(policy))
+}
+
+async fn await_race_cancellable<W: AsyncWrite + Unpin>(
+    handle: RaceHandle,
+    active_id: &Value,
+    queue: &mut FrameQueue,
+    out: &mut W,
+) -> Result<Option<std::result::Result<RaceOutcome, String>>> {
+    let mut finish_fut = Box::pin(handle.finish());
+    loop {
+        tokio::select! {
+            res = &mut finish_fut => {
+                return Ok(Some(res.map_err(|e| e.to_string())));
+            }
+            maybe = queue.rx.recv(), if !queue.stdin_eof => {
+                match maybe {
+                    None | Some(Ok(LineRead::Eof)) => {
+                        queue.stdin_eof = true;
+                    }
+                    Some(Err(err)) => {
+                        queue.io_error = Some(err);
+                        queue.stdin_eof = true;
+                    }
+                    Some(Ok(frame)) => {
+                        if let LineRead::Line(ref raw) = frame {
+                            if let Some(cancel_id) = extract_cancelled_request_id(raw) {
+                                if !active_id.is_null() && cancel_id == *active_id {
+                                    drop(finish_fut);
+                                    return Ok(None);
+                                }
+                                queue.cancel_queued(&cancel_id);
+                                continue;
+                            }
+                        }
+                        if let Err(LineRead::Line(raw)) = queue.push_pending(frame) {
+                            if let Ok(v) = serde_json::from_str::<Value>(raw.trim()) {
+                                if let Some(req_id) = v.get("id").filter(|id| !id.is_null()) {
+                                    write(
+                                        out,
+                                        error(
+                                            req_id.clone(),
+                                            -32000,
+                                            "server busy: pending request queue full",
+                                        ),
+                                    )
+                                    .await?;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+async fn call_tool<W: AsyncWrite + Unpin>(
+    id: Value,
+    msg: &Value,
+    queue: &mut FrameQueue,
+    out: &mut W,
+) -> Result<Option<Value>> {
     let params = &msg["params"];
     let name = params.get("name").and_then(Value::as_str).unwrap_or("");
     let args = match params.get("arguments") {
         None | Some(Value::Null) => json!({}),
         Some(v) if v.is_object() => v.clone(),
         Some(_) => {
-            return result(id, error_result("'arguments' must be a JSON object".into()));
+            return Ok(Some(result(
+                id,
+                error_result("'arguments' must be a JSON object".into()),
+            )));
         }
     };
     let outcome = match name {
-        "llmrace_race" => tool_race(&args).await,
-        "llmrace_gate" => tool_gate(&args).await,
-        "llmrace_doctor" => tool_doctor(),
-        "llmrace_list" => tool_list(),
+        "llmrace_race" => match tool_race_cancellable(&args, &id, queue, out).await? {
+            Some(res) => res,
+            None => return Ok(None),
+        },
+        "llmrace_gate" => match tool_gate_cancellable(&args, &id, queue, out).await? {
+            Some(res) => res,
+            None => return Ok(None),
+        },
+        "llmrace_doctor" => tool_doctor().map(|text| ToolOutput {
+            text,
+            structured: None,
+            is_error: false,
+        }),
+        "llmrace_list" => tool_list().map(|text| ToolOutput {
+            text,
+            structured: None,
+            is_error: false,
+        }),
         other => Err(format!("unknown tool '{other}'")),
     };
     match outcome {
-        Ok(text) => result(id, text_result(text)),
-        Err(message) => result(id, error_result(message)),
+        Ok(tool_out) => Ok(Some(result(id, render_tool_output(tool_out)))),
+        Err(message) => Ok(Some(result(id, error_result(message)))),
     }
 }
 
@@ -732,58 +1034,226 @@ async fn build_race(args: &Value) -> Result<Race, String> {
     Ok(race)
 }
 
-async fn tool_race(args: &Value) -> Result<String, String> {
-    let outcome = build_race(args)
-        .await?
-        .run()
-        .await
-        .map_err(|e| e.to_string())?;
-    if llmrace::gates::all_lanes_failed(&outcome.summaries) {
-        Err(outcome.markdown())
-    } else {
-        Ok(outcome.markdown())
+fn format_race_output(
+    outcome: &RaceOutcome,
+    format: OutputFormat,
+    slo: Option<&SloPolicy>,
+) -> std::result::Result<ToolOutput, String> {
+    let slo_breaches = slo.map(|policy| outcome.slo_breaches(policy));
+    let any_slo_breach = slo_breaches.as_ref().is_some_and(|b| !b.is_empty());
+    let all_failed = llmrace::gates::all_lanes_failed(&outcome.summaries);
+    let is_error = all_failed || any_slo_breach;
+
+    match format {
+        OutputFormat::Json => {
+            let raw_json = match slo_breaches.as_deref() {
+                Some(breaches) => outcome.json_with_slo(breaches),
+                None => outcome.json(),
+            };
+            let json_val: Value = serde_json::from_str(&raw_json).map_err(|e| e.to_string())?;
+            let text = serde_json::to_string_pretty(&json_val).map_err(|e| e.to_string())?;
+            Ok(ToolOutput {
+                text,
+                structured: Some(json_val),
+                is_error,
+            })
+        }
+        OutputFormat::Markdown => {
+            let mut md = outcome.markdown();
+            if let Some(breaches) = slo_breaches.as_deref() {
+                let verdict = llmrace::gates::render_slo_verdict(breaches, false);
+                if !verdict.message().is_empty() {
+                    md.push('\n');
+                    md.push_str(verdict.message());
+                    md.push('\n');
+                }
+            }
+            Ok(ToolOutput {
+                text: md,
+                structured: None,
+                is_error,
+            })
+        }
     }
 }
 
-async fn tool_gate(args: &Value) -> Result<String, String> {
-    let baseline_path = opt_str(args, "baseline")?
-        .ok_or_else(|| "'baseline' (path to a race.json report) is required".to_string())?;
-    let threshold = opt_f64_non_neg(args, "max_regression")?.unwrap_or(15.0);
-    let require_significance = opt_bool(args, "require_significance")?.unwrap_or(true);
-    let fail_on_inconclusive = opt_bool(args, "fail_on_inconclusive")?.unwrap_or(false);
-    let raw = read_regular_file_bounded(baseline_path, "baseline").await?;
-    let baseline = BaselineReport::from_json_str(&raw)
-        .map_err(|e| format!("parsing baseline {baseline_path}: {e}"))?;
-    let outcome = build_race(args)
-        .await?
-        .run()
-        .await
-        .map_err(|e| e.to_string())?;
+async fn tool_race_cancellable<W: AsyncWrite + Unpin>(
+    args: &Value,
+    active_id: &Value,
+    queue: &mut FrameQueue,
+    out: &mut W,
+) -> Result<Option<std::result::Result<ToolOutput, String>>> {
+    let format = match opt_format(args) {
+        Ok(f) => f,
+        Err(e) => return Ok(Some(Err(e))),
+    };
+    let slo = match opt_slo(args) {
+        Ok(s) => s,
+        Err(e) => return Ok(Some(Err(e))),
+    };
+    let race = match build_race(args).await {
+        Ok(r) => r,
+        Err(e) => return Ok(Some(Err(e))),
+    };
+    let handle = match race.spawn() {
+        Ok(h) => h,
+        Err(e) => return Ok(Some(Err(e.to_string()))),
+    };
+    let Some(res) = await_race_cancellable(handle, active_id, queue, out).await? else {
+        return Ok(None);
+    };
+    let outcome = match res {
+        Ok(o) => o,
+        Err(e) => return Ok(Some(Err(e))),
+    };
+    Ok(Some(format_race_output(&outcome, format, slo.as_ref())))
+}
+
+fn format_gate_output(
+    outcome: &RaceOutcome,
+    baseline: &BaselineReport,
+    policy: GatePolicy,
+    format: OutputFormat,
+    slo: Option<&SloPolicy>,
+) -> std::result::Result<ToolOutput, String> {
+    let gate = outcome.gate(baseline, policy);
+    let gate_failed = policy.failed(&gate);
+    let slo_breaches = slo.map(|p| outcome.slo_breaches(p));
+    let any_slo_breach = slo_breaches.as_ref().is_some_and(|b| !b.is_empty());
+    let all_failed = llmrace::gates::all_lanes_failed(&outcome.summaries);
+    let is_error = gate_failed || all_failed || any_slo_breach;
+    let verdict_json = gate.verdict_json_with_policy(
+        policy.max_regression_pct,
+        policy.require_significance,
+        policy.fail_on_inconclusive,
+    );
+
+    match format {
+        OutputFormat::Json => {
+            let raw_report = match slo_breaches.as_deref() {
+                Some(breaches) => outcome.json_with_slo(breaches),
+                None => outcome.json(),
+            };
+            let report_val: Value = serde_json::from_str(&raw_report).map_err(|e| e.to_string())?;
+            let gate_val = json!({
+                "ok": !is_error,
+                "verdict": verdict_json,
+            });
+            let breaches_val = serde_json::to_value(slo_breaches.as_deref().unwrap_or(&[]))
+                .map_err(|e| e.to_string())?;
+            let payload = json!({
+                "report": report_val,
+                "gate": gate_val,
+                "slo_breaches": breaches_val,
+            });
+            let text = serde_json::to_string_pretty(&payload).map_err(|e| e.to_string())?;
+            Ok(ToolOutput {
+                text,
+                structured: Some(payload),
+                is_error,
+            })
+        }
+        OutputFormat::Markdown => {
+            let body = serde_json::json!({
+                "ok": !is_error,
+                "verdict": verdict_json,
+            });
+            let mut text = serde_json::to_string_pretty(&body).map_err(|e| e.to_string())?;
+            text.push_str(
+                &gate.markdown_section(policy.max_regression_pct, policy.require_significance),
+            );
+            if policy.fail_on_inconclusive && gate.inconclusive(policy.require_significance) {
+                text.push_str(
+                    "\nThe gate fails because fail_on_inconclusive requires usable evidence.\n",
+                );
+            }
+            if let Some(breaches) = slo_breaches.as_deref() {
+                let verdict = llmrace::gates::render_slo_verdict(breaches, false);
+                if !verdict.message().is_empty() {
+                    text.push('\n');
+                    text.push_str(verdict.message());
+                    text.push('\n');
+                }
+            }
+            Ok(ToolOutput {
+                text,
+                structured: None,
+                is_error,
+            })
+        }
+    }
+}
+
+async fn tool_gate_cancellable<W: AsyncWrite + Unpin>(
+    args: &Value,
+    active_id: &Value,
+    queue: &mut FrameQueue,
+    out: &mut W,
+) -> Result<Option<std::result::Result<ToolOutput, String>>> {
+    let format = match opt_format(args) {
+        Ok(f) => f,
+        Err(e) => return Ok(Some(Err(e))),
+    };
+    let slo = match opt_slo(args) {
+        Ok(s) => s,
+        Err(e) => return Ok(Some(Err(e))),
+    };
+    let baseline_path = match opt_str(args, "baseline") {
+        Ok(Some(p)) => p,
+        Ok(None) => {
+            return Ok(Some(Err(
+                "'baseline' (path to a race.json report) is required".to_string(),
+            )))
+        }
+        Err(e) => return Ok(Some(Err(e))),
+    };
+    let threshold = match opt_f64_non_neg(args, "max_regression") {
+        Ok(v) => v.unwrap_or(15.0),
+        Err(e) => return Ok(Some(Err(e))),
+    };
+    let require_significance = match opt_bool(args, "require_significance") {
+        Ok(v) => v.unwrap_or(true),
+        Err(e) => return Ok(Some(Err(e))),
+    };
+    let fail_on_inconclusive = match opt_bool(args, "fail_on_inconclusive") {
+        Ok(v) => v.unwrap_or(false),
+        Err(e) => return Ok(Some(Err(e))),
+    };
+    let raw = match read_regular_file_bounded(baseline_path, "baseline").await {
+        Ok(r) => r,
+        Err(e) => return Ok(Some(Err(e))),
+    };
+    let baseline = match BaselineReport::from_json_str(&raw) {
+        Ok(b) => b,
+        Err(e) => return Ok(Some(Err(format!("parsing baseline {baseline_path}: {e}")))),
+    };
+    let race = match build_race(args).await {
+        Ok(r) => r,
+        Err(e) => return Ok(Some(Err(e))),
+    };
+    let handle = match race.spawn() {
+        Ok(h) => h,
+        Err(e) => return Ok(Some(Err(e.to_string()))),
+    };
+    let Some(res) = await_race_cancellable(handle, active_id, queue, out).await? else {
+        return Ok(None);
+    };
+    let outcome = match res {
+        Ok(o) => o,
+        Err(e) => return Ok(Some(Err(e))),
+    };
     let policy = GatePolicy {
         max_regression_pct: threshold,
         require_significance,
         fail_on_inconclusive,
     };
-    let gate = outcome.gate(&baseline, policy);
-    let failed = policy.failed(&gate);
-    let body = serde_json::json!({
-        "ok": !failed,
-        "verdict": gate.verdict_json_with_policy(
-            policy.max_regression_pct,
-            policy.require_significance,
-            policy.fail_on_inconclusive,
-        ),
-    });
-    let mut text = serde_json::to_string_pretty(&body).map_err(|e| e.to_string())?;
-    text.push_str(&gate.markdown_section(policy.max_regression_pct, policy.require_significance));
-    if policy.fail_on_inconclusive && gate.inconclusive(policy.require_significance) {
-        text.push_str("\nThe gate fails because fail_on_inconclusive requires usable evidence.\n");
-    }
-    if failed {
-        Err(text)
-    } else {
-        Ok(text)
-    }
+    Ok(Some(format_gate_output(
+        &outcome,
+        &baseline,
+        policy,
+        format,
+        slo.as_ref(),
+    )))
 }
 
 fn tool_doctor() -> Result<String, String> {
@@ -1488,5 +1958,289 @@ mod tests {
                 llmrace::workload::MAX_RUBRIC_BYTES
             );
         }
+    }
+
+    async fn run_mcp_frames(frames: &[Value]) -> Vec<Value> {
+        let mut raw = String::new();
+        for f in frames {
+            raw.push_str(&f.to_string());
+            raw.push('\n');
+        }
+        let (mut client_in, server_in) = tokio::io::duplex(64 * 1024);
+        let (server_out, mut client_out) = tokio::io::duplex(64 * 1024);
+        let server =
+            tokio::spawn(async move { serve_io(BufReader::new(server_in), server_out).await });
+        client_in.write_all(raw.as_bytes()).await.unwrap();
+        drop(client_in);
+        let mut resp_bytes = Vec::new();
+        tokio::io::AsyncReadExt::read_to_end(&mut client_out, &mut resp_bytes)
+            .await
+            .unwrap();
+        server.await.unwrap().unwrap();
+        String::from_utf8(resp_bytes)
+            .unwrap()
+            .lines()
+            .filter(|l| !l.trim().is_empty())
+            .map(|l| serde_json::from_str::<Value>(l).unwrap())
+            .collect()
+    }
+
+    #[tokio::test]
+    async fn mcp_format_json_and_slo_for_race_and_gate() {
+        // Schema exposes format and slo on both llmrace_race and llmrace_gate.
+        let list = tools_list();
+        let tools = list["tools"].as_array().unwrap();
+        for tool_name in ["llmrace_race", "llmrace_gate"] {
+            let tool = tools
+                .iter()
+                .find(|t| t["name"] == tool_name)
+                .expect("tool listed");
+            let props = &tool["inputSchema"]["properties"];
+            assert_eq!(props["format"]["enum"], json!(["markdown", "json"]));
+            assert_eq!(props["slo"]["type"], "object");
+            assert_eq!(props["slo"]["additionalProperties"], json!(false));
+        }
+
+        // Write a temporary passing baseline report.
+        let dir = std::env::temp_dir().join(format!("llmrace-mcp-json-slo-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let baseline_path = dir.join("baseline.json");
+        let base_outcome = Race::new([ProviderSpec::mock()])
+            .prompt(DEFAULT_PROMPT)
+            .runs(1)
+            .warmup(0)
+            .run()
+            .await
+            .unwrap();
+        std::fs::write(&baseline_path, base_outcome.json()).unwrap();
+
+        let responses = run_mcp_frames(&[
+            // 1. llmrace_race with format: "json" + loose passing SLO
+            json!({
+                "jsonrpc": "2.0", "id": 1, "method": "tools/call",
+                "params": {"name": "llmrace_race", "arguments": {
+                    "providers": ["mock"], "runs": 1, "warmup": 0,
+                    "format": "json",
+                    "slo": {"max_ttfb_p95_ms": 60000, "max_error_rate": 0.5}
+                }}
+            }),
+            // 2. llmrace_race with format: "json" + impossible SLO -> isError: true
+            json!({
+                "jsonrpc": "2.0", "id": 2, "method": "tools/call",
+                "params": {"name": "llmrace_race", "arguments": {
+                    "providers": ["mock"], "runs": 1, "warmup": 0,
+                    "format": "json",
+                    "slo": {"min_goodput_tps": 1000000000.0}
+                }}
+            }),
+            // 3. llmrace_race markdown with impossible SLO -> isError: true and no structuredContent
+            json!({
+                "jsonrpc": "2.0", "id": 3, "method": "tools/call",
+                "params": {"name": "llmrace_race", "arguments": {
+                    "providers": ["mock"], "runs": 1, "warmup": 0,
+                    "slo": {"min_goodput_tps": 1000000000.0}
+                }}
+            }),
+            // 4. llmrace_gate with format: "json" -> pure single JSON object + structuredContent
+            json!({
+                "jsonrpc": "2.0", "id": 4, "method": "tools/call",
+                "params": {"name": "llmrace_gate", "arguments": {
+                    "providers": ["mock"],
+                    "baseline": baseline_path.to_str().unwrap(),
+                    "runs": 1, "warmup": 0, "max_regression": 10000.0,
+                    "format": "json",
+                    "slo": {"max_ttfb_p95_ms": 60000}
+                }}
+            }),
+            // 5. llmrace_gate with format: "json" + breached SLO -> isError: true
+            json!({
+                "jsonrpc": "2.0", "id": 5, "method": "tools/call",
+                "params": {"name": "llmrace_gate", "arguments": {
+                    "providers": ["mock"],
+                    "baseline": baseline_path.to_str().unwrap(),
+                    "runs": 1, "warmup": 0, "max_regression": 10000.0,
+                    "format": "json",
+                    "slo": {"min_goodput_tps": 1000000000.0}
+                }}
+            }),
+            // 6. Invalid format & unknown SLO field rejected cleanly
+            json!({
+                "jsonrpc": "2.0", "id": 6, "method": "tools/call",
+                "params": {"name": "llmrace_race", "arguments": {
+                    "providers": ["mock"], "format": "yaml"
+                }}
+            }),
+            json!({
+                "jsonrpc": "2.0", "id": 7, "method": "tools/call",
+                "params": {"name": "llmrace_race", "arguments": {
+                    "providers": ["mock"], "slo": {"unknown_metric": 1}
+                }}
+            }),
+        ])
+        .await;
+
+        assert_eq!(responses.len(), 7);
+
+        // 1: race json + passing slo
+        let r1 = &responses[0]["result"];
+        assert_eq!(r1["isError"], json!(false));
+        let text1: Value =
+            serde_json::from_str(r1["content"][0]["text"].as_str().unwrap()).unwrap();
+        assert_eq!(r1["structuredContent"], text1);
+        assert!(text1["providers"].is_array());
+
+        // 2: race json + breaching slo
+        let r2 = &responses[1]["result"];
+        assert_eq!(r2["isError"], json!(true));
+        let text2: Value =
+            serde_json::from_str(r2["content"][0]["text"].as_str().unwrap()).unwrap();
+        assert_eq!(r2["structuredContent"], text2);
+        assert!(!text2["slo_breaches"].as_array().unwrap().is_empty());
+
+        // 3: race markdown + breaching slo -> no structuredContent
+        let r3 = &responses[2]["result"];
+        assert_eq!(r3["isError"], json!(true));
+        assert!(r3.get("structuredContent").is_none());
+        assert!(r3["content"][0]["text"].as_str().unwrap().contains("SLO"));
+
+        // 4: gate json pass -> single pure JSON object {report, gate, slo_breaches}
+        let r4 = &responses[3]["result"];
+        assert_eq!(r4["isError"], json!(false));
+        let text4: Value =
+            serde_json::from_str(r4["content"][0]["text"].as_str().unwrap()).unwrap();
+        assert_eq!(r4["structuredContent"], text4);
+        assert!(text4["report"]["providers"].is_array());
+        assert_eq!(text4["gate"]["ok"], json!(true));
+        assert_eq!(text4["slo_breaches"], json!([]));
+
+        // 5: gate json breach -> isError: true, gate.ok == false, slo_breaches non-empty
+        let r5 = &responses[4]["result"];
+        assert_eq!(r5["isError"], json!(true));
+        let text5: Value =
+            serde_json::from_str(r5["content"][0]["text"].as_str().unwrap()).unwrap();
+        assert_eq!(text5["gate"]["ok"], json!(false));
+        assert!(!text5["slo_breaches"].as_array().unwrap().is_empty());
+
+        // 6 & 7: validation errors
+        assert_eq!(responses[5]["result"]["isError"], json!(true));
+        assert_eq!(responses[6]["result"]["isError"], json!(true));
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn mcp_cancellation_chunked_reads_fifo_and_batch_eof() {
+        // Test 1: Live cancellation for integer AND string requestIds, chunked 2-byte reads,
+        // queued FIFO requests, and cancellation of a queued request.
+        let (mut client_in, server_in) = tokio::io::duplex(64 * 1024);
+        let (server_out, client_out) = tokio::io::duplex(64 * 1024);
+        let server =
+            tokio::spawn(async move { serve_io(BufReader::new(server_in), server_out).await });
+        let mut out_lines = BufReader::new(client_out).lines();
+
+        async fn write_chunked(writer: &mut tokio::io::DuplexStream, msg: &Value) {
+            let bytes = format!("{msg}\n").into_bytes();
+            for chunk in bytes.chunks(2) {
+                writer.write_all(chunk).await.unwrap();
+                tokio::task::yield_now().await;
+            }
+            writer.flush().await.unwrap();
+        }
+
+        // Start slow open-loop race with integer id=10 (~9s schedule at 1 rps, 10 runs).
+        write_chunked(
+            &mut client_in,
+            &json!({
+                "jsonrpc": "2.0", "id": 10, "method": "tools/call",
+                "params": {"name": "llmrace_race", "arguments": {
+                    "providers": ["mock"], "runs": 10, "warmup": 0, "rps": 1.0
+                }}
+            }),
+        )
+        .await;
+        tokio::time::sleep(std::time::Duration::from_millis(60)).await;
+
+        // Enqueue ping id=11, ping id=12, cancel queued id=11, then cancel active id=10!
+        write_chunked(
+            &mut client_in,
+            &json!({"jsonrpc": "2.0", "id": 11, "method": "ping"}),
+        )
+        .await;
+        write_chunked(
+            &mut client_in,
+            &json!({"jsonrpc": "2.0", "id": 12, "method": "ping"}),
+        )
+        .await;
+        write_chunked(
+            &mut client_in,
+            &json!({"jsonrpc": "2.0", "method": "notifications/cancelled", "params": {"requestId": 11}}),
+        )
+        .await;
+        write_chunked(
+            &mut client_in,
+            &json!({"jsonrpc": "2.0", "method": "notifications/cancelled", "params": {"requestId": 10}}),
+        )
+        .await;
+
+        // Expect ONLY id=12 (id=10 cancelled in-flight -> no response; id=11 cancelled in queue -> no response).
+        let line1 = tokio::time::timeout(std::time::Duration::from_secs(2), out_lines.next_line())
+            .await
+            .expect("cancel must abort slow race promptly")
+            .unwrap()
+            .unwrap();
+        let resp1: Value = serde_json::from_str(&line1).unwrap();
+        assert_eq!(resp1["id"], json!(12));
+
+        // Now test string requestId cancellation ("req-str-1") + follow-up ping ("req-str-2").
+        write_chunked(
+            &mut client_in,
+            &json!({
+                "jsonrpc": "2.0", "id": "req-str-1", "method": "tools/call",
+                "params": {"name": "llmrace_race", "arguments": {
+                    "providers": ["mock"], "runs": 10, "warmup": 0, "rps": 1.0
+                }}
+            }),
+        )
+        .await;
+        tokio::time::sleep(std::time::Duration::from_millis(60)).await;
+        write_chunked(
+            &mut client_in,
+            &json!({"jsonrpc": "2.0", "method": "notifications/cancelled", "params": {"requestId": "req-str-1"}}),
+        )
+        .await;
+        write_chunked(
+            &mut client_in,
+            &json!({"jsonrpc": "2.0", "id": "req-str-2", "method": "ping"}),
+        )
+        .await;
+
+        let line2 = tokio::time::timeout(std::time::Duration::from_secs(2), out_lines.next_line())
+            .await
+            .expect("string requestId cancel must abort promptly")
+            .unwrap()
+            .unwrap();
+        let resp2: Value = serde_json::from_str(&line2).unwrap();
+        assert_eq!(resp2["id"], json!("req-str-2"));
+
+        // Close stdin and ensure server exits cleanly.
+        drop(client_in);
+        assert!(out_lines.next_line().await.unwrap().is_none());
+        server.await.unwrap().unwrap();
+
+        // Test 2: Batch EOF draining — pipe race + multiple follow-up pings and close immediately.
+        let batch = run_mcp_frames(&[
+            json!({
+                "jsonrpc": "2.0", "id": 100, "method": "tools/call",
+                "params": {"name": "llmrace_race", "arguments": {
+                    "providers": ["mock"], "runs": 1, "warmup": 0
+                }}
+            }),
+            json!({"jsonrpc": "2.0", "id": 101, "method": "ping"}),
+            json!({"jsonrpc": "2.0", "id": 102, "method": "ping"}),
+        ])
+        .await;
+        let ids: Vec<Value> = batch.iter().map(|r| r["id"].clone()).collect();
+        assert_eq!(ids, vec![json!(100), json!(101), json!(102)]);
     }
 }
