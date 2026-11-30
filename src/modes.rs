@@ -497,8 +497,13 @@ pub(crate) async fn run_suite(
             .clone()
             .unwrap_or_else(|| "weather".to_string());
         cfg.bench.duration_secs = None;
+        cfg.bench.arrival_mode = llmrace::bench::ArrivalMode::ClosedLoop;
+        cfg.bench.max_in_flight = None;
         cfg.sweep = entry.sweep.clone();
         cfg.ramp = None;
+        cfg.ramp_rps = None;
+        cfg.ramp_rps_arrival = None;
+        cfg.ramp_rps_max_in_flight = None;
         cfg.watch = false;
         cfg.no_tui = true;
         cfg.out = suite_out;
