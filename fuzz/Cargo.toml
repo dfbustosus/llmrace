@@ -65,3 +65,10 @@ path = "fuzz_targets/config_toml.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "judge_response"
+path = "fuzz_targets/judge_response.rs"
+test = false
+doc = false
+bench = false
