@@ -13,6 +13,16 @@ const MAX_SCHEMA_NODES: usize = 1024;
 const MAX_SCHEMA_PATTERNS: usize = 32;
 const MAX_ENUM_ITEMS: usize = 1024;
 
+/// Maximum cumulative JSON Schema nodes allowed across all tool schemas on a
+/// single workload prompt.
+pub const MAX_PROMPT_SCHEMA_NODES: usize = 4_096;
+/// Maximum cumulative `pattern` regexes allowed across all tool schemas on a
+/// single workload prompt.
+pub const MAX_PROMPT_SCHEMA_PATTERNS: usize = 64;
+/// Maximum cumulative `pattern` regexes allowed across all tool and answer
+/// schemas in an entire workload file.
+pub const MAX_WORKLOAD_SCHEMA_PATTERNS: usize = 256;
+
 fn is_valid_schema_type(kind: &str) -> bool {
     matches!(
         kind,
@@ -153,21 +163,39 @@ fn optional_finite_f64(object: &serde_json::Map<String, Value>, key: &str) -> Op
 pub fn check_schema(schema: &Value) -> Result<(), String> {
     let mut nodes = 0;
     let mut patterns = 0;
-    check_schema_at(schema, 0, &mut nodes, &mut patterns)
+    check_schema_with_budget(
+        schema,
+        &mut nodes,
+        MAX_SCHEMA_NODES,
+        &mut patterns,
+        MAX_SCHEMA_PATTERNS,
+    )
+}
+
+pub(crate) fn check_schema_with_budget(
+    schema: &Value,
+    nodes: &mut usize,
+    max_nodes: usize,
+    patterns: &mut usize,
+    max_patterns: usize,
+) -> Result<(), String> {
+    check_schema_at(schema, 0, nodes, max_nodes, patterns, max_patterns)
 }
 
 fn check_schema_at(
     schema: &Value,
     depth: usize,
     nodes: &mut usize,
+    max_nodes: usize,
     patterns: &mut usize,
+    max_patterns: usize,
 ) -> Result<(), String> {
     if depth > MAX_SCHEMA_DEPTH {
         return Err(format!("schema nests more than {MAX_SCHEMA_DEPTH} levels"));
     }
     *nodes += 1;
-    if *nodes > MAX_SCHEMA_NODES {
-        return Err(format!("schema exceeds {MAX_SCHEMA_NODES} nodes"));
+    if *nodes > max_nodes {
+        return Err(format!("schema exceeds {max_nodes} nodes"));
     }
     let Some(object) = schema.as_object() else {
         return Err("schema must be a JSON object".into());
@@ -232,16 +260,16 @@ fn check_schema_at(
             return Err("properties must be an object".into());
         };
         for schema in properties.values() {
-            check_schema_at(schema, depth + 1, nodes, patterns)?;
+            check_schema_at(schema, depth + 1, nodes, max_nodes, patterns, max_patterns)?;
         }
     }
     if let Some(extra) = object.get("additionalProperties") {
         if extra.as_bool().is_none() {
-            check_schema_at(extra, depth + 1, nodes, patterns)?;
+            check_schema_at(extra, depth + 1, nodes, max_nodes, patterns, max_patterns)?;
         }
     }
     if let Some(items) = object.get("items") {
-        check_schema_at(items, depth + 1, nodes, patterns)?;
+        check_schema_at(items, depth + 1, nodes, max_nodes, patterns, max_patterns)?;
     }
     if let Some(enum_vals) = object.get("enum") {
         let Some(items) = enum_vals.as_array() else {
@@ -276,8 +304,8 @@ fn check_schema_at(
             return Err(format!("pattern exceeds {MAX_REGEX_PATTERN_BYTES} bytes"));
         }
         *patterns += 1;
-        if *patterns > MAX_SCHEMA_PATTERNS {
-            return Err(format!("schema exceeds {MAX_SCHEMA_PATTERNS} patterns"));
+        if *patterns > max_patterns {
+            return Err(format!("schema exceeds {max_patterns} patterns"));
         }
         if let Err(err) = cached_answer_regex(pat) {
             return Err(format!("invalid schema pattern: {err}"));
