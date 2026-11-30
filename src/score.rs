@@ -27,6 +27,10 @@ pub struct Weights {
     /// scored lane had a task (`expect` or `--tools`); otherwise ignored,
     /// so a plain latency race keeps the previous podium.
     pub task: f64,
+    /// Weight of cost per passing task (lower is better). Applied only when
+    /// every scored lane has pricing data and a task; a lane with zero passes
+    /// receives the maximum penalty rather than escaping the weight.
+    pub cost_per_pass: f64,
 }
 
 impl Default for Weights {
@@ -37,6 +41,7 @@ impl Default for Weights {
             p95: 30.0,
             cost: 0.0,
             task: 40.0,
+            cost_per_pass: 0.0,
         }
     }
 }
@@ -76,14 +81,15 @@ impl Weights {
                 "p95" => w.p95 = value,
                 "cost" => w.cost = value,
                 "task" => w.task = value,
+                "cost_per_pass" => w.cost_per_pass = value,
                 other => {
                     return Err(Error::Config(format!(
-                        "unknown weight key '{other}' (expected ttfb, tps, p95, cost or task)"
+                        "unknown weight key '{other}' (expected ttfb, tps, p95, cost, task or cost_per_pass)"
                     )))
                 }
             }
         }
-        if w.ttfb + w.tps + w.p95 + w.cost + w.task <= 0.0 {
+        if w.total() <= 0.0 {
             return Err(Error::Config(
                 "all weights are zero — at least one must be positive".into(),
             ));
@@ -92,13 +98,15 @@ impl Weights {
     }
 
     fn total(&self) -> f64 {
-        self.ttfb + self.tps + self.p95 + self.cost + self.task
+        self.ttfb + self.tps + self.p95 + self.cost + self.task + self.cost_per_pass
     }
 }
 
 /// Weights actually used for this race. Task is dropped unless every eligible
-/// lane had a task, and cost is dropped unless every eligible lane has positive
-/// pricing — mirroring `score_group` so the podium header matches the math.
+/// lane had a task, cost is dropped unless every eligible lane has positive
+/// pricing, and `cost_per_pass` is dropped unless every eligible lane has
+/// pricing and a task — mirroring `score_group` so the podium header matches
+/// the math.
 #[must_use]
 pub fn applied_weights(summaries: &[LaneSummary], w: &Weights) -> Weights {
     let eligible: Vec<&LaneSummary> = summaries
@@ -111,9 +119,19 @@ pub fn applied_weights(summaries: &[LaneSummary], w: &Weights) -> Weights {
             s.cost_per_run_usd()
                 .is_some_and(|v| v.is_finite() && v > 0.0)
         });
+    let all_priced_nonneg = !eligible.is_empty()
+        && eligible.iter().all(|s| {
+            s.cost_per_run_usd()
+                .is_some_and(|v| v.is_finite() && v >= 0.0)
+        });
     Weights {
         cost: if all_priced { w.cost } else { 0.0 },
         task: if all_tasked { w.task } else { 0.0 },
+        cost_per_pass: if all_priced_nonneg && all_tasked {
+            w.cost_per_pass
+        } else {
+            0.0
+        },
         ..*w
     }
 }
@@ -209,6 +227,9 @@ fn score_group(lanes: &[&LaneSummary], w: &Weights) -> Vec<Scored> {
     let all_priced = costs
         .iter()
         .all(|c| c.is_some_and(|v| v.is_finite() && v > 0.0));
+    let all_priced_nonneg = costs
+        .iter()
+        .all(|c| c.is_some_and(|v| v.is_finite() && v >= 0.0));
     let cost_w = if all_priced { w.cost } else { 0.0 };
     let best_cost = costs.iter().filter_map(|c| *c).fold(f64::MAX, f64::min);
     let all_tasked = lanes.iter().all(|s| s.task_rate().is_some());
@@ -217,15 +238,51 @@ fn score_group(lanes: &[&LaneSummary], w: &Weights) -> Vec<Scored> {
         .iter()
         .filter_map(|s| s.task_rate())
         .fold(0.0_f64, f64::max);
-    let effective_total = w.total() - (w.cost - cost_w) - (w.task - task_w);
+    let cpp_w = if all_priced_nonneg && all_tasked {
+        w.cost_per_pass
+    } else {
+        0.0
+    };
+    let cpps: Vec<Option<f64>> = lanes.iter().map(|s| s.cost_per_pass_usd()).collect();
+    let any_cpp_pass = cpps.iter().any(Option::is_some);
+    let any_free_cpp = cpps.iter().any(|c| c.is_some_and(|v| v == 0.0));
+    let best_pos_cpp = cpps
+        .iter()
+        .filter_map(|c| c.filter(|v| v.is_finite() && *v > 0.0))
+        .fold(f64::MAX, f64::min);
+    let effective_total =
+        w.total() - (w.cost - cost_w) - (w.task - task_w) - (w.cost_per_pass - cpp_w);
     if !effective_total.is_finite() || effective_total <= 0.0 {
         return Vec::new();
     }
 
+    let worst_pass_cpp_ratio = cpps
+        .iter()
+        .flatten()
+        .copied()
+        .map(|v| {
+            if v <= 0.0 {
+                1.0
+            } else if best_pos_cpp.is_finite() && best_pos_cpp < f64::MAX {
+                let r = v / best_pos_cpp;
+                if any_free_cpp {
+                    1.0 + r
+                } else {
+                    r
+                }
+            } else {
+                1.0
+            }
+        })
+        .fold(1.0_f64, f64::max);
+    let zero_pass_cpp_penalty = (worst_pass_cpp_ratio * 2.0).max(100.0);
+
     let mut scored: Vec<Scored> = lanes
         .iter()
-        .zip(&costs)
-        .map(|(s, cost)| {
+        .enumerate()
+        .map(|(idx, s)| {
+            let cost = costs[idx];
+            let cpp = cpps[idx];
             let mut penalty = w.ttfb * (s.mean_ttfb_ms() / best_ttfb)
                 + w.tps * (best_tps / s.goodput_tokens_per_sec())
                 + w.p95 * (s.p95_total_ms() / best_p95);
@@ -242,6 +299,26 @@ fn score_group(lanes: &[&LaneSummary], w: &Weights) -> Vec<Scored> {
                     best_task / rate
                 };
                 penalty += task_w * ratio;
+            }
+            if cpp_w > 0.0 {
+                let ratio = if !any_cpp_pass {
+                    1.0
+                } else {
+                    match cpp {
+                        None => zero_pass_cpp_penalty,
+                        Some(v) if v <= 0.0 => 1.0,
+                        Some(v) if best_pos_cpp.is_finite() && best_pos_cpp < f64::MAX => {
+                            let r = v / best_pos_cpp;
+                            if any_free_cpp {
+                                1.0 + r
+                            } else {
+                                r
+                            }
+                        }
+                        Some(_) => 1.0,
+                    }
+                };
+                penalty += cpp_w * ratio;
             }
             let score = if penalty.is_finite() && penalty > 0.0 {
                 100.0 * effective_total / penalty
@@ -287,6 +364,9 @@ pub fn podium(scored: &[Scored], w: &Weights) -> String {
     }
     if w.task > 0.0 {
         out.push_str(&format!(" / task {:.0}", w.task));
+    }
+    if w.cost_per_pass > 0.0 {
+        out.push_str(&format!(" / cost/pass {:.0}", w.cost_per_pass));
     }
     out.push('\n');
     for (i, s) in scored.iter().enumerate() {
@@ -346,6 +426,7 @@ mod tests {
             p95: 0.0,
             cost: 100.0,
             task: 0.0,
+            cost_per_pass: 0.0,
         };
         assert!(score_lanes(&lanes, &cost_only).is_empty());
 
@@ -355,6 +436,7 @@ mod tests {
             p95: 0.0,
             cost: 0.0,
             task: 100.0,
+            cost_per_pass: 0.0,
         };
         assert!(score_lanes(&lanes, &task_only).is_empty());
     }
@@ -386,5 +468,57 @@ mod tests {
         let text = podium(&scored, &applied);
         assert!(text.contains("/ cost 25"), "{text}");
         assert!(text.contains("/ task 40"), "{text}");
+    }
+
+    #[test]
+    fn cost_per_pass_weight_penalizes_zero_pass_and_handles_free_lanes() {
+        let parsed = Weights::parse("ttfb=0,tps=0,p95=0,task=0,cost_per_pass=100").expect("parse");
+        assert_eq!(parsed.cost_per_pass, 100.0);
+
+        let passing = sample_lane("openai", "gpt-4o-mini", Some(true));
+        let failing = sample_lane("gemini", "gemini-2.0-flash", Some(false));
+        let lanes = [passing, failing];
+
+        // Even though failing has cost_per_pass_usd() == None, weight stays active!
+        let applied = applied_weights(&lanes, &parsed);
+        assert_eq!(applied.cost_per_pass, 100.0);
+        let scored = score_lanes(&lanes, &applied);
+        assert_eq!(scored.len(), 2);
+        assert_eq!(scored[0].name, "openai");
+        assert!((scored[0].score - 100.0).abs() < 1e-6);
+        assert!((scored[1].score - 1.0).abs() < 1e-6);
+
+        // Both lanes 0% pass -> finite equal scores (no NaN / div-by-zero)
+        let both_fail = [
+            sample_lane("openai", "gpt-4o-mini", Some(false)),
+            sample_lane("gemini", "gemini-2.0-flash", Some(false)),
+        ];
+        let scored_fail = score_lanes(&both_fail, &parsed);
+        assert_eq!(scored_fail.len(), 2);
+        assert!(scored_fail
+            .iter()
+            .all(|s| s.score.is_finite() && (s.score - 100.0).abs() < 1e-6));
+
+        // $0.00 free passing lane beats paid passing lane without dividing by zero
+        let mut free_book = crate::cost::PriceBook::new();
+        free_book.insert(
+            "local/free",
+            crate::cost::TokenRates {
+                input: 0.0,
+                output: 0.0,
+                cache_read: None,
+                cache_write: None,
+                cache_write_1h: None,
+            },
+        );
+        let mut free_lane = sample_lane("local", "free", Some(true));
+        free_lane.price_book = Some(free_book);
+        let paid_lane = sample_lane("openai", "gpt-4o-mini", Some(true));
+        let mixed_price = [free_lane, paid_lane];
+        assert_eq!(applied_weights(&mixed_price, &parsed).cost_per_pass, 100.0);
+        let scored_free = score_lanes(&mixed_price, &parsed);
+        assert_eq!(scored_free[0].name, "local");
+        assert!(scored_free[0].score > scored_free[1].score);
+        assert!(scored_free.iter().all(|s| s.score.is_finite()));
     }
 }
