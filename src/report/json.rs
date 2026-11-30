@@ -61,6 +61,9 @@ pub fn sampling_json(sampling: &crate::provider::Sampling) -> Option<serde_json:
     if let Some(budget) = sampling.thinking_budget {
         obj.insert("thinking_budget".into(), serde_json::json!(budget));
     }
+    if let Some(cache) = sampling.prompt_cache {
+        obj.insert("prompt_cache".into(), serde_json::json!(cache.as_str()));
+    }
     Some(serde_json::Value::Object(obj))
 }
 
@@ -295,6 +298,11 @@ pub fn render_json_report(
             value["request_ttfb_p50_ms"] = serde_json::json!(s.request_ttfb_p50_ms());
             value["request_ttfb_p95_ms"] = serde_json::json!(s.request_ttfb_p95_ms());
             value["server_total_ms"] = serde_json::json!(s.median_server_total_ms());
+            let cold_warm = s.cold_vs_warm_ttfb_ms();
+            value["cache_hit_rate"] = serde_json::json!(s.cache_hit_rate());
+            value["cold_ttfb_ms"] = serde_json::json!(cold_warm.map(|(cold, _)| cold));
+            value["warm_ttfb_ms"] = serde_json::json!(cold_warm.map(|(_, warm)| warm));
+            value["cache_savings_usd"] = serde_json::json!(s.cache_savings_usd());
             let prompts: Vec<serde_json::Value> = s
                 .prompt_rows()
                 .into_iter()
@@ -593,5 +601,72 @@ mod tests {
         let both_val = sampling_json(&both).expect("both set");
         assert_eq!(both_val["reasoning_effort"], "high");
         assert_eq!(both_val["thinking_budget"], 4096);
+    }
+
+    #[test]
+    fn json_report_and_sampling_surface_prompt_cache_telemetry() {
+        use crate::provider::PromptCache;
+
+        let sampling_5m = Sampling {
+            prompt_cache: Some(PromptCache::Ephemeral5m),
+            ..Sampling::default()
+        };
+        let val_5m = sampling_json(&sampling_5m).expect("5m sampling");
+        assert_eq!(val_5m["prompt_cache"], "5m");
+
+        let sampling_1h = Sampling {
+            prompt_cache: Some(PromptCache::Ephemeral1h),
+            ..Sampling::default()
+        };
+        let val_1h = sampling_json(&sampling_1h).expect("1h sampling");
+        assert_eq!(val_1h["prompt_cache"], "1h");
+
+        let lane = LaneSummary {
+            name: "anthropic".into(),
+            model: "claude-sonnet-4-5".into(),
+            concurrency: 1,
+            runs: vec![
+                RunMetrics {
+                    total_ms: 400.0,
+                    ttfb_ms: 300.0,
+                    tokens: 50,
+                    prompt_tokens: 10_000,
+                    cache_read_tokens: 0,
+                    cache_write_tokens: 8_000,
+                    ..RunMetrics::default()
+                },
+                RunMetrics {
+                    total_ms: 200.0,
+                    ttfb_ms: 100.0,
+                    tokens: 50,
+                    prompt_tokens: 10_000,
+                    cache_read_tokens: 8_000,
+                    cache_write_tokens: 0,
+                    ..RunMetrics::default()
+                },
+            ],
+            ..LaneSummary::default()
+        };
+        let raw = render_json_report(
+            &[lane],
+            "hi",
+            2,
+            64,
+            &JsonReportOptions {
+                sampling: Some(&sampling_1h),
+                ..JsonReportOptions::default()
+            },
+        );
+        let doc: serde_json::Value = serde_json::from_str(&raw).expect("valid json");
+        assert_eq!(doc["sampling"]["prompt_cache"], "1h");
+        let p = &doc["providers"][0];
+        assert_eq!(p["cache_hit_rate"].as_f64(), Some(0.4));
+        assert_eq!(p["cold_ttfb_ms"].as_f64(), Some(300.0));
+        assert_eq!(p["warm_ttfb_ms"].as_f64(), Some(100.0));
+        let savings = p["cache_savings_usd"].as_f64().expect("savings");
+        assert!(
+            savings > 0.0,
+            "expected net positive savings, got {savings}"
+        );
     }
 }
