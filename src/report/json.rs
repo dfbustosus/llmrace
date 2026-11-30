@@ -52,6 +52,15 @@ pub fn sampling_json(sampling: &crate::provider::Sampling) -> Option<serde_json:
             },
         );
     }
+    if let Some(effort) = sampling.reasoning_effort {
+        obj.insert(
+            "reasoning_effort".into(),
+            serde_json::json!(effort.as_str()),
+        );
+    }
+    if let Some(budget) = sampling.thinking_budget {
+        obj.insert("thinking_budget".into(), serde_json::json!(budget));
+    }
     Some(serde_json::Value::Object(obj))
 }
 
@@ -442,6 +451,7 @@ mod tests {
             seed: Some(42),
             system: Some("Be brief.".into()),
             json_output: Some(JsonOutput::Object),
+            ..Sampling::default()
         };
         let bench = BenchConfig {
             prompt: "hi".into(),
@@ -553,5 +563,35 @@ mod tests {
             !obj.contains_key("measurement_version"),
             "must not emit measurement_version without experiment"
         );
+    }
+
+    #[test]
+    fn sampling_json_stamps_reasoning_effort_and_thinking_budget() {
+        use crate::provider::ReasoningEffort;
+
+        let off = Sampling {
+            reasoning_effort: Some(ReasoningEffort::Off),
+            ..Sampling::default()
+        };
+        let off_val = sampling_json(&off).expect("Some(Off) emits sampling object");
+        assert_eq!(off_val["reasoning_effort"], "off");
+        assert!(off_val.get("thinking_budget").is_none(), "{off_val}");
+
+        let zero = Sampling {
+            thinking_budget: Some(0),
+            ..Sampling::default()
+        };
+        let zero_val = sampling_json(&zero).expect("Some(0) emits sampling object");
+        assert_eq!(zero_val["thinking_budget"], 0);
+        assert!(zero_val.get("reasoning_effort").is_none(), "{zero_val}");
+
+        let both = Sampling {
+            reasoning_effort: Some(ReasoningEffort::High),
+            thinking_budget: Some(4096),
+            ..Sampling::default()
+        };
+        let both_val = sampling_json(&both).expect("both set");
+        assert_eq!(both_val["reasoning_effort"], "high");
+        assert_eq!(both_val["thinking_budget"], 4096);
     }
 }
