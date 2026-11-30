@@ -2,12 +2,14 @@
 //! streaming measurement.
 
 use super::metrics::{
-    BenchConfig, LaneUpdate, RequestAttempt, RequestOutcome, RunMetrics, STUTTER_MS,
+    ArrivalMode, BenchConfig, LaneUpdate, RequestAttempt, RequestOutcome, RunMetrics, STUTTER_MS,
 };
 use super::summary::{FailureClass, LaneSummary, RoundFailure};
 use crate::error::Error;
-use crate::provider::{stream_completion, CompletionRequest, ProviderSpec, StreamEvent};
-use futures_util::{FutureExt, StreamExt};
+use crate::provider::{
+    stream_completion, CompletionRequest, ProviderSpec, ServerTiming, StreamEvent,
+};
+use futures_util::{FutureExt, Stream, StreamExt};
 use std::sync::{mpsc, Arc};
 use std::time::{Duration, Instant};
 
@@ -111,6 +113,28 @@ pub fn spawn_lane_stoppable(
     (handle, rx)
 }
 
+/// Draws an exponentially distributed inter-arrival gap in seconds for a
+/// Poisson process at `rps` requests per second, using an exact 52-bit
+/// open-interval `(0, 1)` uniform variate so `ln(u)` is always finite and
+/// strictly negative.
+pub(crate) fn poisson_inter_arrival_secs(prng_state: &mut u64, rps: f64) -> f64 {
+    let raw = crate::stats::splitmix64_next(prng_state);
+    poisson_inter_arrival_from_raw(raw, rps)
+}
+
+fn poisson_inter_arrival_from_raw(raw: u64, rps: f64) -> f64 {
+    if !rps.is_finite() || rps <= 0.0 {
+        return 0.0;
+    }
+    let u = (((raw >> 12) as f64) + 0.5) * (1.0 / ((1u64 << 52) as f64));
+    let gap = -u.ln() / rps;
+    if gap.is_finite() && gap > 0.0 {
+        gap
+    } else {
+        0.0
+    }
+}
+
 /// Shared lane spawner allowing callers (such as `Race::spawn` or the TUI)
 /// to pass a single shared `mpsc::Sender` directly — or `None` when no live
 /// progress consumer is attached — avoiding per-lane forwarder threads.
@@ -132,133 +156,547 @@ pub(crate) fn spawn_lane_with_sender(
             retry_attempts: 0,
             error: None,
             prompt: config.prompt.clone(),
-            concurrency: config.concurrency,
+            concurrency: if config.arrival_mode.is_open_loop() {
+                1
+            } else {
+                config.concurrency
+            },
             variant: config.variant.as_ref().map(|v| v.to_string()),
             tool_task: Some(config.tool_task.clone()),
             price_book: config.price_book.clone(),
+            measured_wall_ms: None,
         };
-        let total_rounds = config.warmup.saturating_add(config.runs);
-        let deadline = config
-            .duration_secs
-            .map(|secs| std::time::Instant::now() + std::time::Duration::from_secs(secs));
-        let mut sent_finished = false;
-        for round in 0..total_rounds {
-            if stop.load(std::sync::atomic::Ordering::Relaxed) && round >= config.warmup {
-                break;
-            }
-            let counted = round >= config.warmup;
-            if let Some(dl) = deadline {
-                if counted && round > config.warmup && std::time::Instant::now() >= dl {
-                    break;
-                }
-            }
-            let probe = !counted && config.warmup_mode == crate::bench::WarmupMode::ConnectionProbe;
-            let (prompt_id, prompt) = if probe {
-                ("", "ping")
-            } else {
-                crate::workload::prompt_for(&config.prompt, &config.workload, config.warmup, round)
-            };
-            let outcome = run_round(
-                &client,
-                &spec,
-                &model,
-                &config,
-                RoundPrompt {
-                    id: prompt_id,
-                    text: prompt,
-                    probe,
-                },
-                &stop,
-                tx.as_ref(),
-            )
-            .await;
-            match outcome {
-                Ok(metrics) => {
-                    if counted {
-                        summary.retry_attempts += metrics
-                            .requests
-                            .iter()
-                            .map(RequestOutcome::retries)
-                            .sum::<u64>();
-                        summary.runs.push(metrics);
-                    }
-                }
-                Err(e) => {
-                    let is_last_failure = round + 1 == total_rounds && summary.runs.is_empty();
-                    if let Some(tx) = &tx {
-                        let _ = tx.send(LaneUpdate {
-                            provider: Arc::clone(&spec.id),
-                            variant: config.variant.clone(),
-                            model: Some(Arc::clone(&model_label)),
-                            tokens: 0,
-                            elapsed_ms: 0.0,
-                            ttfb_ms: None,
-                            finished: is_last_failure,
-                            error: Some(e.message.clone()),
-                            server_ms: None,
-                            last_token: None,
-                            ratelimit: None,
-                        });
-                        if is_last_failure {
-                            sent_finished = true;
-                        }
-                    }
-                    if counted {
-                        summary.retry_attempts +=
-                            e.requests.iter().map(RequestOutcome::retries).sum::<u64>();
-                        summary.failures.push(e);
-                    }
-                }
-            }
-        }
-        if summary.runs.is_empty() {
-            summary.error = summary
-                .failures
-                .last()
-                .map(|failure| failure.message.clone())
-                .or_else(|| Some("no successful rounds".to_string()));
-            if !sent_finished {
-                if let Some(tx) = &tx {
-                    let _ = tx.send(LaneUpdate {
-                        provider: Arc::from(summary.name.as_str()),
-                        variant: config.variant.clone(),
-                        model: Some(Arc::clone(&model_label)),
-                        tokens: 0,
-                        elapsed_ms: 0.0,
-                        ttfb_ms: None,
-                        finished: true,
-                        error: summary.error.clone(),
-                        server_ms: None,
-                        last_token: None,
-                        ratelimit: None,
-                    });
-                }
+        if let Err(msg) = config.validate_arrival() {
+            summary.error = Some(msg.clone());
+            if let Some(tx) = &tx {
+                let _ = tx.send(LaneUpdate {
+                    provider: Arc::clone(&spec.id),
+                    variant: config.variant.clone(),
+                    model: Some(Arc::clone(&model_label)),
+                    tokens: 0,
+                    elapsed_ms: 0.0,
+                    ttfb_ms: None,
+                    finished: true,
+                    error: Some(msg),
+                    server_ms: None,
+                    last_token: None,
+                    ratelimit: None,
+                });
             }
             return summary;
         }
-        if !sent_finished {
+
+        if config.arrival_mode.is_open_loop() {
+            run_open_loop_lane(
+                &client,
+                &spec,
+                &model,
+                &model_label,
+                &config,
+                &stop,
+                tx.as_ref(),
+                &mut summary,
+            )
+            .await;
+        } else {
+            run_closed_loop_lane(
+                &client,
+                &spec,
+                &model,
+                &model_label,
+                &config,
+                &stop,
+                tx.as_ref(),
+                &mut summary,
+            )
+            .await;
+        }
+
+        if summary.runs.is_empty() {
+            if summary.error.is_none() {
+                summary.error = summary
+                    .failures
+                    .last()
+                    .map(|failure| failure.message.clone())
+                    .or_else(|| Some("no successful rounds".to_string()));
+            }
             if let Some(tx) = &tx {
                 let _ = tx.send(LaneUpdate {
                     provider: Arc::from(summary.name.as_str()),
                     variant: config.variant.clone(),
                     model: Some(Arc::clone(&model_label)),
-                    tokens: summary.mean_tokens() as u64,
-                    elapsed_ms: summary.mean_total_ms(),
-                    ttfb_ms: Some(summary.mean_ttfb_ms()),
+                    tokens: 0,
+                    elapsed_ms: 0.0,
+                    ttfb_ms: None,
                     finished: true,
-                    error: None,
-                    server_ms: summary.median_server_ms(),
+                    error: summary.error.clone(),
+                    server_ms: None,
                     last_token: None,
-                    ratelimit: summary
-                        .runs
-                        .iter()
-                        .rev()
-                        .find_map(|r| r.ratelimit_remaining.clone()),
+                    ratelimit: None,
                 });
             }
+            return summary;
+        }
+        if let Some(tx) = &tx {
+            let _ = tx.send(LaneUpdate {
+                provider: Arc::from(summary.name.as_str()),
+                variant: config.variant.clone(),
+                model: Some(Arc::clone(&model_label)),
+                tokens: summary.mean_tokens() as u64,
+                elapsed_ms: summary.mean_total_ms(),
+                ttfb_ms: Some(summary.mean_ttfb_ms()),
+                finished: true,
+                error: None,
+                server_ms: summary.median_server_ms(),
+                last_token: None,
+                ratelimit: summary
+                    .runs
+                    .iter()
+                    .rev()
+                    .find_map(|r| r.ratelimit_remaining.clone()),
+            });
         }
         summary
     })
+}
+
+async fn run_warmup_rounds(
+    client: &reqwest::Client,
+    spec: &ProviderSpec,
+    model: &str,
+    model_label: &Arc<str>,
+    config: &BenchConfig,
+    stop: &Arc<std::sync::atomic::AtomicBool>,
+    tx: Option<&mpsc::Sender<LaneUpdate>>,
+) {
+    let probe = config.warmup_mode == crate::bench::WarmupMode::ConnectionProbe;
+    for round in 0..config.warmup {
+        if stop.load(std::sync::atomic::Ordering::Relaxed) {
+            break;
+        }
+        let (prompt_id, prompt) = if probe {
+            ("", "ping")
+        } else {
+            crate::workload::prompt_for(&config.prompt, &config.workload, config.warmup, round)
+        };
+        if let Err(e) = run_round(
+            client,
+            spec,
+            model,
+            config,
+            RoundPrompt {
+                id: prompt_id,
+                text: prompt,
+                probe,
+            },
+            stop,
+            tx,
+        )
+        .await
+        {
+            if let Some(tx) = tx {
+                let _ = tx.send(LaneUpdate {
+                    provider: Arc::clone(&spec.id),
+                    variant: config.variant.clone(),
+                    model: Some(Arc::clone(model_label)),
+                    tokens: 0,
+                    elapsed_ms: 0.0,
+                    ttfb_ms: None,
+                    finished: false,
+                    error: Some(e.message),
+                    server_ms: None,
+                    last_token: None,
+                    ratelimit: None,
+                });
+            }
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn run_closed_loop_lane(
+    client: &reqwest::Client,
+    spec: &ProviderSpec,
+    model: &str,
+    model_label: &Arc<str>,
+    config: &BenchConfig,
+    stop: &Arc<std::sync::atomic::AtomicBool>,
+    tx: Option<&mpsc::Sender<LaneUpdate>>,
+    summary: &mut LaneSummary,
+) {
+    run_warmup_rounds(client, spec, model, model_label, config, stop, tx).await;
+
+    let measured_start = Instant::now();
+    let deadline = config
+        .duration_secs
+        .and_then(|secs| measured_start.checked_add(Duration::from_secs(secs)));
+
+    let mut idx: usize = 0;
+    loop {
+        if deadline.is_none() && idx >= config.runs {
+            break;
+        }
+        if stop.load(std::sync::atomic::Ordering::Relaxed) {
+            break;
+        }
+        if idx > 0 && deadline.is_some_and(|dl| Instant::now() >= dl) {
+            break;
+        }
+        let round = config.warmup.saturating_add(idx);
+        idx = idx.saturating_add(1);
+        let (prompt_id, prompt) =
+            crate::workload::prompt_for(&config.prompt, &config.workload, config.warmup, round);
+        let outcome = run_round(
+            client,
+            spec,
+            model,
+            config,
+            RoundPrompt {
+                id: prompt_id,
+                text: prompt,
+                probe: false,
+            },
+            stop,
+            tx,
+        )
+        .await;
+        match outcome {
+            Ok(metrics) => {
+                summary.retry_attempts += metrics
+                    .requests
+                    .iter()
+                    .map(RequestOutcome::retries)
+                    .sum::<u64>();
+                summary.runs.push(metrics);
+            }
+            Err(e) => {
+                if let Some(tx) = tx {
+                    let _ = tx.send(LaneUpdate {
+                        provider: Arc::clone(&spec.id),
+                        variant: config.variant.clone(),
+                        model: Some(Arc::clone(model_label)),
+                        tokens: 0,
+                        elapsed_ms: 0.0,
+                        ttfb_ms: None,
+                        finished: false,
+                        error: Some(e.message.clone()),
+                        server_ms: None,
+                        last_token: None,
+                        ratelimit: None,
+                    });
+                }
+                summary.retry_attempts +=
+                    e.requests.iter().map(RequestOutcome::retries).sum::<u64>();
+                summary.failures.push(e);
+            }
+        }
+    }
+    if summary.measured_rounds() > 0 {
+        summary.measured_wall_ms = Some(measured_start.elapsed().as_secs_f64() * 1000.0);
+    }
+}
+
+fn wrap_single_outcome(
+    outcome: RequestOutcome,
+    prompt_id: &str,
+) -> std::result::Result<RunMetrics, RoundFailure> {
+    if let Some(m) = outcome.metrics() {
+        let mut metrics = m.clone();
+        metrics.total_ms = outcome.elapsed_ms;
+        metrics.ttfb_ms = outcome.effective_ttfb_ms().unwrap_or(0.0);
+        metrics.requests = vec![outcome];
+        Ok(metrics)
+    } else {
+        let mut failure = outcome.failure().cloned().unwrap_or_else(|| {
+            attempt_failure(
+                &Error::Protocol("round produced no metrics".into()),
+                prompt_id,
+                0.0,
+                1,
+            )
+        });
+        failure.elapsed_ms = outcome.elapsed_ms;
+        failure.requests = vec![outcome];
+        Err(failure)
+    }
+}
+
+fn record_open_loop_result(
+    res: std::result::Result<
+        (usize, std::result::Result<RunMetrics, RoundFailure>),
+        tokio::task::JoinError,
+    >,
+    completed: &mut Vec<(usize, std::result::Result<RunMetrics, RoundFailure>)>,
+    spec: &ProviderSpec,
+    model_label: &Arc<str>,
+    config: &BenchConfig,
+    tx: Option<&mpsc::Sender<LaneUpdate>>,
+) {
+    let (idx, outcome) = match res {
+        Ok(pair) => pair,
+        Err(join_err) => (
+            usize::MAX,
+            Err(attempt_failure(
+                &Error::Stream(format!("request task failed: {join_err}")),
+                "",
+                0.0,
+                1,
+            )),
+        ),
+    };
+    if let Some(tx) = tx {
+        match &outcome {
+            Ok(m) => {
+                let _ = tx.send(LaneUpdate {
+                    provider: Arc::clone(&spec.id),
+                    variant: config.variant.clone(),
+                    model: Some(Arc::clone(model_label)),
+                    tokens: m.tokens,
+                    elapsed_ms: m.total_ms,
+                    ttfb_ms: Some(m.ttfb_ms),
+                    finished: false,
+                    error: None,
+                    server_ms: m.server_ms,
+                    last_token: None,
+                    ratelimit: m.ratelimit_remaining.clone(),
+                });
+            }
+            Err(e) => {
+                let _ = tx.send(LaneUpdate {
+                    provider: Arc::clone(&spec.id),
+                    variant: config.variant.clone(),
+                    model: Some(Arc::clone(model_label)),
+                    tokens: 0,
+                    elapsed_ms: e.elapsed_ms,
+                    ttfb_ms: None,
+                    finished: false,
+                    error: Some(e.message.clone()),
+                    server_ms: None,
+                    last_token: None,
+                    ratelimit: None,
+                });
+            }
+        }
+    }
+    completed.push((idx, outcome));
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn run_open_loop_lane(
+    client: &reqwest::Client,
+    spec: &ProviderSpec,
+    model: &str,
+    model_label: &Arc<str>,
+    config: &BenchConfig,
+    stop: &Arc<std::sync::atomic::AtomicBool>,
+    tx: Option<&mpsc::Sender<LaneUpdate>>,
+    summary: &mut LaneSummary,
+) {
+    summary.concurrency = 1;
+    run_warmup_rounds(client, spec, model, model_label, config, stop, tx).await;
+
+    let measured_start = tokio::time::Instant::now();
+    let deadline = config
+        .duration_secs
+        .and_then(|secs| measured_start.checked_add(Duration::from_secs(secs)));
+    let sem = Arc::new(tokio::sync::Semaphore::new(
+        config.effective_max_in_flight(),
+    ));
+    let mut tasks: tokio::task::JoinSet<(usize, std::result::Result<RunMetrics, RoundFailure>)> =
+        tokio::task::JoinSet::new();
+    let mut completed: Vec<(usize, std::result::Result<RunMetrics, RoundFailure>)> = Vec::new();
+    let mut prng_state = config.sampling.seed.unwrap_or(0x4C4C_4D52_4143_4531_u64);
+    let mut next_tick = measured_start;
+    let mut dispatch_idx: usize = 0;
+
+    loop {
+        if deadline.is_none() && dispatch_idx >= config.runs {
+            break;
+        }
+        if stop.load(std::sync::atomic::Ordering::Relaxed)
+            || deadline.is_some_and(|dl| tokio::time::Instant::now() >= dl)
+        {
+            break;
+        }
+
+        if dispatch_idx > 0 {
+            let advanced = match config.arrival_mode {
+                ArrivalMode::ConstantRps(rps) => {
+                    Duration::try_from_secs_f64((dispatch_idx as f64) / rps)
+                        .ok()
+                        .and_then(|offset| measured_start.checked_add(offset))
+                }
+                ArrivalMode::PoissonRps(rps) => {
+                    let gap = poisson_inter_arrival_secs(&mut prng_state, rps);
+                    Duration::try_from_secs_f64(gap)
+                        .ok()
+                        .and_then(|step| next_tick.checked_add(step))
+                }
+                ArrivalMode::ClosedLoop => None,
+            };
+            let Some(scheduled) = advanced else {
+                break;
+            };
+            next_tick = scheduled;
+        }
+
+        // Wait until the scheduled arrival tick (bounded by deadline), reaping
+        // finished tasks and checking stop/deadline at least every 100 ms.
+        let wait_target = deadline.map_or(next_tick, |dl| next_tick.min(dl));
+        let mut aborted = false;
+        loop {
+            while let Some(res) = tasks.try_join_next() {
+                record_open_loop_result(res, &mut completed, spec, model_label, config, tx);
+            }
+            if stop.load(std::sync::atomic::Ordering::Relaxed) {
+                aborted = true;
+                break;
+            }
+            let now = tokio::time::Instant::now();
+            if deadline.is_some_and(|dl| now >= dl) {
+                aborted = true;
+                break;
+            }
+            if now >= wait_target {
+                break;
+            }
+            let step = (wait_target - now).min(Duration::from_millis(100));
+            if tasks.is_empty() {
+                tokio::time::sleep(step).await;
+            } else {
+                tokio::select! {
+                    _ = tokio::time::sleep(step) => {}
+                    Some(res) = tasks.join_next() => {
+                        record_open_loop_result(res, &mut completed, spec, model_label, config, tx);
+                    }
+                }
+            }
+        }
+        if aborted {
+            break;
+        }
+
+        // Acquire an in-flight permit while continuing to reap completed tasks
+        // and honouring stop/deadline so saturation never deadlocks or hangs.
+        let permit = loop {
+            while let Some(res) = tasks.try_join_next() {
+                record_open_loop_result(res, &mut completed, spec, model_label, config, tx);
+            }
+            if stop.load(std::sync::atomic::Ordering::Relaxed)
+                || deadline.is_some_and(|dl| tokio::time::Instant::now() >= dl)
+            {
+                break None;
+            }
+            if let Ok(p) = Arc::clone(&sem).try_acquire_owned() {
+                break Some(p);
+            }
+            let acq = Arc::clone(&sem).acquire_owned();
+            let tick = tokio::time::sleep(Duration::from_millis(100));
+            if tasks.is_empty() {
+                tokio::select! {
+                    res = acq => match res {
+                        Ok(p) => break Some(p),
+                        Err(_) => break None,
+                    },
+                    _ = tick => {}
+                }
+            } else {
+                tokio::select! {
+                    res = acq => match res {
+                        Ok(p) => break Some(p),
+                        Err(_) => break None,
+                    },
+                    Some(res) = tasks.join_next() => {
+                        record_open_loop_result(res, &mut completed, spec, model_label, config, tx);
+                    }
+                    _ = tick => {}
+                }
+            }
+        };
+        let Some(permit) = permit else {
+            break;
+        };
+        if stop.load(std::sync::atomic::Ordering::Relaxed)
+            || deadline.is_some_and(|dl| tokio::time::Instant::now() >= dl)
+        {
+            drop(permit);
+            break;
+        }
+
+        let (prompt_id, prompt) = crate::workload::prompt_for(
+            &config.prompt,
+            &config.workload,
+            config.warmup,
+            config.warmup.saturating_add(dispatch_idx),
+        );
+        let job = build_request_job(
+            client,
+            spec,
+            model,
+            model_label,
+            config,
+            RoundPrompt {
+                id: prompt_id,
+                text: prompt,
+                probe: false,
+            },
+        );
+        let stop_clone = Arc::clone(stop);
+        let retries = config.retries;
+        let prompt_id_owned = prompt_id.to_string();
+        let task_checked = job.tools || job.expect.is_some();
+        let idx = dispatch_idx;
+        tasks.spawn(async move {
+            let _permit = permit;
+            let outcome =
+                std::panic::AssertUnwindSafe(request_with_retries(job, retries, &stop_clone, None))
+                    .catch_unwind()
+                    .await
+                    .unwrap_or_else(|_| RequestOutcome {
+                        elapsed_ms: 0.0,
+                        attempts: vec![RequestAttempt::Failure(RoundFailure {
+                            task_checked,
+                            requests: Vec::new(),
+                            elapsed_ms: 0.0,
+                            class: FailureClass::Stream,
+                            attempts: 1,
+                            message: "request task panicked".to_string(),
+                            prompt_id: prompt_id_owned.clone(),
+                        })],
+                    });
+            (idx, wrap_single_outcome(outcome, &prompt_id_owned))
+        });
+
+        dispatch_idx = dispatch_idx.saturating_add(1);
+    }
+
+    while let Some(res) = tasks.join_next().await {
+        record_open_loop_result(res, &mut completed, spec, model_label, config, tx);
+    }
+    if !completed.is_empty() {
+        summary.measured_wall_ms = Some(measured_start.elapsed().as_secs_f64() * 1000.0);
+    }
+    completed.sort_by_key(|(idx, _)| *idx);
+    for (_, outcome) in completed {
+        match outcome {
+            Ok(metrics) => {
+                summary.retry_attempts += metrics
+                    .requests
+                    .iter()
+                    .map(RequestOutcome::retries)
+                    .sum::<u64>();
+                summary.runs.push(metrics);
+            }
+            Err(failure) => {
+                summary.retry_attempts += failure
+                    .requests
+                    .iter()
+                    .map(RequestOutcome::retries)
+                    .sum::<u64>();
+                summary.failures.push(failure);
+            }
+        }
+    }
 }
 
 /// What one round sends: the workload prompt, or a warmup connection probe.
@@ -266,6 +704,72 @@ struct RoundPrompt<'a> {
     id: &'a str,
     text: &'a str,
     probe: bool,
+}
+
+fn build_request_job(
+    client: &reqwest::Client,
+    spec: &ProviderSpec,
+    model: &str,
+    model_label: &Arc<str>,
+    config: &BenchConfig,
+    prompt: RoundPrompt<'_>,
+) -> RequestJob {
+    let RoundPrompt {
+        id: prompt_id,
+        text: prompt,
+        probe,
+    } = prompt;
+    let item = config.workload.iter().find(|item| item.id == prompt_id);
+    let mut sampling = config.sampling.clone();
+    if let Some(system) = item.and_then(|item| item.system.clone()) {
+        sampling.system = Some(system);
+    }
+    if probe {
+        // A connection probe carries no system prompt, JSON output
+        // constraint, reasoning/thinking controls, prompt-cache
+        // breakpoints, or tool schemas, so warmup cannot prime the prefix
+        // cache or trigger HTTP 400s on minimal "ping" prompts (e.g.
+        // `max_tokens > budget_tokens`).
+        sampling.system = None;
+        sampling.json_output = None;
+        sampling.reasoning_effort = None;
+        sampling.thinking_budget = None;
+        sampling.prompt_cache = None;
+    }
+    RequestJob {
+        client: client.clone(),
+        spec: spec.clone(),
+        model: model.to_string(),
+        model_label: Arc::clone(model_label),
+        prompt: prompt.to_string(),
+        prompt_id: prompt_id.to_string(),
+        messages: if probe {
+            Vec::new()
+        } else {
+            item.map(|item| item.messages.clone()).unwrap_or_default()
+        },
+        expect: if probe {
+            None
+        } else {
+            item.and_then(|item| item.expect.clone())
+        },
+        expect_match: item.map(|item| item.expect_match).unwrap_or_default(),
+        max_tokens: if probe { 16 } else { config.max_tokens },
+        timeout: Duration::from_secs(config.timeout_secs),
+        tools: if probe {
+            false
+        } else {
+            config.tools || item.is_some_and(|item| item.tool.is_some())
+        },
+        tool_task: config.tool_task.clone(),
+        tool: if probe {
+            None
+        } else {
+            item.and_then(|item| item.tool.clone())
+        },
+        variant_label: config.variant.clone(),
+        sampling,
+    }
 }
 
 async fn run_round(
@@ -278,65 +782,22 @@ async fn run_round(
     progress: Option<&mpsc::Sender<LaneUpdate>>,
 ) -> Result<RunMetrics, RoundFailure> {
     let started = Instant::now();
-    let RoundPrompt {
-        id: prompt_id,
-        text: prompt,
-        probe,
-    } = prompt;
+    let prompt_id = prompt.id;
     let model_label: Arc<str> = Arc::from(model);
     let mut tasks = tokio::task::JoinSet::new();
     for index in 0..config.concurrency.max(1) {
-        let item = config.workload.iter().find(|item| item.id == prompt_id);
-        let mut sampling = config.sampling.clone();
-        if let Some(system) = item.and_then(|item| item.system.clone()) {
-            sampling.system = Some(system);
-        }
-        if probe {
-            // A connection probe carries no system prompt, JSON output
-            // constraint, reasoning/thinking controls, prompt-cache
-            // breakpoints, or tool schemas, so warmup cannot prime the prefix
-            // cache or trigger HTTP 400s on minimal "ping" prompts (e.g.
-            // `max_tokens > budget_tokens`).
-            sampling.system = None;
-            sampling.json_output = None;
-            sampling.reasoning_effort = None;
-            sampling.thinking_budget = None;
-            sampling.prompt_cache = None;
-        }
-        let job = RequestJob {
-            client: client.clone(),
-            spec: spec.clone(),
-            model: model.to_string(),
-            model_label: Arc::clone(&model_label),
-            prompt: prompt.to_string(),
-            prompt_id: prompt_id.to_string(),
-            messages: if probe {
-                Vec::new()
-            } else {
-                item.map(|item| item.messages.clone()).unwrap_or_default()
+        let job = build_request_job(
+            client,
+            spec,
+            model,
+            &model_label,
+            config,
+            RoundPrompt {
+                id: prompt.id,
+                text: prompt.text,
+                probe: prompt.probe,
             },
-            expect: if probe {
-                None
-            } else {
-                item.and_then(|item| item.expect.clone())
-            },
-            expect_match: item.map(|item| item.expect_match).unwrap_or_default(),
-            max_tokens: if probe { 16 } else { config.max_tokens },
-            timeout: Duration::from_secs(config.timeout_secs),
-            tools: if probe {
-                false
-            } else {
-                config.tools || item.is_some_and(|item| item.tool.is_some())
-            },
-            tool_task: config.tool_task.clone(),
-            tool: if probe {
-                None
-            } else {
-                item.and_then(|item| item.tool.clone())
-            },
-            variant_label: config.variant.clone(),
-            sampling,
-        };
+        );
         let progress = progress.cloned();
         let stop = Arc::clone(stop);
         let retries = config.retries;
@@ -565,45 +1026,44 @@ async fn single_request(
     job: RequestJob,
     progress: Option<&mpsc::Sender<LaneUpdate>>,
 ) -> crate::error::Result<RunMetrics> {
-    let RequestJob {
-        client,
-        spec,
-        model,
-        model_label,
-        prompt,
-        prompt_id,
-        messages,
-        expect,
-        expect_match,
-        max_tokens,
-        timeout,
-        tools,
-        tool_task,
-        tool,
-        variant_label,
-        sampling,
-    } = job;
     let req = CompletionRequest {
-        model: &model,
-        prompt: &prompt,
-        max_tokens,
-        tools,
-        tool_task: Some(&tool_task),
-        sampling,
-        messages: &messages,
-        tool: tool.as_ref(),
+        model: &job.model,
+        prompt: &job.prompt,
+        max_tokens: job.max_tokens,
+        tools: job.tools,
+        tool_task: Some(&job.tool_task),
+        sampling: job.sampling.clone(),
+        messages: &job.messages,
+        tool: job.tool.as_ref(),
     };
     let start = Instant::now();
-    let deadline = tokio::time::Instant::now() + timeout;
-    let mut stream = tokio::time::timeout_at(deadline, stream_completion(&client, &spec, &req))
+    let deadline = tokio::time::Instant::now() + job.timeout;
+    let stream = tokio::time::timeout_at(deadline, stream_completion(&job.client, &job.spec, &req))
         .await
         .map_err(|_| {
             Error::Stream(format!(
-                "{} ({model}): request timed out after {timeout:?}",
-                spec.id
+                "{} ({}): request timed out after {:?}",
+                job.spec.id, job.model, job.timeout
             ))
         })??;
     let server_timing = stream.server_timing();
+    consume_stream(stream, server_timing, start, deadline, &job, progress).await
+}
+
+/// Consumes a decoded [`StreamEvent`] stream until completion or deadline,
+/// tracking TTFT, deduplicated inter-token latency (for both `token` and
+/// `tool_args`), usage, and task validation.
+async fn consume_stream<S>(
+    mut stream: S,
+    server_timing: ServerTiming,
+    start: Instant,
+    deadline: tokio::time::Instant,
+    job: &RequestJob,
+    progress: Option<&mpsc::Sender<LaneUpdate>>,
+) -> crate::error::Result<RunMetrics>
+where
+    S: Stream<Item = crate::error::Result<StreamEvent>> + Unpin,
+{
     let mut ttfb: Option<Duration> = None;
     let mut tokens = 0u64;
     let mut chars = 0u64;
@@ -630,8 +1090,10 @@ async fn single_request(
             biased;
             _ = &mut sleep => {
                 return Err(Error::Stream(format!(
-                    "{} ({model}): request timed out after {timeout:?} ({} tokens received)",
-                    spec.id,
+                    "{} ({}): request timed out after {:?} ({} tokens received)",
+                    job.spec.id,
+                    job.model,
+                    job.timeout,
                     tokens,
                 )));
             }
@@ -640,9 +1102,20 @@ async fn single_request(
         let Some(event) = next else { break };
         let event: StreamEvent = event?;
         let now = Instant::now();
-        let first_output = event.token.is_some() || event.tool_args.is_some();
-        if ttfb.is_none() && first_output {
-            ttfb = Some(now - start);
+        let has_output = event.token.is_some() || event.tool_args.is_some();
+        if has_output {
+            if ttfb.is_none() {
+                ttfb = Some(now.duration_since(start));
+            } else if let Some(prev) = last_token_at {
+                let gap_ms = now.duration_since(prev).as_secs_f64() * 1000.0;
+                if itl_gaps_ms.len() < MAX_ITL_GAPS {
+                    itl_gaps_ms.push(gap_ms);
+                }
+                if gap_ms > STUTTER_MS {
+                    stutters += 1;
+                }
+            }
+            last_token_at = Some(now);
         }
         if let Some(fragment) = &event.tool_args {
             push_capped(&mut tool_args, fragment, MAX_TOOL_ARGS_BYTES);
@@ -654,28 +1127,18 @@ async fn single_request(
             chars += fragment.len() as u64;
         }
         if let Some(t) = &event.token {
-            if let Some(last) = last_token_at {
-                let gap_ms = (now - last).as_secs_f64() * 1000.0;
-                if itl_gaps_ms.len() < MAX_ITL_GAPS {
-                    itl_gaps_ms.push(gap_ms);
-                }
-                if gap_ms > STUTTER_MS {
-                    stutters += 1;
-                }
-            }
-            last_token_at = Some(now);
             tokens += 1;
             chars += t.len() as u64;
-            if expect.is_some() {
+            if job.expect.is_some() {
                 push_capped(&mut answer, t, MAX_ANSWER_BYTES);
             }
             if let Some(tx) = progress {
                 let _ = tx.send(LaneUpdate {
-                    provider: Arc::clone(&spec.id),
-                    variant: variant_label.clone(),
-                    model: Some(Arc::clone(&model_label)),
+                    provider: Arc::clone(&job.spec.id),
+                    variant: job.variant_label.clone(),
+                    model: Some(Arc::clone(&job.model_label)),
                     tokens,
-                    elapsed_ms: (now - start).as_secs_f64() * 1000.0,
+                    elapsed_ms: now.duration_since(start).as_secs_f64() * 1000.0,
                     ttfb_ms: ttfb.map(|d| d.as_secs_f64() * 1000.0),
                     finished: false,
                     error: None,
@@ -726,11 +1189,11 @@ async fn single_request(
     let ttfb = ttfb.ok_or_else(|| {
         if saw_reasoning {
             Error::Protocol(format!(
-                "{}: reasoning budget exhausted before first visible token (increase --max-tokens={max_tokens})",
-                spec.id
+                "{}: reasoning budget exhausted before first visible token (increase --max-tokens={})",
+                job.spec.id, job.max_tokens
             ))
         } else {
-            Error::Protocol(format!("{}: empty response stream", spec.id))
+            Error::Protocol(format!("{}: empty response stream", job.spec.id))
         }
     })?;
     // Visible streamed tokens: event count floored by a chars/4 estimate,
@@ -742,12 +1205,12 @@ async fn single_request(
         tokens = visible_tokens;
     }
     let task_ok = crate::tools::task_ok_with_tool(
-        tools,
-        &tool_task,
+        job.tools,
+        &job.tool_task,
         &tool_args,
-        tool.as_ref().map(|tool| &tool.parameters),
-        expect.as_deref(),
-        expect_match,
+        job.tool.as_ref().map(|tool| &tool.parameters),
+        job.expect.as_deref(),
+        job.expect_match,
         &answer,
     );
     Ok(RunMetrics {
@@ -770,7 +1233,7 @@ async fn single_request(
         itl_gaps_ms,
         stutters,
         visible_tokens,
-        prompt_id,
+        prompt_id: job.prompt_id.clone(),
         task_ok,
     })
 }
@@ -842,5 +1305,252 @@ mod tests {
         let completed = sleep_stoppable(Duration::from_secs(30), &stop).await;
         assert!(!completed);
         assert!(started.elapsed() < Duration::from_secs(1));
+    }
+
+    #[test]
+    fn poisson_inter_arrival_52bit_open_interval_is_strictly_positive_and_finite() {
+        for raw in [
+            0u64,
+            1,
+            (1u64 << 12) - 1,
+            1u64 << 12,
+            u64::MAX - 1,
+            u64::MAX,
+        ] {
+            let gap = poisson_inter_arrival_from_raw(raw, 10.0);
+            assert!(
+                gap.is_finite() && gap > 0.0,
+                "raw={raw:#x} produced non-positive/non-finite gap {gap}"
+            );
+        }
+        // Determinism (Common Random Numbers): identical seed yields identical draws.
+        let mut s1 = 42u64;
+        let mut s2 = 42u64;
+        let draws_a: Vec<f64> = (0..128)
+            .map(|_| poisson_inter_arrival_secs(&mut s1, 5.0))
+            .collect();
+        let draws_b: Vec<f64> = (0..128)
+            .map(|_| poisson_inter_arrival_secs(&mut s2, 5.0))
+            .collect();
+        assert_eq!(draws_a, draws_b);
+        assert!(draws_a.iter().all(|g| g.is_finite() && *g > 0.0));
+    }
+
+    #[tokio::test]
+    async fn open_loop_constant_rps_runs_deterministically_and_stamps_wall_ms() {
+        let workload = vec![
+            crate::workload::WorkloadPrompt::text("p0", "zero"),
+            crate::workload::WorkloadPrompt::text("p1", "one"),
+            crate::workload::WorkloadPrompt::text("p2", "two"),
+        ];
+        let (handle, rx) = spawn_lane(
+            reqwest::Client::new(),
+            ProviderSpec::mock(),
+            "mock-1".into(),
+            BenchConfig {
+                prompt: "hi".into(),
+                runs: 4,
+                warmup: 1,
+                concurrency: 1,
+                arrival_mode: ArrivalMode::ConstantRps(200.0),
+                max_in_flight: Some(2),
+                workload,
+                ..BenchConfig::default()
+            },
+        );
+        let summary = handle.await.expect("lane task");
+        assert!(summary.successful(), "error: {:?}", summary.error);
+        assert_eq!(summary.concurrency, 1);
+        assert_eq!(summary.runs.len(), 4);
+        assert!(summary.measured_wall_ms.is_some_and(|w| w > 0.0));
+        assert!(summary.achieved_rps().is_some_and(|r| r > 0.0));
+        assert!(summary.wall_tokens_per_sec().is_some_and(|t| t > 0.0));
+        // Deterministic dispatch-index order must match workload cycle starting after warmup.
+        let ids: Vec<&str> = summary.runs.iter().map(|r| r.prompt_id.as_str()).collect();
+        assert_eq!(ids, vec!["p0", "p1", "p2", "p0"]);
+        let updates: Vec<LaneUpdate> = rx.try_iter().collect();
+        assert_eq!(
+            updates.iter().filter(|u| u.finished).count(),
+            1,
+            "must emit finished:true exactly once"
+        );
+    }
+
+    #[tokio::test]
+    async fn open_loop_poisson_and_duration_ignores_runs_cap() {
+        let (handle, rx) = spawn_lane(
+            reqwest::Client::new(),
+            ProviderSpec::mock(),
+            "mock-1".into(),
+            BenchConfig {
+                prompt: "hi".into(),
+                runs: 1,
+                warmup: 0,
+                duration_secs: Some(1),
+                arrival_mode: ArrivalMode::PoissonRps(25.0),
+                max_in_flight: Some(4),
+                sampling: crate::provider::Sampling {
+                    seed: Some(7),
+                    ..crate::provider::Sampling::default()
+                },
+                ..BenchConfig::default()
+            },
+        );
+        let summary = handle.await.expect("lane task");
+        assert!(summary.successful(), "error: {:?}", summary.error);
+        // Must not cap at runs=1 when duration_secs is set.
+        assert!(
+            summary.runs.len() > 1,
+            "expected >1 requests during 1s duration at 25 RPS, got {}",
+            summary.runs.len()
+        );
+        assert!(summary.measured_wall_ms.is_some_and(|w| w >= 900.0));
+        let updates: Vec<LaneUpdate> = rx.try_iter().collect();
+        assert_eq!(updates.iter().filter(|u| u.finished).count(), 1);
+    }
+
+    #[tokio::test]
+    async fn invalid_arrival_config_fails_fast_and_emits_single_finished_update() {
+        let (handle, rx) = spawn_lane(
+            reqwest::Client::new(),
+            ProviderSpec::mock(),
+            "mock-1".into(),
+            BenchConfig {
+                prompt: "hi".into(),
+                runs: 3,
+                warmup: 0,
+                concurrency: 2,
+                arrival_mode: ArrivalMode::ConstantRps(5.0),
+                ..BenchConfig::default()
+            },
+        );
+        let summary = handle.await.expect("lane task");
+        assert!(!summary.successful());
+        assert!(summary.error.is_some());
+        let updates: Vec<LaneUpdate> = rx.try_iter().collect();
+        assert_eq!(updates.len(), 1);
+        assert!(updates[0].finished);
+        assert!(updates[0].error.is_some());
+    }
+
+    #[tokio::test]
+    async fn consume_stream_deduplicates_token_plus_tool_args_and_tracks_tool_only_itl() {
+        let make_job = || RequestJob {
+            client: reqwest::Client::new(),
+            spec: ProviderSpec::mock(),
+            model: "mock-1".into(),
+            model_label: Arc::from("mock-1"),
+            prompt: "hi".into(),
+            prompt_id: String::new(),
+            messages: Vec::new(),
+            expect: None,
+            expect_match: crate::workload::ExpectMatch::Exact,
+            max_tokens: 32,
+            timeout: Duration::from_secs(5),
+            tools: false,
+            tool_task: "weather".into(),
+            tool: None,
+            variant_label: None,
+            sampling: crate::provider::Sampling::default(),
+        };
+
+        // 1. Frame carrying BOTH token and tool_args must record 0 ITL gaps on first frame
+        //    and 1 gap on second frame (never a synthetic 0.0ms double-count).
+        let combined = futures_util::stream::iter(vec![
+            Ok(StreamEvent {
+                prompt_tokens: Some(10),
+                reasoning_seen: true,
+                ..StreamEvent::default()
+            }),
+            Ok(StreamEvent {
+                token: Some("hello".into()),
+                tool_args: Some("{\"a\":".into()),
+                ..StreamEvent::default()
+            }),
+            Ok(StreamEvent {
+                token: Some(" world".into()),
+                tool_args: Some("1}".into()),
+                ..StreamEvent::default()
+            }),
+        ]);
+        let start = Instant::now();
+        let m = consume_stream(
+            combined,
+            ServerTiming::default(),
+            start,
+            tokio::time::Instant::now() + Duration::from_secs(5),
+            &make_job(),
+            None,
+        )
+        .await
+        .expect("combined stream");
+        assert_eq!(
+            m.itl_gaps_ms.len(),
+            1,
+            "two output frames must produce exactly 1 ITL gap, got {:?}",
+            m.itl_gaps_ms
+        );
+        assert_eq!(m.tool_args, "{\"a\":1}");
+
+        // 2. Tool-args-only stream: usage/reasoning frame does not start TTFT or ITL,
+        //    3 tool_args frames produce 2 ITL gaps.
+        let tool_only = futures_util::stream::iter(vec![
+            Ok(StreamEvent {
+                prompt_tokens: Some(25),
+                ..StreamEvent::default()
+            }),
+            Ok(StreamEvent {
+                tool_args: Some("{\"city\":".into()),
+                ..StreamEvent::default()
+            }),
+            Ok(StreamEvent {
+                tool_args: Some("\"NYC\"".into()),
+                ..StreamEvent::default()
+            }),
+            Ok(StreamEvent {
+                tool_args: Some("}".into()),
+                completion_tokens: Some(6),
+                ..StreamEvent::default()
+            }),
+        ]);
+        let m_tool = consume_stream(
+            tool_only,
+            ServerTiming::default(),
+            Instant::now(),
+            tokio::time::Instant::now() + Duration::from_secs(5),
+            &make_job(),
+            None,
+        )
+        .await
+        .expect("tool-only stream");
+        assert_eq!(m_tool.itl_gaps_ms.len(), 2);
+        assert_eq!(m_tool.tool_args, "{\"city\":\"NYC\"}");
+        assert_eq!(m_tool.tokens, 6);
+    }
+
+    #[tokio::test]
+    async fn closed_loop_duration_overrides_runs_without_cli_sentinel() {
+        let cfg = BenchConfig {
+            prompt: "hello".into(),
+            runs: 1,
+            warmup: 0,
+            max_tokens: 4,
+            duration_secs: Some(1),
+            ..BenchConfig::default()
+        };
+        let (handle, _rx) = spawn_lane(
+            reqwest::Client::new(),
+            ProviderSpec::mock(),
+            "mock-fast".into(),
+            cfg,
+        );
+        let summary = handle.await.expect("join lane");
+        assert!(summary.successful());
+        assert!(
+            summary.runs.len() > 1,
+            "closed-loop duration_secs should override runs=1, got {} runs",
+            summary.runs.len()
+        );
+        assert!(summary.measured_wall_ms.is_some_and(|w| w >= 900.0));
     }
 }
