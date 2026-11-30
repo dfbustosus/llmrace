@@ -109,6 +109,17 @@ pub struct Profile {
     /// Concurrent requests per provider per round.
     #[serde(default)]
     pub concurrency: Option<usize>,
+    /// Target open-loop arrival rate in requests per second (`0.01..=10000`;
+    /// integers are accepted). Mutually exclusive with `concurrency > 1`.
+    #[serde(default, deserialize_with = "de_opt_f64")]
+    pub rps: Option<f64>,
+    /// Open-loop arrival distribution (`constant` or `poisson`; requires `rps`).
+    #[serde(default)]
+    pub arrival: Option<String>,
+    /// Maximum concurrent in-flight requests per lane in open-loop mode
+    /// (`1..=1024`; requires `rps`).
+    #[serde(default)]
+    pub max_in_flight: Option<usize>,
     /// Sampling cap passed as max_tokens.
     #[serde(default)]
     pub max_tokens: Option<u64>,
@@ -573,6 +584,30 @@ fn validate_profile(name: &str, p: &Profile) -> Result<()> {
             )));
         }
     }
+    if let Some(rps) = p.rps {
+        if p.concurrency.is_some_and(|c| c > 1) {
+            return Err(Error::Config(format!(
+                "profile '{name}': rps and concurrency > 1 are mutually exclusive"
+            )));
+        }
+        crate::bench::ArrivalMode::from_kind_and_rps(p.arrival.as_deref(), rps)
+            .map_err(|msg| Error::Config(format!("profile '{name}': {msg}")))?;
+        if let Some(mif) = p.max_in_flight {
+            crate::bench::ArrivalMode::check_max_in_flight(mif)
+                .map_err(|msg| Error::Config(format!("profile '{name}': {msg}")))?;
+        }
+    } else {
+        if p.arrival.is_some() {
+            return Err(Error::Config(format!(
+                "profile '{name}': arrival requires rps"
+            )));
+        }
+        if p.max_in_flight.is_some() {
+            return Err(Error::Config(format!(
+                "profile '{name}': max_in_flight requires rps"
+            )));
+        }
+    }
     Ok(())
 }
 
@@ -990,5 +1025,81 @@ mod tests {
             err.contains("profile 'bad': invalid prompt_cache '24h' (expected 5m or 1h)"),
             "{err}"
         );
+    }
+
+    #[test]
+    fn profile_validation_checks_open_loop_arrival_fields() {
+        // Integer rps, float rps, constant/poisson arrival, max_in_flight, and concurrency=1 all pass.
+        let valid = Config::from_toml_str(
+            r#"
+            [profiles.int_rps]
+            rps = 5
+            arrival = "constant"
+            max_in_flight = 32
+            concurrency = 1
+
+            [profiles.float_rps]
+            rps = 0.5
+            arrival = "poisson"
+            max_in_flight = 1024
+
+            [profiles.default_arrival]
+            rps = 2.5
+            "#,
+        )
+        .unwrap();
+
+        let int_rps = valid.profile("int_rps").unwrap();
+        assert_eq!(int_rps.rps, Some(5.0));
+        assert_eq!(int_rps.arrival.as_deref(), Some("constant"));
+        assert_eq!(int_rps.max_in_flight, Some(32));
+
+        let float_rps = valid.profile("float_rps").unwrap();
+        assert_eq!(float_rps.rps, Some(0.5));
+        assert_eq!(float_rps.arrival.as_deref(), Some("poisson"));
+        assert_eq!(float_rps.max_in_flight, Some(1024));
+
+        let default_arrival = valid.profile("default_arrival").unwrap();
+        assert_eq!(default_arrival.rps, Some(2.5));
+        assert!(default_arrival.arrival.is_none());
+        assert!(default_arrival.max_in_flight.is_none());
+
+        for (bad_toml, expected_substr) in [
+            (
+                "[profiles.p]\nrps = 5\nconcurrency = 2\n",
+                "mutually exclusive",
+            ),
+            (
+                "[profiles.p]\narrival = \"poisson\"\n",
+                "arrival requires rps",
+            ),
+            (
+                "[profiles.p]\nmax_in_flight = 16\n",
+                "max_in_flight requires rps",
+            ),
+            ("[profiles.p]\nrps = 0\n", "profile 'p':"),
+            ("[profiles.p]\nrps = -1.0\n", "profile 'p':"),
+            ("[profiles.p]\nrps = nan\n", "profile 'p':"),
+            ("[profiles.p]\nrps = inf\n", "profile 'p':"),
+            ("[profiles.p]\nrps = 0.001\n", "profile 'p':"),
+            ("[profiles.p]\nrps = 10001\n", "profile 'p':"),
+            (
+                "[profiles.p]\nrps = 5\narrival = \"burst\"\n",
+                "profile 'p':",
+            ),
+            ("[profiles.p]\nrps = 5\nmax_in_flight = 0\n", "profile 'p':"),
+            (
+                "[profiles.p]\nrps = 5\nmax_in_flight = 1025\n",
+                "profile 'p':",
+            ),
+        ] {
+            let err = Config::from_toml_str(bad_toml)
+                .expect_err(&format!("must reject:\n{bad_toml}"))
+                .to_string();
+            assert!(
+                err.contains(expected_substr),
+                "expected '{expected_substr}' in '{err}' for:\n{bad_toml}"
+            );
+        }
     }
 }
