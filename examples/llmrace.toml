@@ -37,6 +37,8 @@ system = "Answer with the fewest tokens that satisfy the request."
 # Unified reasoning controls (mapped per wire; omit to keep provider defaults):
 # reasoning_effort = "low"   # off | minimal | low | medium | high
 # thinking_budget = 2048     # 0..=1000000 tokens (Anthropic/Bedrock require max_tokens > thinking_budget)
+# Prompt prefix caching breakpoint TTL (Anthropic cache_control, Bedrock cachePoint, OpenAI prompt_cache_key):
+# prompt_cache = "5m"        # 5m | 1h
 runs = 5
 warmup = 1
 
