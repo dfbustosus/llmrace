@@ -72,3 +72,10 @@ path = "fuzz_targets/judge_response.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "prom_render"
+path = "fuzz_targets/prom_render.rs"
+test = false
+doc = false
+bench = false
