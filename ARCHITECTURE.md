@@ -14,15 +14,16 @@ main.rs            CLI (clap), profile/provider resolution, exit codes
 └── lib.rs
     ├── config     llmrace.toml profiles and [providers.<name>] custom gateways (defaults < profile < CLI)
     ├── variants   built-in and custom prompt shapes for --sweep
-    ├── workload   shared JSONL prompt workloads (exact / contains / regex / json_schema)
-    ├── tools/     tool-call tasks, schemas, and answer validation (`mod`, `schema`, `match_eval`)
+    ├── workload   shared JSONL prompt workloads (exact / contains / regex / json_schema / multi-tool / per-prompt rubric)
+    ├── tools/     tool-call tasks, schemas, tool-name selection, and answer validation (`mod`, `schema`, `match_eval`)
+    ├── judge      post-measurement LLM-as-judge rubric grading (nonce-delimited prompts, fail-closed JSON verdicts)
     ├── provider/  registry (`spec`), `request/{mod,body,models}`, `stream/{mod,decode,sse,bedrock,mock}`, `ndjson`, SigV4, OAuth, binary event-stream
     ├── sse        incremental SSE byte-stream parser (bounded 1 MiB buffer)
     ├── util       HTML/XML/Markdown escaping, URL redaction, bounded readers (`read_regular_file_bounded`, `read_utf8_bounded`)
     ├── bench      per-request attempts, closed/open-loop scheduler (`ArrivalMode`), retries, `RunMetrics` / `LaneSummary`
     ├── stats      Sample: percentiles (linear interp), t-CI, Welch t-test, 3σ outliers
     ├── cost       per-model pricing, cache discounts, and rate overrides
-    ├── score      weighted composite podium scoring (TTFB, tok/s, p95, task, cost)
+    ├── score      weighted composite podium scoring (TTFB, tok/s, p95, task, cost, cost_per_pass)
     ├── gates      all-lanes-failed and --max-ttfb CI gates
     ├── regression --baseline comparison, request_sha256 guard, per-prompt gate
     ├── report     markdown / JSON / CSV / HTML renderers and request hashing
@@ -49,7 +50,8 @@ CLI → resolve providers (+ profile, workload, sweep, custom endpoints)
             → stream_completion() → wire codec → StreamEvent
             → progress via mpsc (TUI) + RunMetrics
     → LaneSummary (aggregates via Sample, goodput, per-prompt PromptRow)
-    → composite scoring (--winner) → reports (md/json/csv/html)
+    → optional post-measurement LLM-as-judge pass (`judge::grade_summaries`)
+    → composite scoring (--winner, including cost_per_pass) → reports (md/json/csv/html)
     → history (--record) → gates (all_lanes_failed, --max-ttfb, --baseline)
 ```
 
@@ -120,6 +122,9 @@ lines); adding a new protocol is a `Wire` variant plus request/stream arms.
   reports omit it. Baseline lanes match provider + model + variant; unavailable
   lanes fail the shared gate. Missing significance evidence is explicitly
   inconclusive and can fail a strict gate.
+- **Multi-tool selection**: wire decoders capture streamed `tool_name` (bounded to `MAX_TOOL_NAME_BYTES` = 128 B) alongside `tool_args` across all streaming protocols, including zero-argument tool calls. `tools::evaluate_task` checks `tool_name == expect_tool` (`tool_selected_ok`) and validates arguments against the selected tool's JSON Schema; `LaneSummary::tool_selection_rate` aggregates selection accuracy across requests.
+- **Post-measurement LLM-as-judge (`src/judge.rs`)**: runs only after all candidate lanes finish so grading latency never contaminates candidate TTFT, total latency, or throughput. Each judge call wraps the candidate prompt and answer in unpredictable per-call 16-hex-char `<candidate_prompt_<nonce>>` / `<candidate_answer_<nonce>>` delimiters (neutralizing embedded nonces and control characters), bounds concurrency/timeouts/payload bytes, and parses verdicts strictly fail-closed (`0.0..=1.0` finite score, sanitized reason capped at `MAX_JUDGE_REASON_CHARS`). Any HTTP, timeout, or schema error increments `LaneSummary::judge_errors` and marks `task_ok = Some(false)` so CI gates never turn false-green.
+- **Cost per passing answer (`cost_per_pass_usd`)**: derived per-request as total billed cost across successful requests divided by passing requests (`None` when unpriced or 0 passes), rendered as `$/pass` in Markdown and directly weightable in composite podium scoring via `Weights::cost_per_pass` (where 0-pass lanes take the maximum penalty rather than escaping the weight).
 - **Monitoring**: finite library watch sessions retain their requested rounds;
   unbounded watch retains the latest round and 128-value/alert windows. The CLI
   persists each round through its selected history backend before sleeping.
