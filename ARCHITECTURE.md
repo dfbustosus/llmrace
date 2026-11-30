@@ -8,8 +8,8 @@ embedded.
 
 ```
 main.rs            CLI (clap), profile/provider resolution, exit codes
-├── mcp            stdio tools, using the public Race builder and gate evaluator
-├── modes          standalone CLI modes (--init, --doctor, --compare, --merge, --suite)
+├── mcp            stdio tools (`format: "json"` + `structuredContent`, cancel-safe stdin reader for `notifications/cancelled`)
+├── modes          standalone CLI modes (--init, --doctor, --compare [--gate], --merge, --suite)
 ├── run/           multi-lane race, --ramp / --ramp-rps saturation curves, --watch loop, report I/O
 └── lib.rs
     ├── config     llmrace.toml profiles and [providers.<name>] custom gateways (defaults < profile < CLI)
@@ -24,7 +24,7 @@ main.rs            CLI (clap), profile/provider resolution, exit codes
     ├── stats      Sample: percentiles (linear interp), t-CI, Welch t-test, 3σ outliers
     ├── cost       per-model pricing, cache discounts, and rate overrides
     ├── score      weighted composite podium scoring (TTFB, tok/s, p95, task, cost, cost_per_pass)
-    ├── gates      all-lanes-failed and --max-ttfb CI gates
+    ├── gates      all-lanes-failed, --max-ttfb, and declarative multi-metric SLO gates (`SloPolicy` / `SloBreach`)
     ├── regression --baseline comparison, request_sha256 guard, per-prompt gate
     ├── report     markdown / JSON / CSV / HTML renderers and request hashing
     ├── race       high-level Race builder + RaceOutcome for library callers
@@ -35,7 +35,7 @@ main.rs            CLI (clap), profile/provider resolution, exit codes
     ├── sqlite     optional SQLite history backend (feature `sqlite`)
     ├── recommend  historical provider recommendation
     ├── dashboard  self-contained static HTML trend dashboard
-    ├── prom       Prometheus textfile / Pushgateway exporter
+    ├── prom       family-grouped Prometheus / OpenMetrics textfile & Pushgateway exporter
     ├── notify     Slack/Discord alert webhooks and desktop notifications
     ├── doctor     environment, endpoint egress, and local daemon diagnostics
     └── tui        live race view (ratatui)
@@ -52,7 +52,7 @@ CLI → resolve providers (+ profile, workload, sweep, custom endpoints)
     → LaneSummary (aggregates via Sample, goodput, per-prompt PromptRow)
     → optional post-measurement LLM-as-judge pass (`judge::grade_summaries`)
     → composite scoring (--winner, including cost_per_pass) → reports (md/json/csv/html)
-    → history (--record) → gates (all_lanes_failed, --max-ttfb, --baseline)
+    → history (--record) → gates (all_lanes_failed, --max-ttfb, --slo, --baseline; or offline --compare --gate)
 ```
 
 ## Concurrency model
@@ -72,6 +72,20 @@ CLI → resolve providers (+ profile, workload, sweep, custom endpoints)
 - Per-request timeouts are enforced mid-stream with `tokio::select!`.
 - Progress flows over a plain `std::sync::mpsc` to the TUI thread
   (`spawn_blocking`), decoupled from the async runtime.
+- **Cancel-safe MCP server (`src/mcp.rs`)**: a dedicated stdin reader task
+  feeds bounded JSON-RPC frames over an `mpsc` channel into the dispatcher,
+  which `tokio::select!`s in-flight `RaceHandle::finish()` against incoming
+  `notifications/cancelled` frames so active races stop promptly without losing
+  queued frames.
+- **Gates & offline split-job gating**: `gates::SloPolicy` / `SloBreach`
+  evaluate multi-metric SLO thresholds fail-closed across JSON (`slo_breaches`),
+  JUnit (`<testsuite name="slo">`), SARIF (`llmrace/slo-breach`), and MCP;
+  `modes::compare` supports `--compare a.json,b.json --gate` to emit compare
+  JSON, JUnit, and SARIF offline while refusing to overwrite either input.
+- **Family-grouped Prometheus export (`src/prom.rs`)**: `render_metrics`
+  emits each metric family with a single `# HELP` and `# TYPE` header followed
+  contiguously by all lane series (covering percentiles, RPS, cache savings
+  including negative write premiums, tool selection/validity, and judge metrics).
 
 ## Wire protocols
 
@@ -140,7 +154,10 @@ lines); adding a new protocol is a `Wire` variant plus request/stream arms.
   and directories without blocking or TOCTOU races), and enforces a hard byte
   cap.
 - Parsers are fuzzed (`fuzz/`, scheduled CI bursts) and exhaustively unit
-  tested across chunk split boundaries.
+  tested across chunk split boundaries; hot paths (SSE/NDJSON parsing, multi-wire
+  payload decoding, judge verdict parsing, JSON Schema validation, bootstrap
+  tail percentiles, and Prometheus rendering) are tracked by Criterion suites in
+  `benches/sse.rs` and `benches/core.rs`.
 - `#![forbid(unsafe_code)]` and `#![deny(clippy::unwrap_used)]` across the
   library: zero unsafe blocks and zero panicking unwraps on runtime paths.
 
