@@ -110,6 +110,25 @@ class ConsumerContracts(unittest.TestCase):
             for level in ("50", "100"):
                 self.assertIsInstance(ramp_provider[key][level], (int, float))
 
+        judge_out = self.root / "judge.json"
+        self.cli("mock=mock-fast", "--no-tui", "--warmup", "0",
+                 "--judge", "mock", "--rubric", "Must contain text",
+                 "--price", "mock/mock-fast=10:20", "--runs", "2",
+                 "--json", "--out", judge_out)
+        judge_doc = json.loads(judge_out.read_text(encoding="utf-8"))
+        validator.validate(judge_doc)
+        canonical = json.dumps(judge_doc["experiment"], sort_keys=True, separators=(",", ":"), ensure_ascii=False)
+        self.assertEqual(judge_doc["experiment_sha256"], hashlib.sha256(canonical.encode()).hexdigest())
+        self.assertEqual(judge_doc["experiment"]["judge_provider"], "mock")
+        self.assertEqual(judge_doc["experiment"]["judge_model"], "mock-1")
+        self.assertEqual(len(judge_doc["experiment"]["rubric_sha256"]), 64)
+        judge_provider = judge_doc["providers"][0]
+        self.assertIsInstance(judge_provider["cost_per_pass_usd"], (int, float))
+        self.assertGreater(judge_provider["cost_per_pass_usd"], 0.0)
+        self.assertEqual(judge_provider["judge_score"], 1.0)
+        self.assertEqual(judge_provider["judge_pass_rate"], 1.0)
+        self.assertEqual(judge_provider["judge_errors"], 0)
+
     def test_strict_gate_agrees_with_json_junit_and_sarif(self):
         baseline = self.root / "baseline.json"
         # Deliberately impossible tail baseline, with other metrics permissive.
@@ -269,13 +288,28 @@ class ConsumerContracts(unittest.TestCase):
                             "providers": ["mock"], "runs": 100, "warmup": 0,
                             "rps": 0.01,
                         }}}),
+            json.dumps({"jsonrpc": "2.0", "id": 16, "method": "tools/call",
+                        "params": {"name": "llmrace_race", "arguments": {
+                            "providers": ["mock"], "runs": 2, "warmup": 0,
+                            "judge": "mock", "rubric": "Must be non-empty",
+                        }}}),
+            json.dumps({"jsonrpc": "2.0", "id": 17, "method": "tools/call",
+                        "params": {"name": "llmrace_race", "arguments": {
+                            "providers": ["mock"], "runs": 1, "warmup": 0,
+                            "judge": "http://127.0.0.1:8080", "rubric": "ok",
+                        }}}),
+            json.dumps({"jsonrpc": "2.0", "id": 18, "method": "tools/call",
+                        "params": {"name": "llmrace_race", "arguments": {
+                            "providers": ["mock"], "runs": 100, "concurrency": 4, "warmup": 0,
+                            "judge": "mock", "rubric": "ok",
+                        }}}),
         ]
         proc = subprocess.run([str(BINARY), "--mcp"], input="\n".join(frames) + "\n",
                               cwd=self.root, env=self.env, text=True, encoding="utf-8",
                               capture_output=True, timeout=15)
         self.assertEqual(proc.returncode, 0, proc.stderr)
         responses = [json.loads(line) for line in proc.stdout.splitlines() if line.strip()]
-        self.assertEqual(len(responses), 17, proc.stdout)
+        self.assertEqual(len(responses), 20, proc.stdout)
 
         # 1. initialize
         self.assertEqual(responses[0]["id"], 1)
@@ -357,6 +391,20 @@ class ConsumerContracts(unittest.TestCase):
         self.assertEqual(responses[16]["id"], 15)
         self.assertTrue(responses[16]["result"]["isError"], responses[16])
         self.assertIn("600s MCP budget", responses[16]["result"]["content"][0]["text"])
+
+        # 12. LLM-as-judge over MCP: valid mock judge succeeds; arbitrary URL (SSRF)
+        # and amplification (> 256 judged calls) are rejected cleanly.
+        self.assertEqual(responses[17]["id"], 16)
+        self.assertFalse(responses[17]["result"]["isError"], responses[17])
+        judge_md = responses[17]["result"]["content"][0]["text"]
+        self.assertIn("Judge:", judge_md)
+        self.assertIn("100% pass", judge_md)
+        self.assertEqual(responses[18]["id"], 17)
+        self.assertTrue(responses[18]["result"]["isError"], responses[18])
+        self.assertIn("unknown judge provider", responses[18]["result"]["content"][0]["text"])
+        self.assertEqual(responses[19]["id"], 18)
+        self.assertTrue(responses[19]["result"]["isError"], responses[19])
+        self.assertIn("256 MCP cap", responses[19]["result"]["content"][0]["text"])
 
         # Secret hygiene: llmrace_doctor reports availability without echoing key values
         sentinel = "llmrace-sentinel-value"
