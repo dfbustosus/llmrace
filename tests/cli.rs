@@ -1902,3 +1902,132 @@ fn reasoning_effort_and_thinking_budget_stamp_reports_validate_and_hash() {
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn prompt_cache_flag_and_alias_stamp_reports_hash_and_validate() {
+    let dir = unique_temp_dir("prompt-cache-cli");
+
+    let unset_md = dir.join("unset.md");
+    let unset = Command::new(env!("CARGO_BIN_EXE_llmrace"))
+        .current_dir(&dir)
+        .args([
+            "mock", "--no-tui", "-n", "1", "--warmup", "0", "--json", "--out",
+        ])
+        .arg(&unset_md)
+        .output()
+        .expect("spawn unset run");
+    assert!(
+        unset.status.success(),
+        "{}",
+        String::from_utf8_lossy(&unset.stderr)
+    );
+    let unset_json: serde_json::Value = serde_json::from_str(
+        &std::fs::read_to_string(unset_md.with_extension("json")).expect("read unset.json"),
+    )
+    .expect("parse unset.json");
+
+    // 1. --prompt-cache 5m stamps race.json, Markdown, and changes request_sha256.
+    let cache_5m_md = dir.join("cache-5m.md");
+    let run_5m = Command::new(env!("CARGO_BIN_EXE_llmrace"))
+        .current_dir(&dir)
+        .args([
+            "mock",
+            "--no-tui",
+            "-n",
+            "1",
+            "--warmup",
+            "0",
+            "--prompt-cache",
+            "5m",
+            "--json",
+            "--out",
+        ])
+        .arg(&cache_5m_md)
+        .output()
+        .expect("spawn llmrace --prompt-cache 5m");
+    assert!(
+        run_5m.status.success(),
+        "{}",
+        String::from_utf8_lossy(&run_5m.stderr)
+    );
+    let json_5m: serde_json::Value = serde_json::from_str(
+        &std::fs::read_to_string(cache_5m_md.with_extension("json")).expect("read cache-5m.json"),
+    )
+    .expect("parse cache-5m.json");
+    assert_eq!(json_5m["sampling"]["prompt_cache"], "5m");
+    assert_ne!(
+        unset_json["request_sha256"], json_5m["request_sha256"],
+        "--prompt-cache 5m must change request_sha256 vs unset"
+    );
+    let md_5m = std::fs::read_to_string(&cache_5m_md).expect("read cache-5m.md");
+    assert!(
+        md_5m.contains("cache 5m"),
+        "Markdown must include 'cache 5m': {md_5m}"
+    );
+
+    // 2. --cache-prefix 1h alias stamps 1h in race.json and Markdown with a distinct request_sha256.
+    let cache_1h_md = dir.join("cache-1h.md");
+    let run_1h = Command::new(env!("CARGO_BIN_EXE_llmrace"))
+        .current_dir(&dir)
+        .args([
+            "mock",
+            "--no-tui",
+            "-n",
+            "1",
+            "--warmup",
+            "0",
+            "--cache-prefix",
+            "1h",
+            "--json",
+            "--out",
+        ])
+        .arg(&cache_1h_md)
+        .output()
+        .expect("spawn llmrace --cache-prefix 1h");
+    assert!(
+        run_1h.status.success(),
+        "{}",
+        String::from_utf8_lossy(&run_1h.stderr)
+    );
+    let json_1h: serde_json::Value = serde_json::from_str(
+        &std::fs::read_to_string(cache_1h_md.with_extension("json")).expect("read cache-1h.json"),
+    )
+    .expect("parse cache-1h.json");
+    assert_eq!(json_1h["sampling"]["prompt_cache"], "1h");
+    assert_ne!(
+        json_5m["request_sha256"], json_1h["request_sha256"],
+        "--cache-prefix 1h must produce a distinct request_sha256 from 5m"
+    );
+    let md_1h = std::fs::read_to_string(&cache_1h_md).expect("read cache-1h.md");
+    assert!(
+        md_1h.contains("cache 1h"),
+        "Markdown must include 'cache 1h': {md_1h}"
+    );
+
+    // 3. Invalid TTL fails cleanly via clap.
+    let bad = Command::new(env!("CARGO_BIN_EXE_llmrace"))
+        .current_dir(&dir)
+        .args([
+            "mock",
+            "--no-tui",
+            "-n",
+            "1",
+            "--warmup",
+            "0",
+            "--prompt-cache",
+            "24h",
+        ])
+        .output()
+        .expect("spawn llmrace --prompt-cache 24h");
+    assert!(
+        !bad.status.success(),
+        "--prompt-cache 24h must fail cleanly"
+    );
+    let stderr = String::from_utf8_lossy(&bad.stderr);
+    assert!(
+        stderr.contains("24h") || stderr.contains("5m"),
+        "unexpected clap error for invalid --prompt-cache: {stderr}"
+    );
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
