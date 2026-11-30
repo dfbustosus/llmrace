@@ -1939,3 +1939,160 @@ async fn prompt_cache_strips_warmup_probe_emits_breakpoints_and_measures_cold_vs
         "expected positive cache_savings_usd, got {savings}"
     );
 }
+
+#[tokio::test]
+async fn open_loop_constant_rps_respects_max_in_flight_and_reports_tail_metrics() {
+    use llmrace::bench::ArrivalMode;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+    let addr = listener.local_addr().expect("addr");
+    let in_flight = Arc::new(AtomicUsize::new(0));
+    let peak_in_flight = Arc::new(AtomicUsize::new(0));
+    let total_served = Arc::new(AtomicUsize::new(0));
+
+    let in_flight_srv = Arc::clone(&in_flight);
+    let peak_srv = Arc::clone(&peak_in_flight);
+    let served_srv = Arc::clone(&total_served);
+
+    let server = tokio::spawn(async move {
+        let mut handlers = tokio::task::JoinSet::new();
+        for _ in 0..6 {
+            let mut socket = accept_with_timeout(&listener).await;
+            let in_flight_c = Arc::clone(&in_flight_srv);
+            let peak_c = Arc::clone(&peak_srv);
+            let served_c = Arc::clone(&served_srv);
+            handlers.spawn(async move {
+                let _ = read_http_request(&mut socket).await;
+                let active = in_flight_c.fetch_add(1, Ordering::SeqCst) + 1;
+                peak_c.fetch_max(active, Ordering::SeqCst);
+
+                let _ = socket
+                    .write_all(
+                        b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n",
+                    )
+                    .await;
+                let events = openai_events();
+                for (i, event) in events.iter().enumerate() {
+                    tokio::time::sleep(Duration::from_millis(if i == 0 { 25 } else { 12 })).await;
+                    if i + 1 == events.len() {
+                        // Release server-side active count right before flushing [DONE] so
+                        // a client finishing on [DONE] cannot race with post-write teardown.
+                        in_flight_c.fetch_sub(1, Ordering::SeqCst);
+                    }
+                    let frame = format!("{event}\n\n");
+                    let _ = socket.write_all(frame.as_bytes()).await;
+                }
+                let _ = socket.shutdown().await;
+                served_c.fetch_add(1, Ordering::SeqCst);
+            });
+        }
+        while handlers.join_next().await.is_some() {}
+    });
+
+    let spec = ProviderSpec::custom(
+        "openloop",
+        &format!("http://{addr}/v1/chat/completions"),
+        None,
+        "test-model",
+    );
+    let config = BenchConfig {
+        prompt: "hello".into(),
+        runs: 6,
+        warmup: 0,
+        arrival_mode: ArrivalMode::ConstantRps(50.0),
+        max_in_flight: Some(2),
+        ..BenchConfig::default()
+    };
+
+    let (handle, progress) = spawn_lane(test_client(), spec, "test-model".into(), config);
+    drop(progress);
+    let summary = handle.await.expect("open-loop lane task");
+    server.await.expect("open-loop server task");
+
+    assert!(summary.successful(), "error: {:?}", summary.error);
+    assert_eq!(summary.runs.len(), 6);
+    assert_eq!(total_served.load(Ordering::SeqCst), 6);
+    let peak = peak_in_flight.load(Ordering::SeqCst);
+    assert!(
+        (1..=2).contains(&peak),
+        "expected peak simultaneous requests <= 2 (max_in_flight), observed {peak}"
+    );
+    assert!(summary.measured_wall_ms.is_some());
+    assert!(
+        summary.achieved_rps().is_some_and(|r| r > 0.0),
+        "achieved_rps: {:?}",
+        summary.achieved_rps()
+    );
+    assert!(summary.request_total_p50_ms().is_some());
+    assert!(summary.request_total_p95_ms().is_some());
+    assert!(summary.request_total_p99_ms().is_some());
+    assert!(summary.request_ttfb_p99_ms().is_some());
+    assert!(summary.wall_tokens_per_sec().is_some_and(|t| t > 0.0));
+}
+
+#[tokio::test]
+async fn open_loop_poisson_timed_race_finishes_cleanly() {
+    use llmrace::bench::ArrivalMode;
+
+    let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+    let addr = listener.local_addr().expect("addr");
+    let server = tokio::spawn(async move {
+        loop {
+            let Ok((mut socket, _)) = listener.accept().await else {
+                break;
+            };
+            tokio::spawn(async move {
+                let _ = read_http_request(&mut socket).await;
+                let _ = socket
+                    .write_all(
+                        b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n",
+                    )
+                    .await;
+                let payload = openai_events().join("\n\n") + "\n\n";
+                let _ = socket.write_all(payload.as_bytes()).await;
+                let _ = socket.shutdown().await;
+            });
+        }
+    });
+
+    let spec = ProviderSpec::custom(
+        "poisson",
+        &format!("http://{addr}/v1/chat/completions"),
+        None,
+        "test-model",
+    );
+    let config = BenchConfig {
+        prompt: "hello".into(),
+        runs: 10_000,
+        warmup: 0,
+        duration_secs: Some(1),
+        arrival_mode: ArrivalMode::PoissonRps(10.0),
+        max_in_flight: Some(4),
+        ..BenchConfig::default()
+    };
+
+    let started = std::time::Instant::now();
+    let (handle, progress) = spawn_lane(test_client(), spec, "test-model".into(), config);
+    drop(progress);
+    let summary = handle.await.expect("poisson lane task");
+    server.abort();
+
+    assert!(summary.successful(), "error: {:?}", summary.error);
+    assert!(
+        !summary.runs.is_empty(),
+        "expected at least one completed request during 1s Poisson run"
+    );
+    assert!(
+        started.elapsed() < Duration::from_secs(5),
+        "timed Poisson race should finish promptly, took {:?}",
+        started.elapsed()
+    );
+    assert!(
+        summary.measured_wall_ms.is_some_and(|w| w > 0.0),
+        "measured_wall_ms: {:?}",
+        summary.measured_wall_ms
+    );
+    assert!(summary.achieved_rps().is_some_and(|r| r > 0.0));
+    assert!(summary.request_total_p95_ms().is_some());
+}
