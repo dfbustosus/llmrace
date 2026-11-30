@@ -165,6 +165,7 @@ pub(crate) fn spawn_lane_with_sender(
             tool_task: Some(config.tool_task.clone()),
             price_book: config.price_book.clone(),
             measured_wall_ms: None,
+            judge_errors: 0,
         };
         if let Err(msg) = config.validate_arrival() {
             summary.error = Some(msg.clone());
@@ -402,6 +403,7 @@ fn wrap_single_outcome(
 ) -> std::result::Result<RunMetrics, RoundFailure> {
     if let Some(m) = outcome.metrics() {
         let mut metrics = m.clone();
+        metrics.response_text = None;
         metrics.total_ms = outcome.elapsed_ms;
         metrics.ttfb_ms = outcome.effective_ttfb_ms().unwrap_or(0.0);
         metrics.requests = vec![outcome];
@@ -644,7 +646,11 @@ async fn run_open_loop_lane(
         let stop_clone = Arc::clone(stop);
         let retries = config.retries;
         let prompt_id_owned = prompt_id.to_string();
-        let task_checked = job.tools || job.expect.is_some();
+        let task_checked = job.tools
+            || !job.tool_definitions.is_empty()
+            || job.tool.is_some()
+            || job.expect.is_some()
+            || job.has_rubric;
         let idx = dispatch_idx;
         tasks.spawn(async move {
             let _permit = permit;
@@ -736,6 +742,29 @@ fn build_request_job(
         sampling.thinking_budget = None;
         sampling.prompt_cache = None;
     }
+    let tool_definitions = if probe {
+        Vec::new()
+    } else if let Some(item) = item {
+        if !item.tools.is_empty() {
+            item.tools.clone()
+        } else if let Some(tool) = &item.tool {
+            vec![tool.clone()]
+        } else {
+            Vec::new()
+        }
+    } else {
+        Vec::new()
+    };
+    let expect_tool = if probe {
+        None
+    } else {
+        item.and_then(|item| item.expect_tool.clone())
+    };
+    let has_rubric = !probe
+        && item
+            .and_then(|item| item.rubric.as_deref())
+            .or(config.rubric.as_deref())
+            .is_some();
     RequestJob {
         client: client.clone(),
         spec: spec.clone(),
@@ -759,7 +788,7 @@ fn build_request_job(
         tools: if probe {
             false
         } else {
-            config.tools || item.is_some_and(|item| item.tool.is_some())
+            config.tools || item.is_some_and(|item| item.tool.is_some() || !item.tools.is_empty())
         },
         tool_task: config.tool_task.clone(),
         tool: if probe {
@@ -767,6 +796,9 @@ fn build_request_job(
         } else {
             item.and_then(|item| item.tool.clone())
         },
+        tool_definitions,
+        expect_tool,
+        has_rubric,
         variant_label: config.variant.clone(),
         sampling,
     }
@@ -859,6 +891,10 @@ async fn run_round(
             itl_gaps_ms.extend(m.itl_gaps_ms.iter().copied());
             stutters += m.stutters;
         }
+        let chosen_tool = all
+            .iter()
+            .copied()
+            .max_by_key(|m| (m.tool_args.len(), usize::from(m.tool_name.is_some())));
         let mut metrics = RunMetrics {
             requests: Vec::new(),
             total_ms: elapsed_ms,
@@ -882,12 +918,16 @@ async fn run_round(
                 }
             },
             reasoning_billed_separately: all.iter().any(|m| m.reasoning_billed_separately),
-            tool_args: all
-                .iter()
-                .map(|m| m.tool_args.as_str())
-                .max_by_key(|s| s.len())
-                .unwrap_or("")
-                .to_string(),
+            tool_args: chosen_tool.map(|m| m.tool_args.clone()).unwrap_or_default(),
+            tool_name: chosen_tool.and_then(|m| m.tool_name.clone()),
+            tool_selected_ok: {
+                let flags: Vec<bool> = all.iter().filter_map(|m| m.tool_selected_ok).collect();
+                if flags.is_empty() {
+                    None
+                } else {
+                    Some(flags.iter().all(|ok| *ok) && all.len() == requests.len())
+                }
+            },
             server_ms: all
                 .iter()
                 .filter_map(|m| m.server_ms)
@@ -917,6 +957,10 @@ async fn run_round(
                     Some(flags.iter().all(|ok| *ok) && all.len() == requests.len())
                 }
             },
+            judge_pass: None,
+            judge_score: None,
+            judge_reason: None,
+            response_text: None,
         };
         metrics.requests = requests;
         Ok(metrics)
@@ -964,7 +1008,11 @@ async fn request_with_retries(
                     attempt_start.elapsed().as_secs_f64() * 1000.0,
                     (attempts.len() + 1) as u32,
                 );
-                failure.task_checked = job.tools || job.expect.is_some();
+                failure.task_checked = job.tools
+                    || !job.tool_definitions.is_empty()
+                    || job.tool.is_some()
+                    || job.expect.is_some()
+                    || job.has_rubric;
                 attempts.push(RequestAttempt::Failure(failure));
                 if !retry {
                     break;
@@ -1017,6 +1065,9 @@ struct RequestJob {
     tools: bool,
     tool_task: String,
     tool: Option<crate::tools::ToolDefinition>,
+    tool_definitions: Vec<crate::tools::ToolDefinition>,
+    expect_tool: Option<String>,
+    has_rubric: bool,
     variant_label: Option<Arc<str>>,
     sampling: crate::provider::Sampling,
 }
@@ -1035,6 +1086,7 @@ async fn single_request(
         sampling: job.sampling.clone(),
         messages: &job.messages,
         tool: job.tool.as_ref(),
+        tool_definitions: &job.tool_definitions,
     };
     let start = Instant::now();
     let deadline = tokio::time::Instant::now() + job.timeout;
@@ -1077,6 +1129,8 @@ where
     let mut reasoning_billed_separately = false;
     let mut saw_reasoning = false;
     let mut server_total_ms: Option<f64> = None;
+    let mut tool_name: Option<String> = None;
+    let mut tool_name_seen_at: Option<Instant> = None;
     let mut tool_args = String::new();
     let mut last_token_at: Option<Instant> = None;
     let mut itl_gaps_ms: Vec<f64> = Vec::new();
@@ -1102,6 +1156,18 @@ where
         let Some(event) = next else { break };
         let event: StreamEvent = event?;
         let now = Instant::now();
+        if tool_name.is_none() {
+            if let Some(raw_name) = &event.tool_name {
+                let cleaned = crate::util::sanitize_control_chars(raw_name);
+                let trimmed = cleaned.trim();
+                let bounded =
+                    crate::util::truncate_utf8_bytes(trimmed, crate::tools::MAX_TOOL_NAME_BYTES);
+                if !bounded.is_empty() {
+                    tool_name = Some(bounded.to_string());
+                    tool_name_seen_at.get_or_insert(now);
+                }
+            }
+        }
         let has_output = event.token.is_some() || event.tool_args.is_some();
         if has_output {
             if ttfb.is_none() {
@@ -1129,8 +1195,13 @@ where
         if let Some(t) = &event.token {
             tokens += 1;
             chars += t.len() as u64;
-            if job.expect.is_some() {
-                push_capped(&mut answer, t, MAX_ANSWER_BYTES);
+            if job.expect.is_some() || job.has_rubric {
+                let cap = if job.expect.is_some() {
+                    MAX_ANSWER_BYTES
+                } else {
+                    crate::judge::MAX_JUDGE_ANSWER_BYTES
+                };
+                push_capped(&mut answer, t, cap);
             }
             if let Some(tx) = progress {
                 let _ = tx.send(LaneUpdate {
@@ -1186,6 +1257,9 @@ where
     }
 
     let total = start.elapsed();
+    if ttfb.is_none() && tool_name.is_some() {
+        ttfb = tool_name_seen_at.map(|seen| seen.duration_since(start));
+    }
     let ttfb = ttfb.ok_or_else(|| {
         if saw_reasoning {
             Error::Protocol(format!(
@@ -1204,15 +1278,26 @@ where
     } else {
         tokens = visible_tokens;
     }
-    let task_ok = crate::tools::task_ok_with_tool(
-        job.tools,
-        &job.tool_task,
-        &tool_args,
-        job.tool.as_ref().map(|tool| &tool.parameters),
-        job.expect.as_deref(),
-        job.expect_match,
-        &answer,
-    );
+    let eval = crate::tools::evaluate_task(crate::tools::ToolEval {
+        tools: job.tools,
+        tool_task: &job.tool_task,
+        tool_name: tool_name.as_deref(),
+        tool_args: &tool_args,
+        tool_definitions: &job.tool_definitions,
+        expect_tool: job.expect_tool.as_deref(),
+        tool_parameters: job.tool.as_ref().map(|tool| &tool.parameters),
+        expect: job.expect.as_deref(),
+        mode: job.expect_match,
+        answer: &answer,
+    });
+    let response_text = if job.has_rubric {
+        Some(
+            crate::util::truncate_utf8_bytes(&answer, crate::judge::MAX_JUDGE_ANSWER_BYTES)
+                .to_string(),
+        )
+    } else {
+        None
+    };
     Ok(RunMetrics {
         requests: Vec::new(),
         total_ms: total.as_secs_f64() * 1000.0,
@@ -1226,6 +1311,8 @@ where
         reasoning_tokens,
         reasoning_billed_separately,
         tool_args,
+        tool_name,
+        tool_selected_ok: eval.tool_selected_ok,
         server_ms: server_timing.processing_ms,
         server_total_ms,
         request_id: server_timing.request_id,
@@ -1234,7 +1321,11 @@ where
         stutters,
         visible_tokens,
         prompt_id: job.prompt_id.clone(),
-        task_ok,
+        task_ok: eval.task_ok,
+        judge_pass: None,
+        judge_score: None,
+        judge_reason: None,
+        response_text,
     })
 }
 
@@ -1450,6 +1541,9 @@ mod tests {
             tools: false,
             tool_task: "weather".into(),
             tool: None,
+            tool_definitions: Vec::new(),
+            expect_tool: None,
+            has_rubric: false,
             variant_label: None,
             sampling: crate::provider::Sampling::default(),
         };
@@ -1552,5 +1646,92 @@ mod tests {
             summary.runs.len()
         );
         assert!(summary.measured_wall_ms.is_some_and(|w| w >= 900.0));
+    }
+
+    #[tokio::test]
+    async fn consume_stream_handles_zero_arg_tool_and_preserves_ttft_itl_with_tool_name_start() {
+        let time_tool = crate::tools::ToolDefinition {
+            name: "get_time".into(),
+            description: "UTC clock".into(),
+            parameters: serde_json::json!({"type": "object"}),
+        };
+        let job = RequestJob {
+            client: reqwest::Client::new(),
+            spec: ProviderSpec::mock(),
+            model: "mock-1".into(),
+            model_label: Arc::from("mock-1"),
+            prompt: "What time is it?".into(),
+            prompt_id: "p_time".into(),
+            messages: Vec::new(),
+            expect: None,
+            expect_match: crate::workload::ExpectMatch::Exact,
+            max_tokens: 32,
+            timeout: Duration::from_secs(5),
+            tools: true,
+            tool_task: "weather".into(),
+            tool: None,
+            tool_definitions: vec![time_tool],
+            expect_tool: Some("get_time".into()),
+            has_rubric: true,
+            variant_label: None,
+            sampling: crate::provider::Sampling::default(),
+        };
+
+        // Zero-arg tool call: emits tool_name only, no token/tool_args -> must succeed!
+        let zero_arg_stream = futures_util::stream::iter(vec![
+            Ok(StreamEvent {
+                tool_name: Some("get_time".into()),
+                ..StreamEvent::default()
+            }),
+            Ok(StreamEvent {
+                prompt_tokens: Some(20),
+                completion_tokens: Some(4),
+                ..StreamEvent::default()
+            }),
+        ]);
+        let m = consume_stream(
+            zero_arg_stream,
+            ServerTiming::default(),
+            Instant::now(),
+            tokio::time::Instant::now() + Duration::from_secs(5),
+            &job,
+            None,
+        )
+        .await
+        .expect("zero-arg tool stream must not fail with empty response stream");
+        assert_eq!(m.tool_name.as_deref(), Some("get_time"));
+        assert_eq!(m.tool_selected_ok, Some(true));
+        assert_eq!(m.task_ok, Some(true));
+        assert!(m.itl_gaps_ms.is_empty());
+
+        // tool_name start frame followed by 1 tool_args frame must produce 0 ITL gaps
+        // (start frame does not distort TTFT/ITL).
+        let named_then_args = futures_util::stream::iter(vec![
+            Ok(StreamEvent {
+                tool_name: Some("get_time".into()),
+                ..StreamEvent::default()
+            }),
+            Ok(StreamEvent {
+                tool_args: Some("{}".into()),
+                ..StreamEvent::default()
+            }),
+        ]);
+        let m2 = consume_stream(
+            named_then_args,
+            ServerTiming::default(),
+            Instant::now(),
+            tokio::time::Instant::now() + Duration::from_secs(5),
+            &job,
+            None,
+        )
+        .await
+        .expect("named then args");
+        assert!(
+            m2.itl_gaps_ms.is_empty(),
+            "tool_name start frame must not create synthetic ITL gap: {:?}",
+            m2.itl_gaps_ms
+        );
+        assert_eq!(m2.tool_selected_ok, Some(true));
+        assert_eq!(m2.task_ok, Some(true));
     }
 }
