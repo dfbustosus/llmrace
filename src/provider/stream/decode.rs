@@ -37,6 +37,7 @@ impl InputUsage {
     ) -> StreamEvent {
         StreamEvent {
             token,
+            tool_name: None,
             tool_args,
             completion_tokens,
             prompt_tokens: self.prompt_tokens,
@@ -49,6 +50,12 @@ impl InputUsage {
             server_total_ms: None,
         }
     }
+}
+
+pub(super) fn bounded_tool_name(raw: Option<&str>) -> Option<String> {
+    let s = raw?;
+    let slice = crate::util::truncate_utf8_bytes(s, crate::tools::MAX_TOOL_NAME_BYTES);
+    (!slice.is_empty()).then(|| slice.to_string())
 }
 
 fn json_u64(value: Option<&serde_json::Value>) -> Option<u64> {
@@ -201,8 +208,18 @@ pub(in crate::provider) fn decode_value(v: &serde_json::Value, wire: Wire) -> Op
                 .and_then(|c| c.as_str())
                 .filter(|s| !s.is_empty())
                 .map(str::to_string);
-            let tool_args = v
-                .pointer("/choices/0/delta/tool_calls/0/function/arguments")
+            let primary_tc = v.pointer("/choices/0/delta/tool_calls/0").filter(|obj| {
+                obj.get("index")
+                    .and_then(serde_json::Value::as_u64)
+                    .is_none_or(|i| i == 0)
+            });
+            let tool_name = bounded_tool_name(
+                primary_tc
+                    .and_then(|o| o.pointer("/function/name"))
+                    .and_then(|c| c.as_str()),
+            );
+            let tool_args = primary_tc
+                .and_then(|o| o.pointer("/function/arguments"))
                 .and_then(|c| c.as_str())
                 .filter(|s| !s.is_empty())
                 .map(str::to_string);
@@ -215,6 +232,7 @@ pub(in crate::provider) fn decode_value(v: &serde_json::Value, wire: Wire) -> Op
                     .is_some_and(|s| !s.is_empty());
             let usage = json_u64(v.pointer("/usage/completion_tokens"));
             let mut event = openai_input(v).into_event(token, tool_args, usage);
+            event.tool_name = tool_name;
             // Already inside completion_tokens, so it is recorded and not
             // added to the bill a second time.
             event.reasoning_tokens =
@@ -225,6 +243,19 @@ pub(in crate::provider) fn decode_value(v: &serde_json::Value, wire: Wire) -> Op
         Wire::Anthropic => {
             let kind = v.get("type").and_then(|t| t.as_str()).unwrap_or("");
             match kind {
+                "content_block_start" => {
+                    if v.pointer("/content_block/type").and_then(|t| t.as_str()) != Some("tool_use")
+                    {
+                        return None;
+                    }
+                    let tool_name = bounded_tool_name(
+                        v.pointer("/content_block/name").and_then(|n| n.as_str()),
+                    )?;
+                    Some(StreamEvent {
+                        tool_name: Some(tool_name),
+                        ..StreamEvent::default()
+                    })
+                }
                 "content_block_delta" => {
                     let token = v
                         .pointer("/delta/text")
@@ -259,6 +290,7 @@ pub(in crate::provider) fn decode_value(v: &serde_json::Value, wire: Wire) -> Op
         }
         Wire::Gemini | Wire::Vertex => {
             let mut text_out = String::new();
+            let mut tool_name: Option<String> = None;
             let mut tool_args: Option<String> = None;
             let mut reasoning_seen = false;
             if let Some(parts) = v
@@ -273,11 +305,14 @@ pub(in crate::provider) fn decode_value(v: &serde_json::Value, wire: Wire) -> Op
                     if let Some(t) = part.get("text").and_then(serde_json::Value::as_str) {
                         text_out.push_str(t);
                     }
-                    if tool_args.is_none() {
-                        if let Some(args) =
-                            part.pointer("/functionCall/args").filter(|a| a.is_object())
-                        {
-                            tool_args = Some(args.to_string());
+                    if tool_name.is_none() && tool_args.is_none() {
+                        if let Some(fc) = part.get("functionCall") {
+                            tool_name = bounded_tool_name(
+                                fc.get("name").and_then(serde_json::Value::as_str),
+                            );
+                            if let Some(args) = fc.get("args").filter(|a| a.is_object()) {
+                                tool_args = Some(args.to_string());
+                            }
                         }
                     }
                 }
@@ -289,6 +324,7 @@ pub(in crate::provider) fn decode_value(v: &serde_json::Value, wire: Wire) -> Op
             let thoughts = json_u64(v.pointer("/usageMetadata/thoughtsTokenCount"));
             if token.is_none()
                 && usage.is_none()
+                && tool_name.is_none()
                 && tool_args.is_none()
                 && input.is_empty()
                 && thoughts.is_none()
@@ -297,6 +333,7 @@ pub(in crate::provider) fn decode_value(v: &serde_json::Value, wire: Wire) -> Op
                 return None;
             }
             let mut event = input.into_event(token, tool_args, usage);
+            event.tool_name = tool_name;
             event.reasoning_tokens = thoughts;
             event.reasoning_billed_separately = thoughts.is_some();
             event.reasoning_seen = reasoning_seen;
@@ -304,6 +341,10 @@ pub(in crate::provider) fn decode_value(v: &serde_json::Value, wire: Wire) -> Op
         }
         Wire::Cohere => {
             let kind = v.get("type").and_then(|t| t.as_str()).unwrap_or("");
+            let is_primary_index = v
+                .get("index")
+                .and_then(serde_json::Value::as_u64)
+                .is_none_or(|i| i == 0);
             let token = v
                 .pointer("/delta/message/content/text")
                 .and_then(|c| c.as_str())
@@ -316,7 +357,16 @@ pub(in crate::provider) fn decode_value(v: &serde_json::Value, wire: Wire) -> Op
                 })
                 .filter(|s| !s.is_empty())
                 .map(str::to_string);
-            let tool_args = if kind == "tool-call-delta" {
+            let tool_name = if kind == "tool-call-start" && is_primary_index {
+                bounded_tool_name(
+                    v.pointer("/delta/message/tool_calls/function/name")
+                        .or_else(|| v.pointer("/delta/message/tool_calls/0/function/name"))
+                        .and_then(|c| c.as_str()),
+                )
+            } else {
+                None
+            };
+            let tool_args = if kind == "tool-call-delta" && is_primary_index {
                 v.pointer("/delta/message/tool_calls/function/arguments")
                     .or_else(|| v.pointer("/delta/message/tool_calls/0/function/arguments"))
                     .and_then(|c| c.as_str())
@@ -335,10 +385,17 @@ pub(in crate::provider) fn decode_value(v: &serde_json::Value, wire: Wire) -> Op
                 prompt_tokens,
                 ..InputUsage::empty()
             };
-            if token.is_none() && tool_args.is_none() && usage.is_none() && input.is_empty() {
+            if token.is_none()
+                && tool_name.is_none()
+                && tool_args.is_none()
+                && usage.is_none()
+                && input.is_empty()
+            {
                 return None;
             }
-            Some(input.into_event(token, tool_args, usage))
+            let mut event = input.into_event(token, tool_args, usage);
+            event.tool_name = tool_name;
+            Some(event)
         }
         Wire::OpenAiResponses => {
             let kind = v.get("type").and_then(|t| t.as_str()).unwrap_or("");
@@ -350,6 +407,17 @@ pub(in crate::provider) fn decode_value(v: &serde_json::Value, wire: Wire) -> Op
                         .filter(|s| !s.is_empty())
                         .map(str::to_string);
                     token.map(|token| InputUsage::empty().into_event(Some(token), None, None))
+                }
+                "response.output_item.added" => {
+                    if v.pointer("/item/type").and_then(|t| t.as_str()) != Some("function_call") {
+                        return None;
+                    }
+                    let tool_name =
+                        bounded_tool_name(v.pointer("/item/name").and_then(|n| n.as_str()))?;
+                    Some(StreamEvent {
+                        tool_name: Some(tool_name),
+                        ..StreamEvent::default()
+                    })
                 }
                 "response.function_call_arguments.delta" => {
                     let args = v
@@ -399,6 +467,10 @@ pub(in crate::provider) fn decode_value(v: &serde_json::Value, wire: Wire) -> Op
                 .pointer("/message/thinking")
                 .and_then(|c| c.as_str())
                 .is_some_and(|s| !s.is_empty());
+            let tool_name = bounded_tool_name(
+                v.pointer("/message/tool_calls/0/function/name")
+                    .and_then(|c| c.as_str()),
+            );
             let tool_args = v
                 .pointer("/message/tool_calls/0/function/arguments")
                 .and_then(|a| {
@@ -417,6 +489,7 @@ pub(in crate::provider) fn decode_value(v: &serde_json::Value, wire: Wire) -> Op
                 .filter(|&ns| ns <= 86_400_000_000_000)
                 .and_then(|ns| valid_server_total_ms(ns as f64 / 1_000_000.0));
             let mut event = input.into_event(token, tool_args, completion_tokens);
+            event.tool_name = tool_name;
             event.reasoning_seen = reasoning_seen;
             event.server_total_ms = server_total_ms;
             if !event.has_payload() && !event.reasoning_seen {
@@ -614,9 +687,11 @@ mod tests {
         let ev = decode_payload(tool_str, Wire::Ollama).expect("tool string");
         assert_eq!(ev.tool_args.as_deref(), Some(r#"{"city":"Lyon"}"#));
 
-        // Empty tool arguments string is ignored
+        // Empty tool arguments string still emits tool_name for zero-arg tool calls
         let tool_empty = r#"{"model":"llama3.2","message":{"role":"assistant","content":"","tool_calls":[{"function":{"name":"get_weather","arguments":""}}]},"done":false}"#;
-        assert!(decode_payload(tool_empty, Wire::Ollama).is_none());
+        let ev = decode_payload(tool_empty, Wire::Ollama).expect("tool name event");
+        assert_eq!(ev.tool_name.as_deref(), Some("get_weather"));
+        assert!(ev.tool_args.is_none());
 
         // Final done frame with usage and nanosecond total_duration
         let done = r#"{"model":"llama3.2","message":{"role":"assistant","content":""},"done":true,"prompt_eval_count":42,"eval_count":17,"total_duration":1250500000}"#;
@@ -658,5 +733,75 @@ mod tests {
         // Empty content and empty thinking yields None
         let empty = r#"{"model":"llama3.2","message":{"role":"assistant","content":"","thinking":""},"done":false}"#;
         assert!(decode_payload(empty, Wire::Ollama).is_none());
+    }
+
+    #[test]
+    fn tool_name_decoding_across_all_sse_and_ndjson_wires_filters_parallel_calls() {
+        // OpenAI Compat: index 0 decoded, index 1 ignored, overlong names bounded
+        let oa0 = r#"{"choices":[{"delta":{"tool_calls":[{"index":0,"function":{"name":"get_weather","arguments":"{\"city\":"}}]}}]}"#;
+        let ev = decode_payload(oa0, Wire::OpenAiCompat).expect("oa0");
+        assert_eq!(ev.tool_name.as_deref(), Some("get_weather"));
+        assert_eq!(ev.tool_args.as_deref(), Some("{\"city\":"));
+
+        let oa1 = r#"{"choices":[{"delta":{"tool_calls":[{"index":1,"function":{"name":"get_time","arguments":"{}"}}]}}]}"#;
+        let ev1 = decode_payload(oa1, Wire::OpenAiCompat).expect("oa1");
+        assert!(ev1.tool_name.is_none());
+        assert!(ev1.tool_args.is_none());
+
+        // OpenAI Responses: function_call added decoded (including output_index: 1 after reasoning);
+        // message/reasoning/done ignored. Parallel tool-call filtering happens statefully in SseStream.
+        let resp_fc = r#"{"type":"response.output_item.added","output_index":0,"item":{"type":"function_call","name":"get_weather"}}"#;
+        let ev = decode_payload(resp_fc, Wire::OpenAiResponses).expect("resp fc");
+        assert_eq!(ev.tool_name.as_deref(), Some("get_weather"));
+        assert!(ev.token.is_none());
+        assert!(ev.tool_args.is_none());
+
+        let resp_msg =
+            r#"{"type":"response.output_item.added","output_index":0,"item":{"type":"message"}}"#;
+        assert!(decode_payload(resp_msg, Wire::OpenAiResponses).is_none());
+        let resp_done = r#"{"type":"response.output_item.done","output_index":0,"item":{"type":"function_call","name":"get_weather"}}"#;
+        assert!(decode_payload(resp_done, Wire::OpenAiResponses).is_none());
+        let resp_idx1 = r#"{"type":"response.output_item.added","output_index":1,"item":{"type":"function_call","name":"calculate"}}"#;
+        let ev_idx1 = decode_payload(resp_idx1, Wire::OpenAiResponses).expect("resp idx1");
+        assert_eq!(ev_idx1.tool_name.as_deref(), Some("calculate"));
+        let resp_args_idx1 = r#"{"type":"response.function_call_arguments.delta","output_index":1,"delta":"{\"x\":1}"}"#;
+        let ev_args1 =
+            decode_payload(resp_args_idx1, Wire::OpenAiResponses).expect("resp args idx1");
+        assert_eq!(ev_args1.tool_args.as_deref(), Some("{\"x\":1}"));
+
+        // Anthropic: content_block_start tool_use decoded; text/thinking ignored
+        let anth_tool = r#"{"type":"content_block_start","index":1,"content_block":{"type":"tool_use","id":"toolu_1","name":"search_docs"}}"#;
+        let ev = decode_payload(anth_tool, Wire::Anthropic).expect("anth tool");
+        assert_eq!(ev.tool_name.as_deref(), Some("search_docs"));
+        let anth_text =
+            r#"{"type":"content_block_start","index":0,"content_block":{"type":"text","text":""}}"#;
+        assert!(decode_payload(anth_text, Wire::Anthropic).is_none());
+
+        // Gemini & Vertex: functionCall name extracted alongside args (including zero-arg)
+        let gem_zero =
+            r#"{"candidates":[{"content":{"parts":[{"functionCall":{"name":"get_time"}}]}}]}"#;
+        for wire in [Wire::Gemini, Wire::Vertex] {
+            let ev = decode_payload(gem_zero, wire).expect("gemini zero-arg");
+            assert_eq!(ev.tool_name.as_deref(), Some("get_time"));
+            assert!(ev.tool_args.is_none());
+        }
+
+        // Cohere: tool-call-start decoded, index>0 ignored
+        let cohere_start = r#"{"type":"tool-call-start","index":0,"delta":{"message":{"tool_calls":{"function":{"name":"calculate"}}}}}"#;
+        let ev = decode_payload(cohere_start, Wire::Cohere).expect("cohere start");
+        assert_eq!(ev.tool_name.as_deref(), Some("calculate"));
+        let cohere_idx1 = r#"{"type":"tool-call-start","index":1,"delta":{"message":{"tool_calls":{"function":{"name":"other"}}}}}"#;
+        assert!(decode_payload(cohere_idx1, Wire::Cohere).is_none());
+
+        // Overlong name is truncated safely at MAX_TOOL_NAME_BYTES
+        let long_name = "a".repeat(crate::tools::MAX_TOOL_NAME_BYTES + 50);
+        let payload = format!(
+            r#"{{"type":"content_block_start","index":0,"content_block":{{"type":"tool_use","name":"{long_name}"}}}}"#
+        );
+        let ev = decode_payload(&payload, Wire::Anthropic).expect("bounded");
+        assert_eq!(
+            ev.tool_name.as_deref().map(str::len),
+            Some(crate::tools::MAX_TOOL_NAME_BYTES)
+        );
     }
 }
