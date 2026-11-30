@@ -1,7 +1,7 @@
 #![no_main]
 
 use libfuzzer_sys::fuzz_target;
-use llmrace::provider::{ProviderSpec, Sampling};
+use llmrace::provider::{ProviderSpec, ReasoningEffort, Sampling};
 
 const MAX_INPUT_BYTES: usize = 16 * 1024;
 
@@ -50,12 +50,26 @@ fuzz_target!(|data: &[u8]| {
 
     if let Ok(cfg) = llmrace::config::Config::from_toml_str(text) {
         for profile in cfg.profiles.values() {
+            let reasoning_effort = profile.reasoning_effort.as_deref().map(|raw| {
+                ReasoningEffort::parse(raw).expect("validated profile reasoning_effort must parse")
+            });
+            assert!(profile
+                .thinking_budget
+                .is_none_or(|b| b <= Sampling::MAX_THINKING_BUDGET));
+            if let (Some(effort), Some(budget)) = (reasoning_effort, profile.thinking_budget) {
+                assert!(
+                    !effort.conflicts_with_budget(budget),
+                    "validated profile must not have conflicting reasoning_effort and thinking_budget"
+                );
+            }
             let sampling = Sampling {
                 temperature: profile.temperature,
                 top_p: profile.top_p,
                 seed: profile.seed,
                 system: profile.system.clone(),
                 json_output: None,
+                reasoning_effort,
+                thinking_budget: profile.thinking_budget,
             };
             let _ = sampling.checked();
         }
