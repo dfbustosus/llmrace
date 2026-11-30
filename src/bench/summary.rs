@@ -134,6 +134,10 @@ pub struct LaneSummary {
     /// (excluding warmup rounds). `None` for manually constructed summaries
     /// or lanes that completed no measured work.
     pub measured_wall_ms: Option<f64>,
+    /// Number of LLM-as-judge calls for this lane that failed (HTTP error,
+    /// timeout, or invalid verdict JSON). Each failure marks the corresponding
+    /// request's `task_ok` as `Some(false)`.
+    pub judge_errors: u64,
 }
 
 impl LaneSummary {
@@ -437,6 +441,165 @@ impl LaneSummary {
         Some(crate::cost::usage_cost_usd(rates, self.priced_usage()))
     }
 
+    /// Cost per passing checked request in USD, when pricing is known and at
+    /// least one checked request passed.
+    ///
+    /// Sums exact token cost across ALL checked successful requests (both
+    /// passing and failing tasks) and divides by the number of passing
+    /// requests (`task_ok == Some(true)`). Returns `None` when the model is
+    /// unpriced, no requests were task-checked, or zero checked requests passed.
+    #[must_use]
+    pub fn cost_per_pass_usd(&self) -> Option<f64> {
+        let rates =
+            crate::cost::token_rates_for(self.price_book.as_ref(), &self.name, &self.model)?;
+        let mut total_cost = 0.0_f64;
+        let mut passed: usize = 0;
+
+        let req_cost = |m: &RunMetrics, unmeasured_scale: f64| -> f64 {
+            let measured = m.prompt_tokens > 0;
+            let prompt = if measured {
+                m.prompt_tokens as f64
+            } else {
+                crate::cost::estimate_prompt_tokens(&self.prompt) * unmeasured_scale
+            };
+            let extra_reasoning = if m.reasoning_billed_separately {
+                m.reasoning_tokens.unwrap_or(0) as f64
+            } else {
+                0.0
+            };
+            crate::cost::usage_cost_usd(
+                rates,
+                crate::cost::UsageTokens {
+                    prompt,
+                    cache_read: if measured {
+                        m.cache_read_tokens as f64
+                    } else {
+                        0.0
+                    },
+                    cache_write: if measured {
+                        m.cache_write_tokens as f64
+                    } else {
+                        0.0
+                    },
+                    cache_write_1h: if measured {
+                        m.cache_write_1h_tokens as f64
+                    } else {
+                        0.0
+                    },
+                    output: m.tokens as f64 + extra_reasoning,
+                },
+            )
+        };
+
+        for r in &self.runs {
+            if !r.requests.is_empty() {
+                for m in r
+                    .requests
+                    .iter()
+                    .filter_map(super::metrics::RequestOutcome::metrics)
+                {
+                    if let Some(ok) = m.task_ok {
+                        total_cost += req_cost(m, 1.0);
+                        if ok {
+                            passed += 1;
+                        }
+                    }
+                }
+            } else if let Some(ok) = r.task_ok {
+                total_cost += req_cost(r, self.concurrency.max(1) as f64);
+                if ok {
+                    passed += 1;
+                }
+            }
+        }
+
+        if passed == 0 || !total_cost.is_finite() || total_cost < 0.0 {
+            return None;
+        }
+        let cpp = total_cost / (passed as f64);
+        if !cpp.is_finite() || cpp < 0.0 {
+            return None;
+        }
+        Some(if cpp == 0.0 { 0.0 } else { cpp })
+    }
+
+    fn for_each_request_metric(&self, mut f: impl FnMut(&RunMetrics)) {
+        for r in &self.runs {
+            if !r.requests.is_empty() {
+                for m in r
+                    .requests
+                    .iter()
+                    .filter_map(super::metrics::RequestOutcome::metrics)
+                {
+                    f(m);
+                }
+            } else {
+                f(r);
+            }
+        }
+    }
+
+    /// Fraction of requests with a tool-selection check that selected the
+    /// expected tool (`tool_selected_ok == Some(true)`).
+    ///
+    /// Inspects individual requests when [`RunMetrics::requests`] is populated,
+    /// falling back to round-level metrics otherwise. `None` when no request
+    /// checked tool selection.
+    #[must_use]
+    pub fn tool_selection_rate(&self) -> Option<f64> {
+        let mut ok: usize = 0;
+        let mut checked: usize = 0;
+        self.for_each_request_metric(|m| {
+            if let Some(selected) = m.tool_selected_ok {
+                checked += 1;
+                if selected {
+                    ok += 1;
+                }
+            }
+        });
+        (checked > 0).then(|| ok as f64 / checked as f64)
+    }
+
+    /// Mean LLM-as-judge quality score (`0.0..=1.0`) across graded requests
+    /// (falling back to round-level metrics when `requests` is empty).
+    ///
+    /// Ignores non-finite or out-of-range scores. `None` when no valid judge
+    /// score was recorded.
+    #[must_use]
+    pub fn mean_judge_score(&self) -> Option<f64> {
+        let mut sum = 0.0_f64;
+        let mut count: usize = 0;
+        self.for_each_request_metric(|m| {
+            if let Some(s) = m
+                .judge_score
+                .filter(|v| v.is_finite() && (0.0..=1.0).contains(v))
+            {
+                sum += s;
+                count += 1;
+            }
+        });
+        (count > 0).then(|| sum / count as f64)
+    }
+
+    /// Fraction of judge-graded requests that passed (`judge_pass == Some(true)`),
+    /// falling back to round-level metrics when `requests` is empty.
+    ///
+    /// `None` when no request recorded a judge verdict.
+    #[must_use]
+    pub fn judge_pass_rate(&self) -> Option<f64> {
+        let mut ok: usize = 0;
+        let mut checked: usize = 0;
+        self.for_each_request_metric(|m| {
+            if let Some(pass) = m.judge_pass {
+                checked += 1;
+                if pass {
+                    ok += 1;
+                }
+            }
+        });
+        (checked > 0).then(|| ok as f64 / checked as f64)
+    }
+
     /// `false` when the lane reported cache tokens and the price table has
     /// no rate for that bucket, so those tokens were billed at the input rate.
     #[must_use]
@@ -448,16 +611,17 @@ impl LaneSummary {
     }
 
     /// `(valid, total)` tool-argument validity across rounds that produced
-    /// arguments; `None` when no round produced tool arguments. Validation
-    /// honors workload-evaluated `task_ok` for workload rounds (which may
-    /// carry custom tool schemas), and otherwise uses this lane's built-in
-    /// tool task validator, falling back to the default.
+    /// arguments or a tool name; `None` when no round produced tool output.
+    /// Validation honors workload-evaluated `task_ok` for workload rounds
+    /// (which may carry custom tool schemas), rejects wrong tool selection,
+    /// and otherwise uses this lane's built-in tool task validator, falling
+    /// back to the default.
     #[must_use]
     pub fn tool_validity(&self) -> Option<(usize, usize)> {
         let with_args: Vec<&RunMetrics> = self
             .runs
             .iter()
-            .filter(|r| !r.tool_args.is_empty())
+            .filter(|r| !r.tool_args.is_empty() || r.tool_name.is_some())
             .collect();
         if with_args.is_empty() {
             return None;
@@ -469,6 +633,9 @@ impl LaneSummary {
         let valid = with_args
             .iter()
             .filter(|r| {
+                if r.tool_selected_ok == Some(false) {
+                    return false;
+                }
                 if !r.prompt_id.is_empty() {
                     if let Some(ok) = r.task_ok {
                         return ok;
@@ -1748,5 +1915,101 @@ mod tests {
             assert_eq!(s.achieved_rps(), None);
             assert_eq!(s.wall_tokens_per_sec(), None);
         }
+    }
+
+    #[test]
+    fn cost_per_pass_tool_selection_and_judge_aggregates_handle_concurrency_and_zero_pass() {
+        let mut book = crate::cost::PriceBook::new();
+        // $1.00 / 1M input, $2.00 / 1M output -> 1000 prompt + 500 output = $0.002 per request
+        book.insert(
+            "p/m",
+            crate::cost::TokenRates {
+                input: 1.0,
+                output: 2.0,
+                cache_read: None,
+                cache_write: None,
+                cache_write_1h: None,
+            },
+        );
+        let req_pass = RequestOutcome {
+            elapsed_ms: 100.0,
+            attempts: vec![RequestAttempt::Success(RunMetrics {
+                prompt_tokens: 1_000,
+                tokens: 500,
+                task_ok: Some(true),
+                tool_selected_ok: Some(true),
+                judge_pass: Some(true),
+                judge_score: Some(0.9),
+                ..RunMetrics::default()
+            })],
+        };
+        let req_fail = RequestOutcome {
+            elapsed_ms: 100.0,
+            attempts: vec![RequestAttempt::Success(RunMetrics {
+                prompt_tokens: 1_000,
+                tokens: 500,
+                task_ok: Some(false),
+                tool_selected_ok: Some(false),
+                judge_pass: Some(false),
+                judge_score: Some(0.3),
+                ..RunMetrics::default()
+            })],
+        };
+        let summary = LaneSummary {
+            name: "p".into(),
+            model: "m".into(),
+            concurrency: 2,
+            price_book: Some(book.clone()),
+            runs: vec![RunMetrics {
+                requests: vec![req_pass, req_fail.clone()],
+                prompt_tokens: 2_000,
+                tokens: 1_000,
+                task_ok: Some(false),
+                tool_selected_ok: Some(false),
+                judge_pass: Some(false),
+                judge_score: Some(0.6),
+                ..RunMetrics::default()
+            }],
+            ..LaneSummary::default()
+        };
+        // Total checked cost = $0.004 across 2 requests, 1 passed -> $0.004/pass
+        let cpp = summary.cost_per_pass_usd().expect("cpp");
+        assert!((cpp - 0.004).abs() < 1e-12, "got {cpp}");
+        assert_eq!(summary.tool_selection_rate(), Some(0.5));
+        assert_eq!(summary.judge_pass_rate(), Some(0.5));
+        assert!((summary.mean_judge_score().expect("score") - 0.6).abs() < 1e-12);
+
+        // Zero passes -> cost_per_pass_usd is None
+        let zero_pass = LaneSummary {
+            name: "p".into(),
+            model: "m".into(),
+            concurrency: 1,
+            price_book: Some(book),
+            runs: vec![RunMetrics {
+                requests: vec![req_fail],
+                prompt_tokens: 1_000,
+                tokens: 500,
+                task_ok: Some(false),
+                ..RunMetrics::default()
+            }],
+            ..LaneSummary::default()
+        };
+        assert_eq!(zero_pass.cost_per_pass_usd(), None);
+
+        // Zero-arg tool with tool_name counts in tool_validity
+        let zero_arg = LaneSummary {
+            name: "p".into(),
+            model: "m".into(),
+            runs: vec![RunMetrics {
+                prompt_id: "time".into(),
+                tool_name: Some("get_time".into()),
+                tool_args: String::new(),
+                tool_selected_ok: Some(true),
+                task_ok: Some(true),
+                ..RunMetrics::default()
+            }],
+            ..LaneSummary::default()
+        };
+        assert_eq!(zero_arg.tool_validity(), Some((1, 1)));
     }
 }
