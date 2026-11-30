@@ -83,6 +83,8 @@ pub(crate) struct RunConfig {
     pub every_secs: u64,
     /// Consecutive degraded rounds required before a --watch alert fires.
     pub alert_rounds: usize,
+    /// Optional LLM judge for post-race response grading (`--judge`).
+    pub judge: Option<llmrace::judge::JudgeConfig>,
 }
 
 impl RunConfig {
