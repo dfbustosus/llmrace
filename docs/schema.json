@@ -185,6 +185,23 @@
         }
       }
     },
+    "slo_breaches": {
+      "type": "array",
+      "description": "Present only when an SLO policy was evaluated. Empty when all configured SLO rules passed.",
+      "items": {
+        "type": "object",
+        "required": ["name", "model", "metric", "observed", "threshold", "detail"],
+        "additionalProperties": false,
+        "properties": {
+          "name": {"type": "string"},
+          "model": {"type": "string"},
+          "metric": {"type": "string"},
+          "observed": {"type": ["number", "null"]},
+          "threshold": {"type": "number"},
+          "detail": {"type": "string"}
+        }
+      }
+    },
     "verdict": {
       "type": ["string", "null"],
       "description": "One plain-language sentence: who leads, by how much, and whether the gap is real. Null with fewer than two successful lanes."
