@@ -70,14 +70,29 @@ pub fn html_report_with_sampling(
         body.push_str("</ol></section>");
     }
 
-    body.push_str("<section><h2>Results</h2><table><tr><th>#</th><th>Provider</th><th>Model</th><th>C</th><th>Latency (mean ± 95% CI)</th><th>p95</th><th>TTFT</th><th>ITL p95</th><th>Pass</th><th>Fail</th><th>Tokens/s</th></tr>");
-    for (i, s) in rank(summaries).iter().enumerate() {
+    let ranked = rank(summaries);
+    let any_cpp = ranked.iter().any(|s| s.cost_per_pass_usd().is_some());
+    let cpp_head = if any_cpp { "<th>$/pass</th>" } else { "" };
+    body.push_str(&format!(
+        "<section><h2>Results</h2><table><tr><th>#</th><th>Provider</th><th>Model</th><th>C</th><th>Latency (mean ± 95% CI)</th><th>p95</th><th>TTFT</th><th>ITL p95</th><th>Pass</th><th>Fail</th>{cpp_head}<th>Tokens/s</th></tr>"
+    ));
+    for (i, s) in ranked.iter().enumerate() {
         let ci = match s.ci95_total_ms() {
             Some((lo, hi)) => format!("±{:.0}", (hi - lo) / 2.0),
             None => "—".to_string(),
         };
+        let cpp_cell = if any_cpp {
+            let formatted = match (s.cost_per_pass_usd(), s.prompt_tokens_measured()) {
+                (Some(v), true) => crate::cost::format_usd(v),
+                (Some(v), false) => format!("{}~", crate::cost::format_usd(v)),
+                (None, _) => "—".to_string(),
+            };
+            format!("<td>{}</td>", crate::util::html_escape(&formatted))
+        } else {
+            String::new()
+        };
         body.push_str(&format!(
-            "<tr><td>{}</td><td>{}</td><td>{}</td><td>{}</td><td>{:.0} ms {}</td><td>{:.0} ms</td><td>{}</td><td>{}</td><td>{}</td><td>{}/{}</td><td><b>{:.1}</b></td></tr>",
+            "<tr><td>{}</td><td>{}</td><td>{}</td><td>{}</td><td>{:.0} ms {}</td><td>{:.0} ms</td><td>{}</td><td>{}</td><td>{}</td><td>{}/{}</td>{cpp_cell}<td><b>{:.1}</b></td></tr>",
             i + 1,
             crate::util::html_escape(&s.name),
             crate::util::html_escape(&s.model),
@@ -97,6 +112,41 @@ pub fn html_report_with_sampling(
         ));
     }
     body.push_str("</table></section>");
+
+    let eval_items: Vec<String> = summaries
+        .iter()
+        .filter(|s| s.successful())
+        .filter_map(|s| {
+            let mut parts = Vec::new();
+            if let Some(rate) = s.tool_selection_rate() {
+                parts.push(format!("tool selection {:.0}%", rate * 100.0));
+            }
+            if let Some(pass) = s.judge_pass_rate() {
+                parts.push(format!("judge pass {:.0}%", pass * 100.0));
+            }
+            if let Some(score) = s.mean_judge_score() {
+                parts.push(format!("judge score {score:.2}"));
+            }
+            if s.judge_errors > 0 {
+                parts.push(format!("{} judge errors", s.judge_errors));
+            }
+            if parts.is_empty() {
+                return None;
+            }
+            Some(format!(
+                "<li>{} — {}</li>",
+                crate::util::html_escape(&s.name),
+                crate::util::html_escape(&parts.join(", "))
+            ))
+        })
+        .collect();
+    if !eval_items.is_empty() {
+        body.push_str("<section><h2>Evaluation</h2><ul>");
+        for item in eval_items {
+            body.push_str(&item);
+        }
+        body.push_str("</ul></section>");
+    }
 
     let lanes: Vec<&LaneSummary> = summaries.iter().filter(|s| s.successful()).collect();
     if !lanes.is_empty() {
@@ -300,5 +350,47 @@ mod tests {
         );
         assert_eq!(html.matches("class='ttfb'").count(), 200);
         assert_eq!(html.matches("class='gen'").count(), 200);
+    }
+
+    #[test]
+    fn html_report_renders_cost_per_pass_and_escapes_evaluation_section() {
+        let mut book = crate::cost::PriceBook::new();
+        book.insert(
+            "p<x>/m",
+            crate::cost::TokenRates {
+                input: 1.0,
+                output: 2.0,
+                cache_read: None,
+                cache_write: None,
+                cache_write_1h: None,
+            },
+        );
+        let lane = LaneSummary {
+            name: "p<x>".into(),
+            model: "m".into(),
+            concurrency: 1,
+            price_book: Some(book),
+            judge_errors: 1,
+            runs: vec![RunMetrics {
+                total_ms: 100.0,
+                ttfb_ms: 20.0,
+                tokens: 500,
+                prompt_tokens: 1_000,
+                tool_name: Some("<script>alert(1)</script>".into()),
+                tool_selected_ok: Some(true),
+                task_ok: Some(true),
+                judge_pass: Some(true),
+                judge_score: Some(0.85),
+                judge_reason: Some("<img src=x onerror=alert(1)>".into()),
+                ..RunMetrics::default()
+            }],
+            ..LaneSummary::default()
+        };
+        let html = html_report(&[lane], "hi", 1, 32, &[]);
+        assert!(html.contains("<th>$/pass</th>"), "{html}");
+        assert!(html.contains("<h2>Evaluation</h2>"), "{html}");
+        assert!(html.contains("p&lt;x&gt;"), "{html}");
+        assert!(!html.contains("<script>"), "{html}");
+        assert!(!html.contains("<img"), "{html}");
     }
 }
