@@ -7,6 +7,25 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.51.0] - 2026-11-30
+
+Declarative multi-metric SLO gates (`--slo`, `[profiles.<name>.slo]`), split-job CI `--compare --gate`, family-grouped Prometheus/OpenMetrics parity, live TUI leader sorting & hardening, cancel-safe structured JSON MCP, and an expanded Criterion benchmark suite.
+
+### Added
+
+- **Declarative multi-metric SLO gates (`src/gates.rs`, `src/config.rs`, `src/race.rs`, `src/sarif.rs`, `src/report/junit.rs`, `src/report/json.rs`, `docs/schema.json`)**:
+  - Added `Copy` `gates::SloPolicy` (`#[serde(deny_unknown_fields)]`, format-agnostic `util::de_opt_f64`) supporting `max_ttfb_p95_ms`, `max_total_p95_ms`, `max_itl_p95_ms`, `min_goodput_tps`, `max_error_rate`, `min_task_pass_rate`, `max_cost_per_run_usd`, and `max_cost_per_pass_usd` with `validate()`, `parse_spec()`, and `merge()`
+  - Added `gates::SloBreach`, fail-closed `evaluate_slo()` (single `"availability"` breach per failed lane; missing/non-finite observed metrics and invalid thresholds always fail closed), and `render_slo_verdict()`
+  - Wired repeatable CLI `--slo <SPEC>` overlaying `[profiles.<name>.slo]` field-by-field (enforced in race, watch, and MCP; rejected fail-closed in `--compare`, `--ramp`, `--ramp-rps`, and `--suite`), `RaceOutcome::{slo_breaches, json_with_slo}` (preserving `GatePolicy: Copy`), `"slo_breaches"` in `race.json` and `docs/schema.json`, `sarif::sarif_with_slo()` (`llmrace/slo-breach` rule), and `report::junit_xml_with_slo()` (`<testsuite name="slo">`)
+- **Split-job CI `--compare a.json,b.json --gate` (`src/modes.rs`, `src/main.rs`, `src/regression.rs`, `src/report/junit.rs`)**:
+  - Added `--gate` for `--compare`, evaluating baseline reports offline with exact `--require-significance` / `--fail-on-inconclusive` parity, optional `--json` (including `--out -`), `--junit` (emitting a passing `regression gate` testcase on empty-lane green runs), and `--sarif` artifacts, pre-flight input-file overwrite refusal, and sanitized terminal output
+  - Fixed latent `--compare` `len() >= 3` fallthrough bug and hardened `regression::compare_baselines()` to fail closed on non-finite or negative `max_regression_pct`
+- **Prometheus/OpenMetrics parity, live TUI, cancel-safe JSON MCP, 9th fuzz target & Criterion suite (`src/prom.rs`, `src/tui.rs`, `src/mcp.rs`, `benches/core.rs`, `fuzz/fuzz_targets/prom_render.rs`)**:
+  - Refactored `prom::render_metrics()` to emit contiguous family-grouped `# HELP` / `# TYPE <name> gauge` headers covering all v1.41–v1.50 telemetry (including negative-capable `llmrace_cache_savings_usd`), fixed the `\r` label escape bug, normalized `-0.0`, set `Content-Type: text/plain; version=0.0.4; charset=utf-8`, and validated `prom::push` gateway URLs
+  - Hardened `src/tui.rs` (sanitizing `ratelimit`/labels, zero-area `0x0` guard, finite sparkline guard) and added lossless `s` key leader-first sorting (`Tui::{toggle_sort, is_sorted_by_leader}`) with honest `live_tps`
+  - Upgraded `src/mcp.rs` with a cancel-safe dedicated stdin reader task (`mpsc::channel(64)`, bounded `FrameQueue`, `stdin_eof` batch guard, immediate `notifications/cancelled` abort via `RaceHandle::drop` for int/string `requestId`), optional `"format": "json"` (`structuredContent` + standalone JSON), and optional `"slo"` gating
+  - Added `benches/core.rs` (benchmarking `NdjsonParser`, `decode_payload`, `parse_judge_verdict`, `value_matches_schema`, `bootstrap_percentile_p`, `render_metrics`) and 9th fuzz target `fuzz/fuzz_targets/prom_render.rs`
+
 ## [1.50.0] - 2026-11-30
 
 Multi-tool selection with wrong-tool detection across all 7 streaming wires, built-in post-measurement LLM-as-judge grading (`--judge`, `--rubric`), and exact per-request cost-per-correct-answer (`$/pass`) telemetry and scoring.
