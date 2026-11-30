@@ -6,7 +6,7 @@
 
 use anyhow::Result;
 use llmrace::bench::WarmupMode;
-use llmrace::provider::{JsonOutput, ProviderSpec, Sampling};
+use llmrace::provider::{JsonOutput, ProviderSpec, ReasoningEffort, Sampling};
 use llmrace::race::{GatePolicy, Race, DEFAULT_PROMPT};
 use llmrace::regression::BaselineReport;
 use serde_json::{json, Value};
@@ -267,6 +267,23 @@ fn shared_race_properties() -> serde_json::Map<String, Value> {
             "description": "Inline JSON Schema object to enforce structured output (mutually exclusive with json_output: true)"
         }),
     );
+    props.insert(
+        "reasoning_effort".into(),
+        json!({
+            "type": "string",
+            "enum": ["off", "minimal", "low", "medium", "high"],
+            "description": "Unified reasoning effort tier mapped per wire (off, minimal, low, medium, high)"
+        }),
+    );
+    props.insert(
+        "thinking_budget".into(),
+        json!({
+            "type": "integer",
+            "minimum": 0,
+            "maximum": Sampling::MAX_THINKING_BUDGET,
+            "description": "Explicit thinking token budget (0 disables thinking where supported)"
+        }),
+    );
     props
 }
 
@@ -485,6 +502,16 @@ async fn build_race(args: &Value) -> Result<Race, String> {
     if json_output == Some(true) && response_schema.is_some() {
         return Err("'json_output' and 'response_schema' cannot both be set".into());
     }
+    let reasoning_effort = match opt_str(args, "reasoning_effort")? {
+        None => None,
+        Some(raw) => Some(ReasoningEffort::parse(raw).ok_or_else(|| {
+            format!(
+                "invalid reasoning_effort '{raw}' (expected off, minimal, low, medium, or high)"
+            )
+        })?),
+    };
+    let thinking_budget =
+        opt_u64_in_range(args, "thinking_budget", 0, Sampling::MAX_THINKING_BUDGET)?;
     let winner = opt_bool(args, "winner")?;
 
     let mut race = Race::new(specs).prompt(DEFAULT_PROMPT);
@@ -521,17 +548,19 @@ async fn build_race(args: &Value) -> Result<Race, String> {
     if let Some(timeout_secs) = timeout_secs {
         race = race.timeout(timeout_secs);
     }
-    if system.is_some() || json_output == Some(true) || response_schema.is_some() {
-        let json_output = match response_schema {
-            Some(schema) => Some(JsonOutput::Schema(schema)),
-            None => (json_output == Some(true)).then_some(JsonOutput::Object),
-        };
-        let sampling = Sampling {
-            system,
-            json_output,
-            ..Sampling::default()
-        }
-        .checked()?;
+    let json_output = match response_schema {
+        Some(schema) => Some(JsonOutput::Schema(schema)),
+        None => (json_output == Some(true)).then_some(JsonOutput::Object),
+    };
+    let sampling = Sampling {
+        system,
+        json_output,
+        reasoning_effort,
+        thinking_budget,
+        ..Sampling::default()
+    }
+    .checked()?;
+    if !sampling.is_unset() {
         race = race.sampling(sampling);
     }
     if reproducible == Some(true) {
@@ -886,6 +915,108 @@ mod tests {
             assert_eq!(
                 tool["inputSchema"]["properties"]["response_schema"]["type"],
                 "object"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn build_race_reasoning_controls_stamp_sampling_and_validate() {
+        let race = build_race(&json!({
+            "providers": ["mock"],
+            "runs": 1,
+            "warmup": 0,
+            "reasoning_effort": "low",
+            "thinking_budget": 2048
+        }))
+        .await
+        .unwrap();
+        let outcome = race.run().await.unwrap();
+        let report: Value = serde_json::from_str(&outcome.json()).unwrap();
+        assert_eq!(report["sampling"]["reasoning_effort"], "low");
+        assert_eq!(report["sampling"]["thinking_budget"], 2048);
+
+        // Compatible disabled pair: off + 0
+        let disabled = build_race(&json!({
+            "providers": ["mock"],
+            "runs": 1,
+            "warmup": 0,
+            "reasoning_effort": "off",
+            "thinking_budget": 0
+        }))
+        .await
+        .unwrap();
+        let disabled_report: Value =
+            serde_json::from_str(&disabled.run().await.unwrap().json()).unwrap();
+        assert_eq!(disabled_report["sampling"]["reasoning_effort"], "off");
+        assert_eq!(disabled_report["sampling"]["thinking_budget"], 0);
+
+        // Invalid reasoning_effort string and wrong type
+        let bad_effort = build_race(&json!({
+            "providers": ["mock"],
+            "reasoning_effort": "turbo"
+        }))
+        .await
+        .err()
+        .unwrap();
+        assert!(
+            bad_effort.contains("invalid reasoning_effort"),
+            "{bad_effort}"
+        );
+        assert!(build_race(&json!({
+            "providers": ["mock"],
+            "reasoning_effort": 42
+        }))
+        .await
+        .is_err());
+
+        // Over-cap and negative thinking_budget
+        assert!(build_race(&json!({
+            "providers": ["mock"],
+            "thinking_budget": Sampling::MAX_THINKING_BUDGET + 1
+        }))
+        .await
+        .is_err());
+        assert!(build_race(&json!({
+            "providers": ["mock"],
+            "thinking_budget": -1
+        }))
+        .await
+        .is_err());
+
+        // Contradictory combinations fail cleanly via Sampling::checked()
+        assert!(build_race(&json!({
+            "providers": ["mock"],
+            "reasoning_effort": "off",
+            "thinking_budget": 1024
+        }))
+        .await
+        .is_err());
+        assert!(build_race(&json!({
+            "providers": ["mock"],
+            "reasoning_effort": "high",
+            "thinking_budget": 0
+        }))
+        .await
+        .is_err());
+
+        // Tool schemas expose reasoning_effort and thinking_budget on both race and gate
+        let list = tools_list();
+        let tools = list["tools"].as_array().unwrap();
+        for tool_name in ["llmrace_race", "llmrace_gate"] {
+            let tool = tools
+                .iter()
+                .find(|t| t["name"] == tool_name)
+                .expect("tool listed");
+            let props = &tool["inputSchema"]["properties"];
+            assert_eq!(
+                props["reasoning_effort"]["enum"],
+                json!(["off", "minimal", "low", "medium", "high"])
+            );
+            assert_eq!(props["thinking_budget"]["type"], "integer");
+            assert_eq!(props["thinking_budget"]["minimum"], 0);
+            assert_eq!(
+                props["thinking_budget"]["maximum"],
+                Sampling::MAX_THINKING_BUDGET
             );
         }
     }
