@@ -114,6 +114,43 @@ fuzz_target!(|data: &[u8]| {
                 );
                 ArrivalMode::ClosedLoop
             };
+            if let Some(rubric) = profile.rubric.as_deref() {
+                llmrace::judge::validate_rubric(rubric)
+                    .expect("validated profile rubric must pass validate_rubric");
+            }
+            let (judge_provider, judge_model) = if let Some(judge) = profile.judge.as_deref() {
+                assert!(
+                    !judge.chars().any(char::is_control),
+                    "validated profile judge must not contain control characters"
+                );
+                let trimmed = judge.trim();
+                assert!(
+                    !trimmed.is_empty(),
+                    "validated profile judge must not be empty"
+                );
+                let (prov, model) = match trimmed.split_once('=') {
+                    Some((p, m)) => {
+                        assert!(
+                            !p.is_empty() && !m.trim().is_empty(),
+                            "validated profile judge provider=model must be non-empty"
+                        );
+                        (p, Some(m.to_string()))
+                    }
+                    None => (trimmed, None),
+                };
+                let resolved_model = if let Some(spec) = ProviderSpec::find(prov) {
+                    model.unwrap_or_else(|| spec.default_model.to_string())
+                } else {
+                    let custom = cfg.providers.get(prov).expect(
+                        "validated profile judge provider must resolve to ProviderSpec::find or cfg.providers",
+                    );
+                    model
+                        .unwrap_or_else(|| custom.model.clone().unwrap_or_else(|| "default".into()))
+                };
+                (Some(prov.to_string()), Some(resolved_model))
+            } else {
+                (None, None)
+            };
             let _ = llmrace::report::request_sha256("fuzz", &[], &sampling, 64, None);
             let _ = sampling.clone().checked();
             let bench_cfg = BenchConfig {
@@ -126,6 +163,9 @@ fuzz_target!(|data: &[u8]| {
                 sampling,
                 arrival_mode,
                 max_in_flight: profile.max_in_flight,
+                rubric: profile.rubric.clone(),
+                judge_provider,
+                judge_model,
                 ..BenchConfig::default()
             };
             bench_cfg
