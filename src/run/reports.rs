@@ -53,6 +53,17 @@ pub(super) fn write_reports(
     cfg: &RunConfig,
     regression: Option<&llmrace::regression::RegressionReport>,
 ) -> Result<()> {
+    write_reports_with_judge(summaries, cfg, regression, None)
+}
+
+/// Writes the markdown/JSON/CSV/HTML reports requested by the config,
+/// stamping optional post-race LLM judge cost into the JSON report.
+pub(super) fn write_reports_with_judge(
+    summaries: &[LaneSummary],
+    cfg: &RunConfig,
+    regression: Option<&llmrace::regression::RegressionReport>,
+    judge_cost_usd: Option<f64>,
+) -> Result<()> {
     // Report the rounds actually measured: `--duration` uses a sentinel
     // round count internally and a graceful interrupt may stop early —
     // neither belongs in report metadata.
@@ -137,6 +148,7 @@ pub(super) fn write_reports(
             sampling: Some(&cfg.bench.sampling),
             experiment: Some((&cfg.bench, &variant_refs)),
             regression: regression_verdict.as_ref(),
+            judge_cost_usd,
         };
         let j = report::render_json_report(
             summaries,
