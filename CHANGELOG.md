@@ -7,6 +7,25 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.48.0] - 2026-11-29
+
+First-class prompt caching benchmarks with cross-wire cache breakpoints (`5m` / `1h`), per-request cold-vs-warm TTFT splits, and exact prefix-cache savings telemetry.
+
+### Added
+
+- **Unified prompt-cache controls (`PromptCache`, `Sampling`, `Race`, CLI, Profile, MCP)**:
+  - Added `provider::PromptCache` (`Ephemeral5m` / `"5m"`, `Ephemeral1h` / `"1h"`) with `as_str()`, `parse()`, `Display`, and `FromStr`
+  - Added additive `Sampling::prompt_cache`, `Race::prompt_cache(...)`, `Profile::prompt_cache`, CLI `--prompt-cache <5m|1h>` (`--cache-prefix` alias under `"Prompt shaping"`), and MCP `prompt_cache` on `llmrace_race` / `llmrace_gate`
+  - Stripped `prompt_cache` on `WarmupMode::ConnectionProbe` warmups so probes never create cache entries or pay write premiums, and conditionally hashed `prompt_cache` in `request_sha256` only when set (preserving byte-identical default baseline hashes)
+- **Native cross-wire cache breakpoints & routing keys (`src/provider/request/`)**:
+  - Anthropic (`/v1/messages`): `cache_control: {"type":"ephemeral"[, "ttl":"1h"]}` on non-blank `system`, last `tools` entry, or reverse non-blank `messages` fallback, plus comma-merged, deduplicated, sensitivity-preserving `anthropic-beta: extended-cache-ttl-2025-04-11` for `1h`
+  - Amazon Bedrock Converse: sibling `{"cachePoint":{"type":"default"[, "ttl":"1h"]}}` (gating `"ttl":"1h"` strictly to Claude models) on non-blank `system`, `toolConfig.tools`, or reverse non-blank `messages` fallback
+  - OpenAI Chat (`*spec.id == "openai"`) & Responses: deterministic 40-char `prompt_cache_key` (`llmrace-<32-hex>`) hashed from the static `(model, system, tools)` prefix (stable across multi-prompt workloads, zero raw prompt text, never sent to strict third-party OpenAI-compat gateways)
+- **Cold-vs-warm & cache-savings telemetry (`src/cost.rs`, `src/bench/summary.rs`, `src/report/`, `docs/schema.json`)**:
+  - Added `cost::cache_savings_usd` (sharing `clamped_buckets` with `usage_cost_usd` and `cache_rates_cover`, preserving negative write premiums) and `cost::format_signed_usd`
+  - Added `LaneSummary::cache_hit_rate()` (overflow-safe `u128` with per-request clamping), `LaneSummary::cold_vs_warm_ttfb_ms()` (per-request median cold/warm split under concurrency), and `LaneSummary::cache_savings_usd()`
+  - Stamped `sampling.prompt_cache`, `cache_hit_rate`, `cold_ttfb_ms`, `warm_ttfb_ms`, and `cache_savings_usd` in `race.json` and `docs/schema.json`, rendered `cache 5m`/`cache 1h` in `sampling_inline`, and added escaped `> Prompt cache:` summaries to Markdown reports
+
 ## [1.47.0] - 2026-11-29
 
 Unified cross-provider reasoning effort and thinking budget controls across wires, CLI, profiles, Rust library, reports, JSON Schema, and MCP.
