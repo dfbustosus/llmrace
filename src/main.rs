@@ -135,6 +135,19 @@ pub(crate) struct Cli {
     #[arg(help_heading = "Prompt shaping", long)]
     thinking_budget: Option<u64>,
 
+    /// Prompt prefix caching breakpoint TTL (`5m` or `1h`).
+    /// Emits Anthropic `cache_control`, Bedrock Converse `cachePoint`
+    /// (`1h` on Claude models), and a deterministic `prompt_cache_key` on
+    /// OpenAI Chat/Responses; other wires ignore it while stamping the
+    /// request hash.
+    #[arg(
+        help_heading = "Prompt shaping",
+        long,
+        visible_alias = "cache-prefix",
+        value_parser = ["5m", "1h"]
+    )]
+    prompt_cache: Option<String>,
+
     /// Per-request timeout in seconds.
     #[arg(help_heading = "Race", long, default_value_t = 120)]
     timeout: u64,
@@ -459,6 +472,13 @@ pub(crate) fn sampling_from_cli(cli: &Cli) -> Result<llmrace::provider::Sampling
             ),
         },
     };
+    let prompt_cache = match cli.prompt_cache.as_deref() {
+        None => None,
+        Some(raw) => match llmrace::provider::PromptCache::parse(raw) {
+            Some(cache) => Some(cache),
+            None => anyhow::bail!("invalid --prompt-cache '{raw}' (expected 5m or 1h)"),
+        },
+    };
     llmrace::provider::Sampling {
         temperature: cli.temperature,
         top_p: cli.top_p,
@@ -467,6 +487,7 @@ pub(crate) fn sampling_from_cli(cli: &Cli) -> Result<llmrace::provider::Sampling
         json_output,
         reasoning_effort,
         thinking_budget: cli.thinking_budget,
+        prompt_cache,
     }
     .checked()
     .map_err(|e| anyhow::anyhow!("{e}"))
@@ -944,6 +965,11 @@ fn apply_profile_fields(
             }
         }
     }
+    if !explicit("prompt_cache") {
+        if let Some(v) = &profile.prompt_cache {
+            cli.prompt_cache = Some(v.clone());
+        }
+    }
     if !explicit("tools") && !explicit("sweep") {
         if let Some(v) = &profile.tools {
             cli.tools = Some(v.clone());
@@ -1282,5 +1308,55 @@ mod tests {
             matches!(id, "reasoning_effort" | "thinking_budget")
         });
         assert!(sampling_from_cli(&cli).is_err());
+    }
+
+    #[test]
+    fn apply_profile_fields_merges_prompt_cache_and_preserves_cli_override_and_alias() {
+        let profile = llmrace::config::Profile {
+            prompt_cache: Some("5m".into()),
+            ..Default::default()
+        };
+
+        // 1. CLI omits --prompt-cache -> profile value applies.
+        let matches = <Cli as clap::CommandFactory>::command()
+            .try_get_matches_from(["llmrace", "mock"])
+            .unwrap();
+        let explicit =
+            |id: &str| matches.value_source(id) == Some(clap::parser::ValueSource::CommandLine);
+        let mut cli = <Cli as clap::FromArgMatches>::from_arg_matches(&matches).unwrap();
+        apply_profile_fields(&mut cli, &profile, &explicit);
+        assert_eq!(cli.prompt_cache.as_deref(), Some("5m"));
+        assert_eq!(
+            sampling_from_cli(&cli).unwrap().prompt_cache,
+            Some(llmrace::provider::PromptCache::Ephemeral5m)
+        );
+
+        // 2. Explicit --prompt-cache overrides profile.
+        let matches = <Cli as clap::CommandFactory>::command()
+            .try_get_matches_from(["llmrace", "--prompt-cache", "1h", "mock"])
+            .unwrap();
+        let explicit =
+            |id: &str| matches.value_source(id) == Some(clap::parser::ValueSource::CommandLine);
+        let mut cli = <Cli as clap::FromArgMatches>::from_arg_matches(&matches).unwrap();
+        apply_profile_fields(&mut cli, &profile, &explicit);
+        assert_eq!(cli.prompt_cache.as_deref(), Some("1h"));
+        assert_eq!(
+            sampling_from_cli(&cli).unwrap().prompt_cache,
+            Some(llmrace::provider::PromptCache::Ephemeral1h)
+        );
+
+        // 3. Explicit --cache-prefix alias overrides profile (same clap id "prompt_cache").
+        let matches = <Cli as clap::CommandFactory>::command()
+            .try_get_matches_from(["llmrace", "--cache-prefix", "1h", "mock"])
+            .unwrap();
+        let explicit =
+            |id: &str| matches.value_source(id) == Some(clap::parser::ValueSource::CommandLine);
+        let mut cli = <Cli as clap::FromArgMatches>::from_arg_matches(&matches).unwrap();
+        apply_profile_fields(&mut cli, &profile, &explicit);
+        assert_eq!(cli.prompt_cache.as_deref(), Some("1h"));
+        assert_eq!(
+            sampling_from_cli(&cli).unwrap().prompt_cache,
+            Some(llmrace::provider::PromptCache::Ephemeral1h)
+        );
     }
 }
