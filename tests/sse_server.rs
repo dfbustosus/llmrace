@@ -1796,3 +1796,146 @@ async fn reasoning_controls_omit_warmup_probe_reach_measured_wires_and_change_ha
         "reasoning controls must change request_sha256"
     );
 }
+
+#[tokio::test]
+async fn prompt_cache_strips_warmup_probe_emits_breakpoints_and_measures_cold_vs_warm() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+    let addr = listener.local_addr().expect("addr");
+    let captured = Arc::new(std::sync::Mutex::new(Vec::<(String, String)>::new()));
+    let cap_clone = Arc::clone(&captured);
+
+    let server = tokio::spawn(async move {
+        for step in 0..3 {
+            let mut socket = accept_with_timeout(&listener).await;
+            let raw = read_http_request(&mut socket).await;
+            let head_end = find_header_end(&raw).unwrap_or(raw.len());
+            let headers = String::from_utf8_lossy(&raw[..head_end]).to_ascii_lowercase();
+            let body_start = (head_end + 4).min(raw.len());
+            let body = String::from_utf8_lossy(&raw[body_start..]).to_string();
+            cap_clone
+                .lock()
+                .expect("capture lock")
+                .push((headers, body));
+
+            let (message_start, text, delay_ms) = match step {
+                0 => (
+                    r#"data: {"type":"message_start","message":{"usage":{"input_tokens":8}}}"#,
+                    "pong",
+                    0u64,
+                ),
+                1 => (
+                    r#"data: {"type":"message_start","message":{"usage":{"input_tokens":1000,"cache_creation_input_tokens":0,"cache_read_input_tokens":0}}}"#,
+                    "Hello",
+                    50u64,
+                ),
+                _ => (
+                    r#"data: {"type":"message_start","message":{"usage":{"input_tokens":200,"cache_read_input_tokens":800}}}"#,
+                    "Hello",
+                    0u64,
+                ),
+            };
+
+            socket
+                .write_all(
+                    b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n",
+                )
+                .await
+                .expect("write headers");
+            socket
+                .write_all(format!("{message_start}\n\n").as_bytes())
+                .await
+                .expect("write message_start");
+            if delay_ms > 0 {
+                tokio::time::sleep(Duration::from_millis(delay_ms)).await;
+            }
+            let tail = format!(
+                "data: {{\"type\":\"content_block_delta\",\"delta\":{{\"type\":\"text_delta\",\"text\":\"{text}\"}}}}\n\n\
+                 data: {{\"type\":\"message_delta\",\"usage\":{{\"output_tokens\":4}}}}\n\n\
+                 data: {{\"type\":\"message_stop\"}}\n\n"
+            );
+            socket
+                .write_all(tail.as_bytes())
+                .await
+                .expect("write sse tail");
+            socket.shutdown().await.ok();
+        }
+    });
+
+    let mut spec = ProviderSpec::anthropic();
+    spec.endpoint = format!("http://{addr}/v1/messages").into();
+    spec.api_key_env = None;
+    spec.default_model = "claude-sonnet-4".into();
+    assert_eq!(spec.wire, Wire::Anthropic);
+
+    let config = BenchConfig {
+        prompt: "Summarize this document.".into(),
+        runs: 2,
+        warmup: 1,
+        warmup_mode: llmrace::bench::WarmupMode::ConnectionProbe,
+        sampling: llmrace::provider::Sampling {
+            system: Some("You are a concise assistant.".into()),
+            prompt_cache: Some(llmrace::provider::PromptCache::Ephemeral1h),
+            ..llmrace::provider::Sampling::default()
+        },
+        ..BenchConfig::default()
+    };
+
+    let (handle, progress) = spawn_lane(test_client(), spec, "claude-sonnet-4".into(), config);
+    drop(progress);
+    let summary = handle.await.expect("anthropic lane task");
+    assert!(summary.successful(), "error: {:?}", summary.error);
+    server.await.expect("anthropic server task");
+    assert_eq!(summary.runs.len(), 2);
+
+    let requests = captured.lock().expect("capture lock");
+    assert_eq!(requests.len(), 3);
+
+    // Request 0 (warmup probe) must strip anthropic-beta and cache_control.
+    assert!(
+        !requests[0].0.contains("anthropic-beta"),
+        "warmup probe must omit anthropic-beta header: {}",
+        requests[0].0
+    );
+    assert!(
+        !requests[0].1.contains("cache_control"),
+        "warmup probe must omit cache_control: {}",
+        requests[0].1
+    );
+
+    // Requests 1 & 2 (measured rounds) must emit extended-cache-ttl beta header
+    // and structured system block with ephemeral 1h cache_control.
+    let expected_system = serde_json::json!([{
+        "type": "text",
+        "text": "You are a concise assistant.",
+        "cache_control": {"type": "ephemeral", "ttl": "1h"}
+    }]);
+    for (idx, (headers, body_raw)) in requests.iter().enumerate().skip(1) {
+        assert!(
+            headers.contains("anthropic-beta: extended-cache-ttl-2025-04-11"),
+            "measured round {idx} must send extended-cache-ttl beta header: {headers}"
+        );
+        let body: serde_json::Value = serde_json::from_str(body_raw).expect("parse measured body");
+        assert_eq!(
+            body["system"], expected_system,
+            "measured round {idx} system block mismatch: {body_raw}"
+        );
+    }
+
+    let hit_rate = summary.cache_hit_rate().expect("cache_hit_rate");
+    assert!(
+        (hit_rate - 0.4).abs() < 1e-12,
+        "expected cache_hit_rate 0.4 (800/2000), got {hit_rate}"
+    );
+    let (cold, warm) = summary
+        .cold_vs_warm_ttfb_ms()
+        .expect("cold_vs_warm_ttfb_ms");
+    assert!(
+        cold > warm,
+        "expected cold TTFB ({cold}ms) > warm TTFB ({warm}ms)"
+    );
+    let savings = summary.cache_savings_usd().expect("cache_savings_usd");
+    assert!(
+        savings > 0.0,
+        "expected positive cache_savings_usd, got {savings}"
+    );
+}
