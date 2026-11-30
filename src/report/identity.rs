@@ -48,6 +48,12 @@ pub fn request_sha256(
         };
         push_field(&mut body, "json_output", &value);
     }
+    if let Some(effort) = sampling.reasoning_effort {
+        push_field(&mut body, "reasoning_effort", effort.as_str());
+    }
+    if let Some(budget) = sampling.thinking_budget {
+        push_field(&mut body, "thinking_budget", &budget.to_string());
+    }
     push_field(&mut body, "tools", tools.unwrap_or(""));
     if workload.is_empty() {
         push_field(&mut body, "prompt", sent_prompt);
@@ -174,5 +180,73 @@ pub(super) fn counted_rounds(summaries: &[LaneSummary], fallback: usize) -> usiz
         fallback
     } else {
         n
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::provider::{ReasoningEffort, Sampling};
+
+    #[test]
+    fn request_sha256_preserves_default_digest_and_distinguishes_reasoning_controls() {
+        let default_hash = request_sha256("hi", &[], &Sampling::default(), 64, None);
+        assert_eq!(
+            default_hash, "acd0e8f2cb3ffd0133daf910a2aa6e5a44ccaf587a05c8b73a98c50339dc1b22",
+            "default Sampling request_sha256 must remain backward-compatible"
+        );
+
+        let off_hash = request_sha256(
+            "hi",
+            &[],
+            &Sampling {
+                reasoning_effort: Some(ReasoningEffort::Off),
+                ..Sampling::default()
+            },
+            64,
+            None,
+        );
+        let zero_budget_hash = request_sha256(
+            "hi",
+            &[],
+            &Sampling {
+                thinking_budget: Some(0),
+                ..Sampling::default()
+            },
+            64,
+            None,
+        );
+        let high_hash = request_sha256(
+            "hi",
+            &[],
+            &Sampling {
+                reasoning_effort: Some(ReasoningEffort::High),
+                ..Sampling::default()
+            },
+            64,
+            None,
+        );
+        let budget_hash = request_sha256(
+            "hi",
+            &[],
+            &Sampling {
+                thinking_budget: Some(2048),
+                ..Sampling::default()
+            },
+            64,
+            None,
+        );
+
+        assert_ne!(off_hash, default_hash, "Some(Off) must differ from None");
+        assert_ne!(
+            zero_budget_hash, default_hash,
+            "Some(0) must differ from None"
+        );
+        assert_ne!(
+            off_hash, zero_budget_hash,
+            "Some(Off) must differ from Some(0)"
+        );
+        assert_ne!(high_hash, off_hash);
+        assert_ne!(budget_hash, zero_budget_hash);
     }
 }
