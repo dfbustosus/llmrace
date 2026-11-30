@@ -145,8 +145,70 @@ pub(crate) fn trend(days: u64, providers: &[String], storage: &str) -> Result<()
     Ok(())
 }
 
-/// `llmrace --compare a.json,b.json`
-pub(crate) fn compare(paths: &[String], max_regression_pct: f64) -> Result<()> {
+/// Options controlling `llmrace --compare a.json,b.json`.
+pub(crate) struct CompareOptions<'a> {
+    /// Maximum tolerated regression in percent.
+    pub max_regression_pct: f64,
+    /// Exit non-zero when the regression gate fails (`--gate`).
+    pub gate: bool,
+    /// Require statistical significance (Welch/bootstrap p < 0.05) for latency/throughput breaches.
+    pub require_significance: bool,
+    /// Fail breached metrics lacking a usable significance test.
+    pub fail_on_inconclusive: bool,
+    /// Emit structured comparison JSON.
+    pub json: bool,
+    /// Emit JUnit XML report.
+    pub junit: bool,
+    /// Emit SARIF 2.1.0 report.
+    pub sarif: bool,
+    /// Output path (`-` writes JSON to stdout when `--json` is set).
+    pub out: &'a str,
+}
+
+fn paths_refer_to_same_file(candidate: &std::path::Path, input: &std::path::Path) -> bool {
+    if candidate == input {
+        return true;
+    }
+    if let (Ok(c), Ok(i)) = (
+        std::fs::canonicalize(candidate),
+        std::fs::canonicalize(input),
+    ) {
+        return c == i;
+    }
+    if let (Ok(cwd), Ok(i)) = (std::env::current_dir(), std::fs::canonicalize(input)) {
+        let abs_candidate = if candidate.is_absolute() {
+            candidate.to_path_buf()
+        } else {
+            cwd.join(candidate)
+        };
+        if abs_candidate == i {
+            return true;
+        }
+        if let (Some(c_parent), Some(c_name)) = (abs_candidate.parent(), abs_candidate.file_name())
+        {
+            if let Ok(canon_parent) = std::fs::canonicalize(c_parent) {
+                return canon_parent.join(c_name) == i;
+            }
+        }
+    }
+    false
+}
+
+fn check_compare_output_path(dest: &std::path::Path, inputs: &[String]) -> Result<()> {
+    for input in inputs {
+        if paths_refer_to_same_file(dest, std::path::Path::new(input)) {
+            anyhow::bail!(
+                "refusing to overwrite input report '{}' with output '{}'",
+                input,
+                dest.display()
+            );
+        }
+    }
+    Ok(())
+}
+
+/// `llmrace --compare a.json,b.json [--gate] [--json] [--junit] [--sarif] [--out path]`
+pub(crate) fn compare(paths: &[String], opts: &CompareOptions<'_>) -> Result<i32> {
     const MAX_BASELINE_BYTES: usize = 10 * 1024 * 1024;
     let (a_raw, b_raw) = (
         llmrace::util::read_regular_file_bounded(
@@ -166,13 +228,149 @@ pub(crate) fn compare(paths: &[String], max_regression_pct: f64) -> Result<()> {
         .with_context(|| format!("parsing {}", paths[0]))?;
     let b = llmrace::regression::BaselineReport::from_json_str(&b_raw)
         .with_context(|| format!("parsing {}", paths[1]))?;
-    let report = llmrace::regression::compare_baselines(&b, &a, max_regression_pct);
-    println!(
+    let report = llmrace::regression::compare_baselines(&b, &a, opts.max_regression_pct);
+    let failed =
+        report.gate_failed_with_policy(opts.require_significance, opts.fail_on_inconclusive);
+
+    let out_ext = if opts.out == "-" {
+        None
+    } else {
+        std::path::Path::new(opts.out)
+            .extension()
+            .and_then(|e| e.to_str())
+            .map(str::to_ascii_lowercase)
+    };
+    let want_json = opts.json || out_ext.as_deref() == Some("json");
+    let want_junit = opts.junit || out_ext.as_deref() == Some("xml");
+    let want_sarif = opts.sarif || out_ext.as_deref() == Some("sarif");
+    let json_to_stdout = want_json && opts.out == "-";
+
+    let emit_line = |line: &str| {
+        if json_to_stdout {
+            eprintln!("{line}");
+        } else {
+            println!("{line}");
+        }
+    };
+
+    emit_line(&format!(
         "\u{2696}  comparing {} (baseline) vs {} (current)\n",
-        paths[0], paths[1]
-    );
-    println!("{}", report.terminal_table(max_regression_pct));
-    Ok(())
+        llmrace::util::sanitize_control_chars(&paths[0]),
+        llmrace::util::sanitize_control_chars(&paths[1]),
+    ));
+    emit_line(&report.terminal_table(opts.max_regression_pct));
+
+    if opts.gate {
+        if report.inconclusive(opts.require_significance) {
+            emit_line(
+                "inconclusive: a breached metric has no usable significance test; this is not evidence of equivalence",
+            );
+        } else if opts.require_significance
+            && report.any_regressed()
+            && !report.any_regressed_significant()
+        {
+            emit_line(
+                "\u{2705} threshold breached but no regression is statistically significant — treating as noise (--require-significance)",
+            );
+        }
+        if failed {
+            eprintln!(
+                "\n\u{2717} COMPARE GATE FAILED (threshold {:.0}%)",
+                opts.max_regression_pct
+            );
+        } else {
+            emit_line(&format!(
+                "\n\u{2713} Compare gate passed (threshold {:.0}%)",
+                opts.max_regression_pct
+            ));
+        }
+    }
+
+    // Pre-flight all requested artifact output paths before writing any file so
+    // a collision on a secondary artifact never leaves partial outputs behind.
+    let json_path = (want_json && !json_to_stdout).then(|| crate::report_sibling(opts.out, "json"));
+    let junit_path = want_junit.then(|| crate::report_sibling(opts.out, "xml"));
+    let sarif_path = want_sarif.then(|| crate::report_sibling(opts.out, "sarif"));
+    for path in [&json_path, &junit_path, &sarif_path].into_iter().flatten() {
+        check_compare_output_path(std::path::Path::new(path), paths)?;
+    }
+
+    if want_json {
+        let comparisons_json: Vec<serde_json::Value> = report
+            .comparisons
+            .iter()
+            .map(|c| {
+                let metrics: Vec<serde_json::Value> = c
+                    .metrics
+                    .iter()
+                    .map(|m| {
+                        serde_json::json!({
+                            "label": m.label,
+                            "baseline": m.baseline,
+                            "current": m.current,
+                            "delta_pct": m.delta_pct,
+                            "regressed": m.regressed,
+                            "fails_gate": m.fails_the_gate(opts.require_significance),
+                            "inconclusive": m.inconclusive(opts.require_significance),
+                            "p_value": m.p_value,
+                            "prompt_id": m.prompt_id,
+                        })
+                    })
+                    .collect();
+                serde_json::json!({
+                    "provider": c.name,
+                    "variant": c.variant,
+                    "baseline_model": c.baseline_model,
+                    "current_model": c.current_model,
+                    "metrics": metrics,
+                })
+            })
+            .collect();
+        let payload = serde_json::json!({
+            "tool": "llmrace",
+            "version": env!("CARGO_PKG_VERSION"),
+            "mode": "compare",
+            "baseline": paths[0],
+            "current": paths[1],
+            "max_regression_pct": opts.max_regression_pct,
+            "require_significance": opts.require_significance,
+            "fail_on_inconclusive": opts.fail_on_inconclusive,
+            "gate_failed": failed,
+            "request_mismatch": report.request_mismatch,
+            "comparisons": comparisons_json,
+            "new_providers": report.new_providers,
+            "skipped_providers": report.skipped_providers,
+        });
+        let serialized = serde_json::to_string_pretty(&payload)?;
+        if json_to_stdout {
+            println!("{serialized}");
+        } else if let Some(path) = &json_path {
+            crate::run::reports::write_atomic(std::path::Path::new(path), serialized.as_bytes())?;
+            emit_line(&format!("\u{1f4ca} compare json report saved to {path}"));
+        }
+    }
+    if let Some(path) = &junit_path {
+        let xml = llmrace::report::junit_xml_with_gate(
+            &[],
+            Some(&report),
+            opts.require_significance,
+            opts.fail_on_inconclusive,
+        );
+        crate::run::reports::write_atomic(std::path::Path::new(path), xml.as_bytes())?;
+        emit_line(&format!("\u{1f9ea} compare junit report saved to {path}"));
+    }
+    if let Some(path) = &sarif_path {
+        let sarif = llmrace::sarif::sarif_with_policy(
+            &[],
+            Some((&report, opts.max_regression_pct, opts.require_significance)),
+            None,
+            opts.fail_on_inconclusive,
+        );
+        crate::run::reports::write_atomic(std::path::Path::new(path), sarif.as_bytes())?;
+        emit_line(&format!("\u{1f6e1} compare sarif report saved to {path}"));
+    }
+
+    Ok(if opts.gate && failed { 1 } else { 0 })
 }
 
 /// `llmrace --merge a.json,b.json,… [--json --out path]`
@@ -385,6 +583,8 @@ pub(crate) async fn run_suite(
     let mut base_cli = cli.clone();
     base_cli.judge = None;
     base_cli.rubric = None;
+    base_cli.slo.clear();
+    base_cli.profile_slo = None;
     if base_cli.providers.is_empty() {
         base_cli.providers = suite
             .suites
@@ -505,6 +705,7 @@ pub(crate) async fn run_suite(
         cfg.bench.judge_provider = None;
         cfg.bench.judge_model = None;
         cfg.judge = None;
+        cfg.slo = None;
         cfg.sweep = entry.sweep.clone();
         cfg.ramp = None;
         cfg.ramp_rps = None;
@@ -545,7 +746,7 @@ pub(crate) async fn run_suite(
 
 #[cfg(test)]
 mod tests {
-    use super::sanitize_suite_slug;
+    use super::{compare, sanitize_suite_slug, CompareOptions};
 
     #[test]
     fn sanitize_suite_slug_blocks_path_traversal_and_falls_back() {
@@ -558,5 +759,145 @@ mod tests {
             "hidden-sub-name"
         );
         assert_eq!(sanitize_suite_slug("fast_v1.2", 0), "fast_v1.2");
+    }
+
+    #[test]
+    fn compare_gate_exits_and_writes_only_requested_artifacts_without_overwriting_inputs() {
+        let dir =
+            std::env::temp_dir().join(format!("llmrace-compare-gate-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+
+        let base_path = dir.join("base.json");
+        let curr_path = dir.join("curr.json");
+        let base_json = serde_json::json!({
+            "providers": [{
+                "provider": "mock",
+                "model": "mock-1",
+                "mean_total_ms": 100.0,
+                "p95_total_ms": 120.0,
+                "mean_ttfb_ms": 20.0,
+                "mean_tokens_per_sec": 100.0
+            }]
+        });
+        let curr_regressed_json = serde_json::json!({
+            "providers": [{
+                "provider": "mock",
+                "model": "mock-1",
+                "mean_total_ms": 250.0,
+                "p95_total_ms": 300.0,
+                "mean_ttfb_ms": 60.0,
+                "mean_tokens_per_sec": 40.0
+            }]
+        });
+        std::fs::write(&base_path, serde_json::to_string(&base_json).unwrap()).unwrap();
+        std::fs::write(
+            &curr_path,
+            serde_json::to_string(&curr_regressed_json).unwrap(),
+        )
+        .unwrap();
+        let paths = vec![
+            base_path.to_string_lossy().into_owned(),
+            curr_path.to_string_lossy().into_owned(),
+        ];
+
+        // 1. Without --gate, regressed comparison still exits 0 and writes no unsolicited .md.
+        let out_base = dir.join("compare-out.md");
+        let code_no_gate = compare(
+            &paths,
+            &CompareOptions {
+                max_regression_pct: 15.0,
+                gate: false,
+                require_significance: false,
+                fail_on_inconclusive: false,
+                json: false,
+                junit: false,
+                sarif: false,
+                out: out_base.to_str().unwrap(),
+            },
+        )
+        .unwrap();
+        assert_eq!(code_no_gate, 0);
+        assert!(
+            !out_base.exists(),
+            "compare must not write unsolicited markdown report"
+        );
+
+        // 2. With --gate and --json/--junit/--sarif, regressed comparison exits 1 and writes artifacts.
+        let code_gate_fail = compare(
+            &paths,
+            &CompareOptions {
+                max_regression_pct: 15.0,
+                gate: true,
+                require_significance: false,
+                fail_on_inconclusive: false,
+                json: true,
+                junit: true,
+                sarif: true,
+                out: out_base.to_str().unwrap(),
+            },
+        )
+        .unwrap();
+        assert_eq!(code_gate_fail, 1);
+        assert!(!out_base.exists());
+        let json_doc: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(dir.join("compare-out.json")).unwrap())
+                .unwrap();
+        assert_eq!(json_doc["mode"], "compare");
+        assert_eq!(json_doc["gate_failed"], true);
+        assert!(std::fs::read_to_string(dir.join("compare-out.xml"))
+            .unwrap()
+            .contains("<failure"));
+        let sarif_doc: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(dir.join("compare-out.sarif")).unwrap())
+                .unwrap();
+        assert!(!sarif_doc["runs"][0]["results"]
+            .as_array()
+            .unwrap()
+            .is_empty());
+
+        // 3. Refuses to overwrite either input path.
+        let overwrite_err = compare(
+            &paths,
+            &CompareOptions {
+                max_regression_pct: 15.0,
+                gate: false,
+                require_significance: false,
+                fail_on_inconclusive: false,
+                json: true,
+                junit: false,
+                sarif: false,
+                out: base_path.to_str().unwrap(),
+            },
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(
+            overwrite_err.contains("refusing to overwrite input report"),
+            "{overwrite_err}"
+        );
+
+        // 4. Passing comparison with --gate exits 0.
+        let identical = vec![
+            base_path.to_string_lossy().into_owned(),
+            base_path.to_string_lossy().into_owned(),
+        ];
+        let code_pass = compare(
+            &identical,
+            &CompareOptions {
+                max_regression_pct: 15.0,
+                gate: true,
+                require_significance: false,
+                fail_on_inconclusive: false,
+                json: false,
+                junit: false,
+                sarif: false,
+                out: out_base.to_str().unwrap(),
+            },
+        )
+        .unwrap();
+        assert_eq!(code_pass, 0);
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
