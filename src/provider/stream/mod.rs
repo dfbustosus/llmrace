@@ -22,6 +22,8 @@ pub use sse::SseStream;
 pub struct StreamEvent {
     /// A generated text fragment, when this event carries one.
     pub token: Option<String>,
+    /// A tool-call function name, when this event introduces a tool call.
+    pub tool_name: Option<String>,
     /// A tool-call argument JSON fragment, when this event carries one.
     pub tool_args: Option<String>,
     /// Provider-reported completion token count, when available.
@@ -62,6 +64,7 @@ pub struct StreamEvent {
 impl StreamEvent {
     pub(in crate::provider) fn has_payload(&self) -> bool {
         self.token.is_some()
+            || self.tool_name.is_some()
             || self.tool_args.is_some()
             || self.completion_tokens.is_some()
             || self.prompt_tokens.is_some()
