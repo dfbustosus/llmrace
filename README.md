@@ -171,6 +171,9 @@ llmrace openai groq --ramp-rps 0.5,1,2,5 --arrival poisson --max-in-flight 32 -n
 # CI gate: fail if any provider exceeds 500ms TTFB
 llmrace openai groq --max-ttfb 500 --quiet
 
+# Declarative multi-metric SLO gate (or configure [profiles.*.slo] in llmrace.toml; CLI overrides per field)
+llmrace openai groq -n 5 --slo max_ttfb_p95_ms=1500,max_error_rate=0.01,min_goodput_tps=40 --json --junit --sarif
+
 # Reproducible race: pin sampling and stamp it into the report.
 # Omit the flags to keep each provider's own default.
 llmrace openai groq --temperature 0 --top-p 1 --seed 1 --system "Be concise."
@@ -210,8 +213,9 @@ llmrace openai groq --winner --weights task=50,cost_per_pass=50 # $/pass efficie
 # Retry failed rounds up to 3 times (flaky providers, CI runs)
 llmrace openai groq --retries 3
 
-# A/B compare two saved reports (no race, prints diff table)
+# A/B compare two saved reports (no race, prints diff table); add --gate for split-job CI gating
 llmrace --compare old.json,new.json
+llmrace --compare old.json,new.json --gate --require-significance --json --junit --sarif --out compare.json
 
 # Prompt-variant sweep: same race across prompt shapes
 llmrace openai groq --sweep short,long,code,json,reasoning
@@ -431,7 +435,7 @@ llmrace openai --price openai/gpt-4o-mini=0.15:0.60:0.075
 Record every race to a local history file (JSONL under `~/.local/share/llmrace/`):
 
 ```bash
-# Prometheus metrics to a file (no pushgateway needed)
+# Prometheus / OpenMetrics textfile (family-grouped # HELP/# TYPE, tail percentiles, RPS, cache savings, judge/tool gauges)
 llmrace openai groq --prom-output /path/to/textfile.collector/llmrace.prom
 
 llmrace openai groq --record
@@ -470,7 +474,7 @@ Any MCP-capable agent (Claude Code, Cursor, your own framework) can race provide
 }
 ```
 
-Four tools: `llmrace_race` (providers, prompt/workload, runs, winner → markdown report), `llmrace_gate` (+ baseline path → verdict JSON and the regression section, `isError` when the gate fails), `llmrace_doctor` (which providers are configured — never key values), and `llmrace_list` (the registry). Keys come from the environment; `mock` races offline with none.
+Four tools: `llmrace_race` (providers, prompt/workload, runs, winner, optional `slo`, `format: "markdown"|"json"` returning standalone JSON + `structuredContent`), `llmrace_gate` (+ baseline path, optional `slo`, `format: "markdown"|"json"` → verdict JSON and regression section, `isError` when the gate or SLO fails), `llmrace_doctor` (which providers are configured — never key values), and `llmrace_list` (the registry). In-flight races honor JSON-RPC `notifications/cancelled` via a cancel-safe stdin reader. Keys come from the environment; `mock` races offline with none.
 
 ![llmrace MCP demo](docs/demo-mcp.gif)
 
@@ -518,7 +522,7 @@ The check compares mean latency, p95 and TTFT (increases) and tokens/s (decrease
 llmrace openai groq --baseline llmrace-report.json --max-regression 15 --require-significance
 ```
 
-A ready-to-copy workflow lives in [`docs/example-latency-gate.yml`](docs/example-latency-gate.yml). As a pre-commit hook in any repo (runs your installed `llmrace`):
+A ready-to-copy workflow lives in [`docs/example-latency-gate.yml`](docs/example-latency-gate.yml). For declarative thresholds without a baseline file, pass `--slo <SPEC>` (e.g. `max_ttfb_p95_ms=1500,max_total_p95_ms=5000,max_itl_p95_ms=80,min_goodput_tps=40,max_error_rate=0.01,min_task_pass_rate=0.95,max_cost_per_run_usd=0.01,max_cost_per_pass_usd=0.02`) or declare `[profiles.<name>.slo]` in `llmrace.toml` (CLI `--slo` merges field-by-field; breaches emit `slo_breaches` in JSON, `<testsuite name="slo">` in JUnit, and `llmrace/slo-breach` in SARIF). For split-job CI pipelines that record reports in separate stages, gate offline with `llmrace --compare a.json,b.json --gate [--require-significance] [--fail-on-inconclusive] [--json] [--junit] [--sarif] --out compare.json`. In the interactive TUI, press `s` to toggle lane ordering between registration order and leader-first order (healthy completed lanes and highest live tok/s first). As a pre-commit hook in any repo (runs your installed `llmrace`):
 
 ```yaml
 - repo: https://github.com/dfbustosus/llmrace
