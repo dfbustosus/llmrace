@@ -295,8 +295,14 @@ pub fn render_json_report(
             value["failed_requests"] = serde_json::json!(s.failed_requests());
             value["request_failure_rate"] = serde_json::json!(s.request_failure_rate());
             value["end_to_end_tokens_per_sec"] = serde_json::json!(s.end_to_end_tokens_per_sec());
+            value["achieved_rps"] = serde_json::json!(s.achieved_rps());
             value["request_ttfb_p50_ms"] = serde_json::json!(s.request_ttfb_p50_ms());
             value["request_ttfb_p95_ms"] = serde_json::json!(s.request_ttfb_p95_ms());
+            value["request_ttfb_p99_ms"] = serde_json::json!(s.request_ttfb_p99_ms());
+            value["request_total_p50_ms"] = serde_json::json!(s.request_total_p50_ms());
+            value["request_total_p95_ms"] = serde_json::json!(s.request_total_p95_ms());
+            value["request_total_p99_ms"] = serde_json::json!(s.request_total_p99_ms());
+            value["itl_p99_ms"] = serde_json::json!(s.itl_p99_ms());
             value["server_total_ms"] = serde_json::json!(s.median_server_total_ms());
             let cold_warm = s.cold_vs_warm_ttfb_ms();
             value["cache_hit_rate"] = serde_json::json!(s.cache_hit_rate());
@@ -668,5 +674,79 @@ mod tests {
             savings > 0.0,
             "expected net positive savings, got {savings}"
         );
+    }
+
+    #[test]
+    fn json_report_emits_request_tail_latency_and_achieved_rps_and_open_loop_manifest() {
+        use crate::bench::ArrivalMode;
+
+        let lane = LaneSummary {
+            name: "mock".into(),
+            model: "mock-1".into(),
+            concurrency: 1,
+            measured_wall_ms: Some(2000.0),
+            runs: vec![
+                RunMetrics {
+                    total_ms: 100.0,
+                    ttfb_ms: 20.0,
+                    tokens: 20,
+                    itl_gaps_ms: vec![5.0, 15.0],
+                    ..RunMetrics::default()
+                },
+                RunMetrics {
+                    total_ms: 300.0,
+                    ttfb_ms: 60.0,
+                    tokens: 20,
+                    itl_gaps_ms: vec![50.0],
+                    ..RunMetrics::default()
+                },
+            ],
+            ..LaneSummary::default()
+        };
+        let cfg = BenchConfig {
+            prompt: "hi".into(),
+            runs: 2,
+            warmup: 0,
+            max_tokens: 32,
+            arrival_mode: ArrivalMode::PoissonRps(5.0),
+            max_in_flight: Some(16),
+            ..BenchConfig::default()
+        };
+        let raw = render_json_report(
+            &[lane],
+            "hi",
+            2,
+            32,
+            &JsonReportOptions {
+                experiment: Some((&cfg, &[])),
+                ..JsonReportOptions::default()
+            },
+        );
+        let doc: serde_json::Value = serde_json::from_str(&raw).expect("valid json");
+        assert_eq!(doc["experiment"]["arrival_mode"], "poisson");
+        assert_eq!(doc["experiment"]["target_rps"], 5.0);
+        assert_eq!(doc["experiment"]["max_in_flight"], 16);
+
+        let p = &doc["providers"][0];
+        assert_eq!(p["achieved_rps"].as_f64(), Some(1.0));
+        assert_eq!(p["request_total_p50_ms"].as_f64(), Some(200.0));
+        assert!(p["request_total_p95_ms"]
+            .as_f64()
+            .is_some_and(|v| v > 280.0));
+        assert!(p["request_total_p99_ms"]
+            .as_f64()
+            .is_some_and(|v| v > 295.0));
+        assert!(p["request_ttfb_p99_ms"].as_f64().is_some_and(|v| v > 59.0));
+        assert!(p["itl_p99_ms"].as_f64().is_some_and(|v| v > 49.0));
+
+        // Schema document itself must parse as valid JSON.
+        let schema: serde_json::Value =
+            serde_json::from_str(&crate::schema::race_report_schema()).expect("valid schema json");
+        assert!(schema["properties"]["experiment"]["properties"]
+            .get("arrival_mode")
+            .is_some());
+        assert!(schema["properties"]["providers"]["items"]["properties"]
+            .get("achieved_rps")
+            .is_some());
     }
 }
