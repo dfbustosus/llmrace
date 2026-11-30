@@ -219,6 +219,9 @@ pub fn sampling_inline(sampling: &crate::provider::Sampling) -> Option<String> {
     if let Some(budget) = sampling.thinking_budget {
         parts.push(format!("thinking_budget {budget}"));
     }
+    if let Some(cache) = sampling.prompt_cache {
+        parts.push(format!("cache {}", cache.as_str()));
+    }
     Some(parts.join(", "))
 }
 
@@ -291,7 +294,7 @@ pub fn csv(summaries: &[LaneSummary]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::provider::{ReasoningEffort, Sampling};
+    use crate::provider::{PromptCache, ReasoningEffort, Sampling};
 
     #[test]
     fn sampling_inline_formats_reasoning_effort_and_thinking_budget() {
@@ -312,12 +315,20 @@ mod tests {
         );
         assert_eq!(
             sampling_inline(&Sampling {
+                prompt_cache: Some(PromptCache::Ephemeral5m),
+                ..Sampling::default()
+            }),
+            Some("cache 5m".to_string())
+        );
+        assert_eq!(
+            sampling_inline(&Sampling {
                 temperature: Some(0.0),
                 reasoning_effort: Some(ReasoningEffort::High),
                 thinking_budget: Some(4096),
+                prompt_cache: Some(PromptCache::Ephemeral1h),
                 ..Sampling::default()
             }),
-            Some("temperature 0, reasoning high, thinking_budget 4096".to_string())
+            Some("temperature 0, reasoning high, thinking_budget 4096, cache 1h".to_string())
         );
     }
 }
