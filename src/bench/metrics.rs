@@ -175,9 +175,10 @@ pub enum WarmupMode {
     #[default]
     SamePrompt,
     /// A minimal probe (`"ping"`, `max_tokens: 16`, stripping `system`,
-    /// `json_output`, `reasoning_effort`, `thinking_budget`, `messages`,
-    /// `tools`, `tool`, and `expect`): warms the connection without priming
-    /// the prefix cache or burning thinking tokens for any workload prompt.
+    /// `json_output`, `reasoning_effort`, `thinking_budget`, `prompt_cache`,
+    /// `messages`, `tools`, `tool`, and `expect`): warms the connection without
+    /// priming the prefix cache or burning thinking tokens for any workload
+    /// prompt.
     ConnectionProbe,
 }
 
