@@ -63,7 +63,9 @@
 use crate::bench::engine::spawn_lane_with_sender;
 use crate::bench::{BenchConfig, LaneSummary, LaneUpdate, WarmupMode};
 use crate::error::{Error, Result};
-use crate::provider::{benchmark_client, split_model_override, ProviderSpec, Sampling};
+use crate::provider::{
+    benchmark_client, split_model_override, ProviderSpec, ReasoningEffort, Sampling,
+};
 use crate::regression::{BaselineReport, RegressionReport};
 use crate::score::Weights;
 use crate::workload::WorkloadPrompt;
@@ -226,6 +228,28 @@ impl Race {
     #[must_use]
     pub fn sampling(mut self, sampling: Sampling) -> Self {
         self.bench.sampling = sampling;
+        self
+    }
+
+    /// Sets the unified reasoning effort tier (`off`, `minimal`, `low`,
+    /// `medium`, `high`) on the race's [`Sampling`] controls.
+    ///
+    /// Note: calling [`Self::sampling`] afterward replaces the entire
+    /// [`Sampling`] struct, overwriting this setting.
+    #[must_use]
+    pub fn reasoning_effort(mut self, effort: ReasoningEffort) -> Self {
+        self.bench.sampling.reasoning_effort = Some(effort);
+        self
+    }
+
+    /// Sets an explicit thinking token budget (`0` disables thinking where
+    /// supported) on the race's [`Sampling`] controls.
+    ///
+    /// Note: calling [`Self::sampling`] afterward replaces the entire
+    /// [`Sampling`] struct, overwriting this setting.
+    #[must_use]
+    pub fn thinking_budget(mut self, tokens: u64) -> Self {
+        self.bench.sampling.thinking_budget = Some(tokens);
         self
     }
 
@@ -770,6 +794,52 @@ mod tests {
             err.to_string()
                 .contains("unknown tool task 'nonexistent-task'"),
             "{err}"
+        );
+    }
+
+    #[test]
+    fn reasoning_builders_stamp_sampling_and_validate_on_spawn() {
+        let race = Race::new([ProviderSpec::mock()])
+            .reasoning_effort(ReasoningEffort::High)
+            .thinking_budget(2048);
+        assert_eq!(
+            race.bench.sampling.reasoning_effort,
+            Some(ReasoningEffort::High)
+        );
+        assert_eq!(race.bench.sampling.thinking_budget, Some(2048));
+
+        let off_with_budget = Race::new([ProviderSpec::mock()])
+            .reasoning_effort(ReasoningEffort::Off)
+            .thinking_budget(1024)
+            .spawn()
+            .err()
+            .expect("reasoning_effort=off with positive thinking_budget must fail");
+        assert!(
+            off_with_budget.to_string().contains("thinking_budget")
+                || off_with_budget.to_string().contains("reasoning_effort"),
+            "{off_with_budget}"
+        );
+
+        let high_with_zero = Race::new([ProviderSpec::mock()])
+            .reasoning_effort(ReasoningEffort::High)
+            .thinking_budget(0)
+            .spawn()
+            .err()
+            .expect("reasoning_effort=high with thinking_budget=0 must fail");
+        assert!(
+            high_with_zero.to_string().contains("thinking_budget")
+                || high_with_zero.to_string().contains("reasoning_effort"),
+            "{high_with_zero}"
+        );
+
+        let over_cap = Race::new([ProviderSpec::mock()])
+            .thinking_budget(2_000_000)
+            .spawn()
+            .err()
+            .expect("thinking_budget above MAX_THINKING_BUDGET must fail");
+        assert!(
+            over_cap.to_string().contains("thinking_budget"),
+            "{over_cap}"
         );
     }
 }
