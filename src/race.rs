@@ -61,7 +61,7 @@
 //! ```
 
 use crate::bench::engine::spawn_lane_with_sender;
-use crate::bench::{BenchConfig, LaneSummary, LaneUpdate, WarmupMode};
+use crate::bench::{ArrivalMode, BenchConfig, LaneSummary, LaneUpdate, WarmupMode};
 use crate::error::{Error, Result};
 use crate::provider::{
     benchmark_client, split_model_override, PromptCache, ProviderSpec, ReasoningEffort, Sampling,
@@ -200,6 +200,38 @@ impl Race {
     #[must_use]
     pub fn concurrency(mut self, concurrency: usize) -> Self {
         self.bench.concurrency = concurrency.max(1);
+        self
+    }
+
+    /// Open-loop request arrival schedule ([`ArrivalMode::ClosedLoop`],
+    /// [`ArrivalMode::ConstantRps`], or [`ArrivalMode::PoissonRps`]).
+    ///
+    /// Open-loop modes are mutually exclusive with `concurrency > 1` and are
+    /// validated when the race is spawned or run.
+    #[must_use]
+    pub fn arrival_mode(mut self, mode: ArrivalMode) -> Self {
+        self.bench.arrival_mode = mode;
+        self
+    }
+
+    /// Maximum concurrent in-flight requests per lane in open-loop mode
+    /// (`1..=1024`; defaults to [`ArrivalMode::DEFAULT_MAX_IN_FLIGHT`]).
+    ///
+    /// Validated when the race is spawned or run; setting this in closed-loop
+    /// mode returns [`Error::Config`].
+    #[must_use]
+    pub fn max_in_flight(mut self, max_in_flight: usize) -> Self {
+        self.bench.max_in_flight = Some(max_in_flight);
+        self
+    }
+
+    /// Time-boxed measurement window in seconds.
+    ///
+    /// Passing `0` is rejected with [`Error::Config`] when the race is spawned
+    /// or run.
+    #[must_use]
+    pub fn duration(mut self, secs: u64) -> Self {
+        self.bench.duration_secs = Some(secs);
         self
     }
 
@@ -354,6 +386,10 @@ impl Race {
         if self.bench.max_tokens == 0 {
             return Err(Error::Config("max_tokens must be positive".into()));
         }
+        if self.bench.duration_secs == Some(0) {
+            return Err(Error::Config("duration must be positive".into()));
+        }
+        self.bench.validate_arrival().map_err(Error::Config)?;
         if self.bench.warmup.checked_add(self.bench.runs).is_none() {
             return Err(Error::Config("round count overflow".into()));
         }
@@ -367,7 +403,7 @@ impl Race {
             Some(UnwindSafeClient(client)) => client,
             None => benchmark_client(
                 Duration::from_secs(self.bench.timeout_secs),
-                self.bench.concurrency,
+                self.bench.effective_pool_size(),
             )?,
         };
         let stop = Arc::new(AtomicBool::new(false));
@@ -877,5 +913,87 @@ mod tests {
         let report_1h: serde_json::Value =
             serde_json::from_str(&outcome_1h.json()).expect("valid JSON report");
         assert_eq!(report_1h["sampling"]["prompt_cache"], "1h");
+    }
+
+    #[test]
+    fn arrival_mode_max_in_flight_and_duration_builders_and_validation() {
+        fn assert_auto_traits<
+            T: Send + Sync + Unpin + std::panic::UnwindSafe + std::panic::RefUnwindSafe,
+        >() {
+        }
+        assert_auto_traits::<Race>();
+
+        let configured = Race::new([ProviderSpec::mock()])
+            .arrival_mode(ArrivalMode::PoissonRps(5.0))
+            .max_in_flight(32)
+            .duration(10);
+        assert_eq!(configured.bench.arrival_mode, ArrivalMode::PoissonRps(5.0));
+        assert_eq!(configured.bench.max_in_flight, Some(32));
+        assert_eq!(configured.bench.duration_secs, Some(10));
+
+        // NaN arrival rate rejected.
+        assert!(Race::new([ProviderSpec::mock()])
+            .arrival_mode(ArrivalMode::ConstantRps(f64::NAN))
+            .spawn()
+            .is_err());
+
+        // Zero arrival rate rejected.
+        assert!(Race::new([ProviderSpec::mock()])
+            .arrival_mode(ArrivalMode::ConstantRps(0.0))
+            .spawn()
+            .is_err());
+
+        // Out-of-range arrival rate rejected.
+        assert!(Race::new([ProviderSpec::mock()])
+            .arrival_mode(ArrivalMode::PoissonRps(ArrivalMode::MAX_RPS + 1.0))
+            .spawn()
+            .is_err());
+
+        // concurrency > 1 with open-loop rejected.
+        assert!(Race::new([ProviderSpec::mock()])
+            .concurrency(2)
+            .arrival_mode(ArrivalMode::ConstantRps(5.0))
+            .spawn()
+            .is_err());
+
+        // max_in_flight in closed-loop rejected.
+        assert!(Race::new([ProviderSpec::mock()])
+            .max_in_flight(16)
+            .spawn()
+            .is_err());
+
+        // max_in_flight == 0 or > MAX_IN_FLIGHT rejected.
+        assert!(Race::new([ProviderSpec::mock()])
+            .arrival_mode(ArrivalMode::ConstantRps(5.0))
+            .max_in_flight(0)
+            .spawn()
+            .is_err());
+        assert!(Race::new([ProviderSpec::mock()])
+            .arrival_mode(ArrivalMode::ConstantRps(5.0))
+            .max_in_flight(ArrivalMode::MAX_IN_FLIGHT + 1)
+            .spawn()
+            .is_err());
+
+        // duration(0) rejected.
+        let dur_err = Race::new([ProviderSpec::mock()])
+            .duration(0)
+            .spawn()
+            .err()
+            .expect("duration(0) must fail");
+        assert!(dur_err.to_string().contains("duration"), "{dur_err}");
+    }
+
+    #[tokio::test]
+    async fn open_loop_race_runs_to_completion_with_mock() {
+        let outcome = Race::new([ProviderSpec::mock()])
+            .runs(2)
+            .warmup(0)
+            .arrival_mode(ArrivalMode::ConstantRps(100.0))
+            .max_in_flight(4)
+            .run()
+            .await
+            .expect("open-loop mock race must succeed");
+        assert_eq!(outcome.summaries.len(), 1);
+        assert!(outcome.summaries[0].successful());
     }
 }
