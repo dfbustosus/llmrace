@@ -1675,3 +1675,124 @@ async fn multi_endpoint_toml_providers_race_head_to_head() {
         "gw-b must never receive gw-a's header: {seen_b}"
     );
 }
+
+#[tokio::test]
+async fn reasoning_controls_omit_warmup_probe_reach_measured_wires_and_change_hash() {
+    let config = BenchConfig {
+        prompt: "hi".into(),
+        runs: 1,
+        warmup: 1,
+        warmup_mode: llmrace::bench::WarmupMode::ConnectionProbe,
+        sampling: llmrace::provider::Sampling {
+            reasoning_effort: Some(llmrace::provider::ReasoningEffort::High),
+            thinking_budget: Some(2048),
+            ..llmrace::provider::Sampling::default()
+        },
+        ..BenchConfig::default()
+    };
+
+    // 1. OpenAI-compatible wire: warmup probe omits reasoning fields; measured round sends reasoning_effort="high".
+    let (openai_endpoint, openai_bodies) = spawn_recorder(2).await;
+    let openai_spec = ProviderSpec::custom("reason-openai", &openai_endpoint, None, "test-model");
+    let (handle, progress) = spawn_lane(
+        test_client(),
+        openai_spec,
+        "test-model".into(),
+        config.clone(),
+    );
+    drop(progress);
+    let summary = handle.await.expect("openai lane task");
+    assert!(summary.successful(), "error: {:?}", summary.error);
+    let openai_bodies = openai_bodies.lock().expect("openai record lock").clone();
+    assert_eq!(openai_bodies.len(), 2);
+    let openai_warmup: serde_json::Value = serde_json::from_str(&openai_bodies[0]).unwrap();
+    assert_eq!(openai_warmup["messages"][0]["content"], "ping");
+    assert!(
+        openai_warmup.get("reasoning_effort").is_none()
+            && openai_warmup.get("thinking").is_none()
+            && openai_warmup.get("think").is_none(),
+        "warmup probe must omit reasoning controls: {}",
+        openai_bodies[0]
+    );
+    let openai_measured: serde_json::Value = serde_json::from_str(&openai_bodies[1]).unwrap();
+    assert_eq!(openai_measured["reasoning_effort"], "high");
+
+    // 2. Native Ollama wire: warmup probe omits think/thinking/reasoning_effort; measured round sends think="high".
+    let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+    let addr = listener.local_addr().expect("addr");
+    let ollama_bodies = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let ollama_recorded = Arc::clone(&ollama_bodies);
+    let ollama_server = tokio::spawn(async move {
+        for _ in 0..2 {
+            let mut socket = accept_with_timeout(&listener).await;
+            let raw = read_http_request(&mut socket).await;
+            let body_start = find_header_end(&raw)
+                .map(|pos| pos + 4)
+                .unwrap_or(raw.len());
+            ollama_recorded
+                .lock()
+                .expect("ollama record lock")
+                .push(String::from_utf8_lossy(&raw[body_start..]).to_string());
+            let ndjson = concat!(
+                r#"{"message":{"role":"assistant","content":"ok"},"done":false}"#,
+                "\n",
+                r#"{"message":{"role":"assistant","content":""},"done":true,"prompt_eval_count":4,"eval_count":1}"#,
+                "\n",
+            );
+            socket
+                .write_all(
+                    b"HTTP/1.1 200 OK\r\nContent-Type: application/x-ndjson\r\nConnection: close\r\n\r\n",
+                )
+                .await
+                .expect("write ollama headers");
+            socket
+                .write_all(ndjson.as_bytes())
+                .await
+                .expect("write ollama body");
+            socket.shutdown().await.ok();
+        }
+    });
+    let ollama_endpoint = format!("http://{addr}/api/chat");
+    let ollama_spec = ollama_native_spec(&ollama_endpoint, "qwen3:8b");
+    let (handle, progress) = spawn_lane(
+        test_client(),
+        ollama_spec,
+        "qwen3:8b".into(),
+        config.clone(),
+    );
+    drop(progress);
+    let ollama_summary = handle.await.expect("ollama lane task");
+    ollama_server.await.expect("ollama server task");
+    assert!(
+        ollama_summary.successful(),
+        "ollama error: {:?}",
+        ollama_summary.error
+    );
+    let ollama_bodies = ollama_bodies.lock().expect("ollama record lock");
+    assert_eq!(ollama_bodies.len(), 2);
+    let ollama_warmup: serde_json::Value = serde_json::from_str(&ollama_bodies[0]).unwrap();
+    assert_eq!(ollama_warmup["messages"][0]["content"], "ping");
+    assert!(
+        ollama_warmup.get("think").is_none()
+            && ollama_warmup.get("thinking").is_none()
+            && ollama_warmup.get("reasoning_effort").is_none(),
+        "ollama warmup probe must omit reasoning controls: {}",
+        ollama_bodies[0]
+    );
+    let ollama_measured: serde_json::Value = serde_json::from_str(&ollama_bodies[1]).unwrap();
+    assert_eq!(ollama_measured["think"], "high");
+
+    // 3. Request identity changes compared to default unset sampling.
+    let plain = llmrace::report::request_sha256(
+        "hi",
+        &[],
+        &llmrace::provider::Sampling::default(),
+        32,
+        None,
+    );
+    let reasoned = llmrace::report::request_sha256("hi", &[], &config.sampling, 32, None);
+    assert_ne!(
+        plain, reasoned,
+        "reasoning controls must change request_sha256"
+    );
+}
