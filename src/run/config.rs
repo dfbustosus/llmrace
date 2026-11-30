@@ -25,6 +25,12 @@ pub(crate) struct RunConfig {
     pub custom_variants: std::collections::BTreeMap<String, String>,
     /// `--ramp` level spec (saturation-curve mode).
     pub ramp: Option<String>,
+    /// `--ramp-rps` arrival-rate spec (open-loop saturation-curve mode).
+    pub ramp_rps: Option<String>,
+    /// Arrival distribution for `--ramp-rps` (`"constant"` or `"poisson"`).
+    pub ramp_rps_arrival: Option<&'static str>,
+    /// Maximum concurrent in-flight cap per lane for `--ramp-rps`.
+    pub ramp_rps_max_in_flight: Option<usize>,
     /// Suppress informational output.
     pub quiet: bool,
     /// Disable the live TUI.
