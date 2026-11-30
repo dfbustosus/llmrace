@@ -7,6 +7,26 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.49.0] - 2026-11-29
+
+Open-loop arrival-rate load testing (`--rps`, `--arrival constant|poisson`, `--max-in-flight`, `--ramp-rps`) and per-request end-to-end & ITL tail distributions (`p50`/`p95`/`p99`) across the engine, CLI, TOML profiles, Rust library, reports, JSON Schema, and MCP.
+
+### Added
+
+- **Open-loop arrival-rate benchmark engine (`src/bench/metrics.rs`, `src/bench/engine.rs`)**:
+  - Added `bench::ArrivalMode` (`ClosedLoop`, `ConstantRps(f64)`, `PoissonRps(f64)`) with shared bounds (`MIN_RPS = 0.01`, `MAX_RPS = 10_000.0`, `DEFAULT_MAX_IN_FLIGHT = 64`, `MAX_IN_FLIGHT = 1024`) and validation helpers (`checked`, `check_max_in_flight`, `from_kind_and_rps`)
+  - Added additive `BenchConfig::{arrival_mode, max_in_flight}`, `effective_max_in_flight()`, `effective_pool_size()`, and `validate_arrival()`
+  - Implemented `run_open_loop_lane`: sequential warmups first, post-warmup `checked_add` deadline (overriding `runs` consistently in both closed-loop and open-loop modes), drift-free constant scheduling, deterministic 52-bit exact open-interval SplitMix64 Poisson scheduling (Common Random Numbers across head-to-head providers), bounded `tokio::sync::Semaphore` + continuous `JoinSet` reaping with non-blocking `stop`/deadline cancellation, `AssertUnwindSafe` panic containment holding each `OwnedSemaphorePermit`, and deterministic dispatch-index ordering
+  - Deduplicated `token` and `tool_args` output frames for TTFT/ITL measurement so tool-call-only streams record inter-token latency and combined `token + tool_args` frames never emit synthetic `0.0 ms` gaps
+- **Per-request tail-latency distributions & wall-clock throughput (`src/bench/summary.rs`, `src/report/`, `docs/schema.json`)**:
+  - Added additive `LaneSummary::measured_wall_ms`, `request_ttfb_p99_ms()`, `request_total_p50_ms()`, `request_total_p95_ms()`, `request_total_p99_ms()` (matching `request_ttfb_sample` retry-inclusive elapsed semantics), `itl_p99_ms()` (with finite/non-negative filtering on `itl_sample`), `achieved_rps()` (successful requests per wall second), and `wall_tokens_per_sec()` (aggregate system throughput)
+  - Preserved byte-for-byte closed-loop `experiment_sha256` stability while conditionally hashing `arrival_mode`, `target_rps`, and resolved `max_in_flight` in open-loop mode
+  - Extended `race.json`, `docs/schema.json`, and Markdown reports with the new tail/throughput fields, and capped `html.rs` per-run SVG bars at 200 rows for large open-loop runs
+- **CLI, TOML profiles, library `Race`, `--ramp-rps`, suite & MCP parity (`src/config.rs`, `src/race.rs`, `src/main.rs`, `src/run/ramp.rs`, `src/modes.rs`, `src/mcp.rs`)**:
+  - Added CLI `--rps`, `--arrival <constant|poisson>`, `--max-in-flight`, `--ramp-rps <RATES>` (evaluating saturation peaks on aggregate `wall_tokens_per_sec()` with shared terminal/Markdown/HTML/SVG renderers), eager `--duration 0` validation, and conflict-aware `llmrace.toml` profile merging
+  - Added `Profile::{rps, arrival, max_in_flight}` (supporting integer or float `rps` in TOML) and `Race::{arrival_mode, max_in_flight, duration}` fluent builders, sized `benchmark_client` pools via `effective_pool_size()`, and cleared open-loop state per `--suite` entry
+  - Added `rps` (`0.01..=100`), `arrival`, and `max_in_flight` (`1..=64`) to MCP `llmrace_race` / `llmrace_gate` with a 600s schedule-duration DoS budget cap, plus extended `config_toml` fuzzing, loopback SSE/tool-call tests, CLI tests, and `tests/contracts.py`
+
 ## [1.48.0] - 2026-11-29
 
 First-class prompt caching benchmarks with cross-wire cache breakpoints (`5m` / `1h`), per-request cold-vs-warm TTFT splits, and exact prefix-cache savings telemetry.
