@@ -34,6 +34,9 @@ temperature = 0
 top_p = 1
 seed = 1
 system = "Answer with the fewest tokens that satisfy the request."
+# Unified reasoning controls (mapped per wire; omit to keep provider defaults):
+# reasoning_effort = "low"   # off | minimal | low | medium | high
+# thinking_budget = 2048     # 0..=1000000 tokens (Anthropic/Bedrock require max_tokens > thinking_budget)
 runs = 5
 warmup = 1
 
