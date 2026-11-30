@@ -18,6 +18,7 @@ const MAX_RESPONSE_SCHEMA_BYTES: usize = 256 * 1024;
 const MAX_RETRY_AFTER_SECS: u64 = 30;
 const MAX_RETRY_AFTER_SECS_F64: f64 = 30.0;
 const MAX_ERROR_BODY_BYTES: usize = 16 * 1024;
+const ANTHROPIC_EXTENDED_CACHE_BETA: &str = "extended-cache-ttl-2025-04-11";
 
 /// Response-format enforcement requested for the race.
 #[derive(Debug, Clone, PartialEq)]
@@ -112,6 +113,62 @@ impl std::str::FromStr for ReasoningEffort {
     }
 }
 
+/// Prompt-caching breakpoint mode requested for the race.
+///
+/// Leaving [`Sampling::prompt_cache`] unset (`None`) omits cache breakpoints
+/// and cache routing keys so default runs match earlier versions. Setting
+/// `Some(Self::Ephemeral5m)` or `Some(Self::Ephemeral1h)` attaches native
+/// cache controls where supported: Anthropic `cache_control` blocks (plus
+/// the `extended-cache-ttl-2025-04-11` beta header for `1h`), Bedrock
+/// Converse `cachePoint` blocks (with `ttl: "1h"` on Claude models), and
+/// OpenAI deterministic `prompt_cache_key` routing hashes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum PromptCache {
+    /// Ephemeral 5-minute TTL prompt cache (`"5m"`).
+    Ephemeral5m,
+    /// Extended 1-hour TTL prompt cache (`"1h"`).
+    Ephemeral1h,
+}
+
+impl PromptCache {
+    /// Canonical lowercase wire and report name (`"5m"` or `"1h"`).
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Ephemeral5m => "5m",
+            Self::Ephemeral1h => "1h",
+        }
+    }
+
+    /// Parses a prompt-cache mode (`5m`, `1h`) ASCII case-insensitively.
+    #[must_use]
+    pub fn parse(s: &str) -> Option<Self> {
+        let s = s.trim();
+        if s.eq_ignore_ascii_case("5m") {
+            Some(Self::Ephemeral5m)
+        } else if s.eq_ignore_ascii_case("1h") {
+            Some(Self::Ephemeral1h)
+        } else {
+            None
+        }
+    }
+}
+
+impl std::fmt::Display for PromptCache {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+impl std::str::FromStr for PromptCache {
+    type Err = String;
+
+    fn from_str(s: &str) -> std::result::Result<Self, Self::Err> {
+        Self::parse(s)
+            .ok_or_else(|| format!("invalid prompt cache mode '{s}': expected one of 5m, 1h"))
+    }
+}
+
 /// Optional sampling controls shared by every wire.
 ///
 /// Unset fields are omitted from the request, so a race that does not pass
@@ -147,6 +204,11 @@ pub struct Sampling {
     /// mapped to disable (`0`) or boolean enable on Ollama, and disable (`0`)
     /// on OpenAI wires.
     pub thinking_budget: Option<u64>,
+    /// Native prompt-caching breakpoint mode (`5m` or `1h`). Encoded on
+    /// Anthropic (`cache_control` plus the `anthropic-beta` header for `1h`),
+    /// Bedrock Converse (`cachePoint`), and OpenAI (`prompt_cache_key`);
+    /// ignored by Gemini, Vertex, Cohere, Ollama, and Mock.
+    pub prompt_cache: Option<PromptCache>,
 }
 
 impl Sampling {
@@ -163,6 +225,7 @@ impl Sampling {
             && self.json_output.is_none()
             && self.reasoning_effort.is_none()
             && self.thinking_budget.is_none()
+            && self.prompt_cache.is_none()
     }
 
     /// Rejects values no major provider will accept.
@@ -279,6 +342,7 @@ struct WireRequest {
     url: String,
     body: serde_json::Value,
     auth: RequestAuth,
+    prompt_cache: Option<PromptCache>,
 }
 
 /// Percent-encodes a model id for use as a single URL path segment.
@@ -509,6 +573,43 @@ fn merge_header_maps(
     base
 }
 
+fn merge_anthropic_beta_header(
+    headers: &mut reqwest::header::HeaderMap,
+    token: &str,
+) -> Result<()> {
+    let name = reqwest::header::HeaderName::from_static("anthropic-beta");
+    if let Some(existing) = headers.get(&name) {
+        let sensitive = existing.is_sensitive();
+        let raw = existing.to_str().map_err(|_| {
+            Error::Config("invalid non-ASCII value for anthropic-beta header".into())
+        })?;
+        let mut parts: Vec<&str> = raw
+            .split(',')
+            .map(str::trim)
+            .filter(|part| !part.is_empty())
+            .collect();
+        if parts.contains(&token) {
+            return Ok(());
+        }
+        parts.push(token);
+        let merged = parts.join(",");
+        if merged.len() > MAX_HEADER_VALUE_BYTES {
+            return Err(Error::Config(format!(
+                "anthropic-beta header exceeds {MAX_HEADER_VALUE_BYTES} bytes"
+            )));
+        }
+        let mut hv = reqwest::header::HeaderValue::from_str(&merged)
+            .map_err(|_| Error::Config("invalid header value for anthropic-beta".into()))?;
+        hv.set_sensitive(sensitive);
+        headers.insert(name, hv);
+    } else {
+        let hv = reqwest::header::HeaderValue::from_str(token)
+            .map_err(|_| Error::Config("invalid header value for anthropic-beta".into()))?;
+        headers.insert(name, hv);
+    }
+    Ok(())
+}
+
 fn build_request_headers(
     spec: &ProviderSpec,
     auth: &RequestAuth,
@@ -516,6 +617,18 @@ fn build_request_headers(
     let base = auth_headers(auth)?;
     let custom = resolve_custom_headers(spec)?;
     Ok(merge_header_maps(base, custom))
+}
+
+fn build_completion_headers(
+    spec: &ProviderSpec,
+    auth: &RequestAuth,
+    prompt_cache: Option<PromptCache>,
+) -> Result<reqwest::header::HeaderMap> {
+    let mut headers = build_request_headers(spec, auth)?;
+    if spec.wire == Wire::Anthropic && prompt_cache == Some(PromptCache::Ephemeral1h) {
+        merge_anthropic_beta_header(&mut headers, ANTHROPIC_EXTENDED_CACHE_BETA)?;
+    }
+    Ok(headers)
 }
 
 /// Formats a `reqwest::Error` without leaking URLs (which may contain query
@@ -574,6 +687,7 @@ fn build_wire_request(spec: &ProviderSpec, req: &CompletionRequest<'_>) -> Resul
             url,
             body,
             auth: RequestAuth::None,
+            prompt_cache: req.sampling.prompt_cache,
         });
     }
     let key = spec.api_key()?;
@@ -586,7 +700,12 @@ fn build_wire_request(spec: &ProviderSpec, req: &CompletionRequest<'_>) -> Resul
         Wire::Ollama => openai_auth(spec, key),
         Wire::Bedrock | Wire::Vertex => unreachable!("handled above"),
     };
-    Ok(WireRequest { url, body, auth })
+    Ok(WireRequest {
+        url,
+        body,
+        auth,
+        prompt_cache: req.sampling.prompt_cache,
+    })
 }
 
 /// Sends a built wire request and returns the decoded stream.
@@ -601,7 +720,7 @@ async fn send_wire_request(
     if spec.wire == Wire::Vertex {
         return send_vertex(client, spec, wire_req).await;
     }
-    let headers = build_request_headers(spec, &wire_req.auth)?;
+    let headers = build_completion_headers(spec, &wire_req.auth, wire_req.prompt_cache)?;
     let resp = client
         .post(&wire_req.url)
         .headers(headers)
@@ -883,6 +1002,7 @@ mod tests {
             json_output: None,
             reasoning_effort: None,
             thinking_budget: None,
+            prompt_cache: None,
         }
     }
 
@@ -1253,6 +1373,97 @@ mod tests {
         assert!(
             hv.is_sensitive(),
             "env-backed headers must be marked sensitive"
+        );
+    }
+
+    #[test]
+    fn prompt_cache_parse_display_from_str_and_is_unset() {
+        for (variant, canonical, mixed) in [
+            (PromptCache::Ephemeral5m, "5m", " 5M "),
+            (PromptCache::Ephemeral1h, "1h", "1H"),
+        ] {
+            assert_eq!(variant.as_str(), canonical);
+            assert_eq!(variant.to_string(), canonical);
+            assert_eq!(PromptCache::parse(canonical), Some(variant));
+            assert_eq!(PromptCache::parse(mixed), Some(variant));
+            assert_eq!(mixed.parse::<PromptCache>(), Ok(variant));
+            let s = Sampling {
+                prompt_cache: Some(variant),
+                ..Sampling::default()
+            };
+            assert!(!s.is_unset(), "{variant:?} must not be treated as unset");
+        }
+        assert_eq!(PromptCache::parse("15m"), None);
+        assert_eq!(PromptCache::parse(""), None);
+        assert!("off".parse::<PromptCache>().is_err());
+    }
+
+    #[test]
+    fn anthropic_prompt_cache_beta_header_policy() {
+        let anth = ProviderSpec::anthropic();
+        let auth = anthropic_auth(Some("k".into()));
+
+        // None and Ephemeral5m MUST NOT emit anthropic-beta
+        let none_headers = build_completion_headers(&anth, &auth, None).expect("none");
+        assert!(none_headers.get("anthropic-beta").is_none());
+        let five_headers =
+            build_completion_headers(&anth, &auth, Some(PromptCache::Ephemeral5m)).expect("5m");
+        assert!(five_headers.get("anthropic-beta").is_none());
+
+        // Ephemeral1h alone inserts extended-cache-ttl-2025-04-11
+        let hour_headers =
+            build_completion_headers(&anth, &auth, Some(PromptCache::Ephemeral1h)).expect("1h");
+        assert_eq!(
+            hour_headers
+                .get("anthropic-beta")
+                .and_then(|v| v.to_str().ok()),
+            Some(ANTHROPIC_EXTENDED_CACHE_BETA)
+        );
+
+        // Non-Anthropic wire ignores Ephemeral1h header injection
+        let openai_headers = build_completion_headers(
+            &ProviderSpec::openai(),
+            &RequestAuth::Bearer("k".into()),
+            Some(PromptCache::Ephemeral1h),
+        )
+        .expect("openai");
+        assert!(openai_headers.get("anthropic-beta").is_none());
+
+        // Ephemeral1h + custom anthropic-beta merges and preserves is_sensitive() == true
+        let anth_custom = ProviderSpec::anthropic()
+            .with_header("anthropic-beta", "interleaved-thinking-2025-05-14");
+        let merged = build_completion_headers(&anth_custom, &auth, Some(PromptCache::Ephemeral1h))
+            .expect("merged");
+        let hv = merged.get("anthropic-beta").expect("beta present");
+        assert_eq!(
+            hv.to_str().ok(),
+            Some("interleaved-thinking-2025-05-14,extended-cache-ttl-2025-04-11")
+        );
+        assert!(
+            hv.is_sensitive(),
+            "merged custom anthropic-beta must preserve sensitivity"
+        );
+
+        // Deduplication when user already passed extended-cache-ttl-2025-04-11
+        let anth_dup = ProviderSpec::anthropic().with_header(
+            "anthropic-beta",
+            "prompt-caching-2024-07-31, extended-cache-ttl-2025-04-11",
+        );
+        let dedup = build_completion_headers(&anth_dup, &auth, Some(PromptCache::Ephemeral1h))
+            .expect("dedup");
+        let hv = dedup.get("anthropic-beta").expect("beta present");
+        assert_eq!(
+            hv.to_str().ok(),
+            Some("prompt-caching-2024-07-31, extended-cache-ttl-2025-04-11")
+        );
+        assert!(hv.is_sensitive());
+
+        // Over MAX_HEADER_VALUE_BYTES fails cleanly
+        let long_beta = "a".repeat(MAX_HEADER_VALUE_BYTES - 5);
+        let anth_long = ProviderSpec::anthropic().with_header("anthropic-beta", long_beta);
+        assert!(
+            build_completion_headers(&anth_long, &auth, Some(PromptCache::Ephemeral1h)).is_err(),
+            "merged anthropic-beta exceeding MAX_HEADER_VALUE_BYTES must fail"
         );
     }
 }
