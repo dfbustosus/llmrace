@@ -621,6 +621,29 @@ fn listed_rates(input: f64, output: f64, schedule: &CacheSchedule) -> TokenRates
     }
 }
 
+fn non_neg_finite(v: f64) -> f64 {
+    if v.is_finite() && v > 0.0 {
+        v
+    } else {
+        0.0
+    }
+}
+
+/// Clamps cache buckets to disjoint subsets of `prompt` and clamps non-finite
+/// or negative token counts to `0.0`.
+///
+/// Returns `(fresh, cache_read, cache_write, cache_write_1h, output)`.
+fn clamped_buckets(usage: UsageTokens) -> (f64, f64, f64, f64, f64) {
+    let prompt = non_neg_finite(usage.prompt);
+    let cache_read = non_neg_finite(usage.cache_read).min(prompt);
+    let cache_write = non_neg_finite(usage.cache_write).min(prompt - cache_read);
+    let cache_write_1h =
+        non_neg_finite(usage.cache_write_1h).min(prompt - cache_read - cache_write);
+    let fresh = (prompt - cache_read - cache_write - cache_write_1h).max(0.0);
+    let output = non_neg_finite(usage.output);
+    (fresh, cache_read, cache_write, cache_write_1h, output)
+}
+
 /// Cost in USD for one round.
 ///
 /// Cache buckets are clamped so they cannot exceed `prompt` or overlap.
@@ -645,14 +668,7 @@ fn listed_rates(input: f64, output: f64, schedule: &CacheSchedule) -> TokenRates
 /// ```
 #[must_use]
 pub fn usage_cost_usd(rates: TokenRates, usage: UsageTokens) -> f64 {
-    let prompt = usage.prompt.max(0.0);
-    let cache_read = usage.cache_read.max(0.0).min(prompt);
-    let cache_write = usage.cache_write.max(0.0).min(prompt - cache_read);
-    let cache_write_1h = usage
-        .cache_write_1h
-        .max(0.0)
-        .min(prompt - cache_read - cache_write);
-    let fresh = prompt - cache_read - cache_write - cache_write_1h;
+    let (fresh, cache_read, cache_write, cache_write_1h, output) = clamped_buckets(usage);
     let read_rate = rates.cache_read.unwrap_or(rates.input);
     let write_rate = rates.cache_write.unwrap_or(rates.input);
     let write_1h_rate = rates.cache_write_1h.unwrap_or(rates.input);
@@ -660,7 +676,7 @@ pub fn usage_cost_usd(rates: TokenRates, usage: UsageTokens) -> f64 {
         + cache_read * read_rate
         + cache_write * write_rate
         + cache_write_1h * write_1h_rate
-        + usage.output.max(0.0) * rates.output)
+        + output * rates.output)
         / 1_000_000.0
 }
 
@@ -670,9 +686,47 @@ pub fn usage_cost_usd(rates: TokenRates, usage: UsageTokens) -> f64 {
 /// an input-rate fallback as a cache discount.
 #[must_use]
 pub fn cache_rates_cover(rates: TokenRates, usage: UsageTokens) -> bool {
-    (usage.cache_read <= 0.0 || rates.cache_read.is_some())
-        && (usage.cache_write <= 0.0 || rates.cache_write.is_some())
-        && (usage.cache_write_1h <= 0.0 || rates.cache_write_1h.is_some())
+    let (_, cache_read, cache_write, cache_write_1h, _) = clamped_buckets(usage);
+    (cache_read <= 0.0 || rates.cache_read.is_some())
+        && (cache_write <= 0.0 || rates.cache_write.is_some())
+        && (cache_write_1h <= 0.0 || rates.cache_write_1h.is_some())
+}
+
+/// Net USD saved (or extra spent when negative, such as cold Anthropic cache
+/// writes) per round from prompt caching, relative to billing all prompt
+/// tokens at [`TokenRates::input`].
+///
+/// Returns `None` when there is no cache activity, when any non-zero cache
+/// bucket lacks a published rate, or when any relevant rate is non-finite or
+/// negative.
+#[must_use]
+pub fn cache_savings_usd(rates: TokenRates, usage: UsageTokens) -> Option<f64> {
+    let valid_rate = |r: f64| r.is_finite() && r >= 0.0;
+    if !valid_rate(rates.input)
+        || rates.cache_read.is_some_and(|r| !valid_rate(r))
+        || rates.cache_write.is_some_and(|r| !valid_rate(r))
+        || rates.cache_write_1h.is_some_and(|r| !valid_rate(r))
+    {
+        return None;
+    }
+    if !cache_rates_cover(rates, usage) {
+        return None;
+    }
+    let (_, cache_read, cache_write, cache_write_1h, _) = clamped_buckets(usage);
+    if cache_read == 0.0 && cache_write == 0.0 && cache_write_1h == 0.0 {
+        return None;
+    }
+    let read_rate = rates.cache_read.unwrap_or(rates.input);
+    let write_rate = rates.cache_write.unwrap_or(rates.input);
+    let write_1h_rate = rates.cache_write_1h.unwrap_or(rates.input);
+    let savings = (cache_read * (rates.input - read_rate)
+        + cache_write * (rates.input - write_rate)
+        + cache_write_1h * (rates.input - write_1h_rate))
+        / 1_000_000.0;
+    if !savings.is_finite() {
+        return None;
+    }
+    Some(if savings == 0.0 { 0.0 } else { savings })
 }
 
 /// Estimates prompt token count as the maximum of a word-based and a
@@ -709,6 +763,30 @@ pub fn format_usd(v: f64) -> String {
         format!("${:.6}", v)
     } else {
         format!("${:.3}", v)
+    }
+}
+
+/// Formats a signed USD delta (e.g., cache savings or write premium) for
+/// compact display in reports.
+///
+/// Positive values carry `+`, negative values carry `-`, and zero or
+/// non-finite values render as `$0.000`.
+///
+/// ```
+/// use llmrace::cost::format_signed_usd;
+///
+/// assert_eq!(format_signed_usd(0.0012), "+$0.001200");
+/// assert_eq!(format_signed_usd(-0.05), "-$0.050");
+/// assert_eq!(format_signed_usd(0.0), "$0.000");
+/// ```
+#[must_use]
+pub fn format_signed_usd(v: f64) -> String {
+    if !v.is_finite() || v == 0.0 {
+        "$0.000".to_string()
+    } else if v < 0.0 {
+        format!("-{}", format_usd(-v))
+    } else {
+        format!("+{}", format_usd(v))
     }
 }
 
@@ -780,5 +858,113 @@ mod tests {
             pricing("sambanova", "Meta-Llama-3.3-70B-Instruct"),
             Some((0.60, 1.20))
         );
+    }
+
+    #[test]
+    fn cache_savings_usd_handles_warm_cold_missing_and_non_finite_rates() {
+        let anthropic = token_rates("anthropic", "claude-sonnet-4-5").expect("sonnet 4.5");
+
+        // Warm read-heavy round: positive savings and exact identity with uncached cost
+        let warm = UsageTokens {
+            prompt: 10_000.0,
+            cache_read: 8_000.0,
+            cache_write: 0.0,
+            cache_write_1h: 0.0,
+            output: 200.0,
+        };
+        let saved = cache_savings_usd(anthropic, warm).expect("warm savings");
+        assert!(saved > 0.0, "expected positive savings, got {saved}");
+        let uncached = usage_cost_usd(
+            anthropic,
+            UsageTokens {
+                prompt: 10_000.0,
+                cache_read: 0.0,
+                cache_write: 0.0,
+                cache_write_1h: 0.0,
+                output: 200.0,
+            },
+        );
+        let actual = usage_cost_usd(anthropic, warm);
+        assert!(
+            ((actual + saved) - uncached).abs() < 1e-12,
+            "actual ({actual}) + saved ({saved}) must equal uncached ({uncached})"
+        );
+
+        // Cold Anthropic write-only round: negative savings (write premium)
+        let cold_write = UsageTokens {
+            prompt: 10_000.0,
+            cache_read: 0.0,
+            cache_write: 8_000.0,
+            cache_write_1h: 0.0,
+            output: 100.0,
+        };
+        let premium = cache_savings_usd(anthropic, cold_write).expect("write premium");
+        assert!(premium < 0.0, "expected negative savings, got {premium}");
+        let cold_actual = usage_cost_usd(anthropic, cold_write);
+        let cold_uncached = usage_cost_usd(
+            anthropic,
+            UsageTokens {
+                prompt: 10_000.0,
+                cache_read: 0.0,
+                cache_write: 0.0,
+                cache_write_1h: 0.0,
+                output: 100.0,
+            },
+        );
+        assert!(((cold_actual + premium) - cold_uncached).abs() < 1e-12);
+
+        // No cache activity -> None
+        let no_cache = UsageTokens {
+            prompt: 10_000.0,
+            cache_read: 0.0,
+            cache_write: 0.0,
+            cache_write_1h: 0.0,
+            output: 100.0,
+        };
+        assert_eq!(cache_savings_usd(anthropic, no_cache), None);
+
+        // Missing cache rate -> None
+        let no_cache_rate = TokenRates {
+            input: 1.0,
+            output: 2.0,
+            cache_read: None,
+            cache_write: None,
+            cache_write_1h: None,
+        };
+        assert_eq!(cache_savings_usd(no_cache_rate, warm), None);
+
+        // Non-finite or negative rates -> None
+        let nan_rate = TokenRates {
+            cache_read: Some(f64::NAN),
+            ..anthropic
+        };
+        assert_eq!(cache_savings_usd(nan_rate, warm), None);
+        let inf_input = TokenRates {
+            input: f64::INFINITY,
+            ..anthropic
+        };
+        assert_eq!(cache_savings_usd(inf_input, warm), None);
+
+        // Zero net savings (cache_read == input) normalizes -0.0 to +0.0
+        let parity = TokenRates {
+            input: 1.0,
+            output: 1.0,
+            cache_read: Some(1.0),
+            cache_write: None,
+            cache_write_1h: None,
+        };
+        let zero = cache_savings_usd(parity, warm).expect("zero savings");
+        assert_eq!(zero, 0.0);
+        assert!(zero.is_sign_positive());
+    }
+
+    #[test]
+    fn format_signed_usd_renders_positive_negative_zero_and_non_finite() {
+        assert_eq!(format_signed_usd(-0.05), "-$0.050");
+        assert_eq!(format_signed_usd(0.0012), "+$0.001200");
+        assert_eq!(format_signed_usd(0.0), "$0.000");
+        assert_eq!(format_signed_usd(-0.0), "$0.000");
+        assert_eq!(format_signed_usd(f64::NAN), "$0.000");
+        assert_eq!(format_signed_usd(f64::INFINITY), "$0.000");
     }
 }
