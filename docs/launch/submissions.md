@@ -84,8 +84,8 @@ The repository already ships a validated [`server.json`](../../server.json) mani
 
 ## 5. GitHub Marketplace Listing (`dfbustosus/llmrace-action`)
 
-`dfbustosus/llmrace-action` `v1.1.0` already has Marketplace `branding` (`icon: zap`, `color: blue`), `outputs`, sticky PR comment bot (`post-comment: "true"`), and green self-test CI:
-1. Open `https://github.com/dfbustosus/llmrace-action/releases/edit/v1.1.0`
+`dfbustosus/llmrace-action` `v1.1.1` already has Marketplace `branding` (`icon: zap`, `color: blue`), `<125`-char descriptions, MIT `LICENSE`, `outputs`, sticky PR comment bot (`post-comment: "true"`), and green self-test CI:
+1. Open `https://github.com/dfbustosus/llmrace-action/releases/edit/v1.1.1`
 2. Check **"Publish this Action to the GitHub Marketplace"**
 3. Select Primary category: **Continuous integration**, Secondary category: **Testing**
 4. Save release — live on GitHub Marketplace immediately.
