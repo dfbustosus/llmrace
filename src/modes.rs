@@ -122,6 +122,34 @@ pub(crate) fn list(json: bool) -> Result<()> {
     Ok(())
 }
 
+/// `llmrace --list-presets [--json]`
+pub(crate) fn list_presets(json: bool) -> Result<()> {
+    let presets = llmrace::presets::list();
+    if json {
+        let payload: Vec<serde_json::Value> = presets
+            .iter()
+            .map(|p| {
+                serde_json::json!({
+                    "id": p.id,
+                    "version": p.version,
+                    "prompt_count": p.prompt_count,
+                    "description": p.description,
+                })
+            })
+            .collect();
+        println!("{}", serde_json::to_string_pretty(&payload)?);
+        return Ok(());
+    }
+    println!("{:<14} {:<6} {:<8} DESCRIPTION", "PRESET", "VER", "PROMPTS");
+    for p in presets {
+        println!(
+            "{:<14} v{:<5} {:<8} {}",
+            p.id, p.version, p.prompt_count, p.description
+        );
+    }
+    Ok(())
+}
+
 /// `llmrace --dashboard [--out file.html]`
 pub(crate) fn dashboard(days: u64, out: &str, storage: &str) -> Result<()> {
     let records = crate::run::reports::load_history_entries(storage)?;
@@ -583,6 +611,8 @@ pub(crate) async fn run_suite(
     let mut base_cli = cli.clone();
     base_cli.judge = None;
     base_cli.rubric = None;
+    base_cli.preset = None;
+    base_cli.pr_comment = None;
     base_cli.slo.clear();
     base_cli.profile_slo = None;
     if base_cli.providers.is_empty() {
@@ -638,10 +668,12 @@ pub(crate) async fn run_suite(
             entry.description
         );
 
-        // resolve the prompt. A workload replaces the single string.
+        // resolve the prompt. A workload or preset replaces the single string.
         let workload = if let Some(path) = &entry.workload {
             llmrace::workload::load(std::path::Path::new(path))
                 .map_err(|e| anyhow::anyhow!("{e}"))?
+        } else if let Some(preset_name) = &entry.preset {
+            llmrace::presets::load(preset_name).map_err(|e| anyhow::anyhow!("{e}"))?
         } else {
             Vec::new()
         };
