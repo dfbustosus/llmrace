@@ -27,6 +27,38 @@ Every preset embeds its version in prompt IDs (e.g. `coding-v1-sql-cte`), so `re
 
 ---
 
+## Importing Existing Eval Suites (`--import-workload`)
+
+Convert existing **Promptfoo** (`promptfooconfig.yaml` / `.json`), **OpenAI Evals** (JSONL), or **HuggingFace Datasets** (JSONL) directly into validated `llmrace` workloads:
+
+```bash
+# Auto-detect format and write workload.jsonl
+llmrace --import-workload promptfooconfig.yaml --out workload.jsonl
+
+# Or specify format explicitly (`auto`, `promptfoo`, `openai-evals`, `huggingface`)
+llmrace --import-workload eval.jsonl --import-format openai-evals --out workload.jsonl
+
+# Race the imported workload immediately
+llmrace openai anthropic --workload workload.jsonl --winner --card
+```
+
+---
+
+## Long-Context Prefill & Prefix-Cache Scaling (`--context-tokens`)
+
+Measure how TTFT, prefill latency, and prefix-cache savings scale across context lengths using deterministic synthetic prompts:
+
+```bash
+# Sweep 1k, 4k, and 16k token prompts with cold-vs-warm prefix caching
+llmrace openai anthropic \
+  --context-tokens 1k,4k,16k \
+  --prompt-cache 5m --warmup-mode probe -n 4 --html --card
+```
+
+Each context size runs as a named variant (`ctx-1k`, `ctx-4k`, `ctx-16k`) across every report format (Markdown, JSON, HTML Pareto charts, SVG card, PR comment, Prometheus, and `--baseline` gates).
+
+---
+
 ## JSONL Workloads (`--workload`)
 
 A `--workload` JSONL file shares the exact same prompt sequence across every lane, in order (wrapping if `-n` exceeds line count), and adds a per-prompt breakdown table to reports:
