@@ -9,6 +9,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **Typed Python SDK & `pytest` gate helper (`python/llmrace/`, `python/make_wheel.py`, `tests/contracts.py`)**:
+  - Added zero-dependency PEP 561 typed Python API (`llmrace.race()`, `llmrace.gate()`, `llmrace.assert_gate_passes()`, `llmrace.doctor()`, `llmrace.presets()`, `llmrace.providers()`, and dataclasses `RaceResult`, `LaneResult`, `SloBreach`, `DoctorCheck`, `LlmRaceError`) bundled directly into every PyPI wheel alongside `uvx llmrace`
+- **`npx llmrace` npm wrapper & MCP Registry manifest (`npm/`, `server.json`, `.github/workflows/release.yml`)**:
+  - Added thin platform-binary npm wrapper (`npm/llmrace/`) and SHA-256-verified multi-target packager (`npm/make_packages.py`) wired into `release.yml` (gated on `NPM_TOKEN`)
+  - Added official MCP Registry `server.json` manifest and quick setup snippets for Claude Code, Cursor, Windsurf, and VS Code
 - **Curated built-in benchmark presets (`src/presets.rs`, `src/config.rs`, `src/suite.rs`, `src/race.rs`, `src/main.rs`, `src/modes.rs`, `src/mcp.rs`)**:
   - Added `llmrace::presets` (`PresetInfo`, `list`, `find`, `load`) with five deterministic, versioned built-in workloads (`coding`, `reasoning`, `tool-use`, `json-strict`, `rag-cache`) validated through `workload::parse` for identical `request_sha256` and `--baseline` gate behavior
   - Wired CLI `--preset <NAME>` (mutually exclusive with `--workload` / `--prompt-file`) and `--list-presets [--json]`, `Profile::preset`, `SuiteEntry::preset`, `Race::preset()`, and MCP `"preset"` on `llmrace_race` / `llmrace_gate`
