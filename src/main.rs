@@ -66,6 +66,16 @@ pub(crate) struct Cli {
     #[arg(help_heading = "Race", long, value_name = "FILE")]
     workload: Option<String>,
 
+    /// Curated built-in benchmark preset (`coding`, `reasoning`, `tool-use`,
+    /// `json-strict`, `rag-cache`). See `--list-presets`.
+    #[arg(
+        help_heading = "Race",
+        long,
+        value_name = "NAME",
+        conflicts_with_all = ["workload", "prompt_file"]
+    )]
+    preset: Option<String>,
+
     /// Measured rounds per provider.
     #[arg(help_heading = "Race", short = 'n', long, default_value_t = 3)]
     runs: usize,
@@ -298,6 +308,10 @@ pub(crate) struct Cli {
     #[arg(help_heading = "Output", long)]
     card: bool,
 
+    /// Write a sticky GitHub PR comment in Markdown (use `-` for stdout).
+    #[arg(help_heading = "Output", long, value_name = "FILE")]
+    pr_comment: Option<String>,
+
     /// Also write a JUnit XML report — one test case per checked prompt,
     /// so CI test reporters show a failing prompt as a failing test.
     #[arg(help_heading = "Output", long)]
@@ -460,6 +474,10 @@ pub(crate) struct Cli {
     /// List built-in providers.
     #[arg(help_heading = "Modes", long)]
     list: bool,
+
+    /// List curated built-in benchmark presets (`--preset`).
+    #[arg(help_heading = "Modes", long)]
+    list_presets: bool,
 
     /// List the models a provider currently offers (e.g. `--models groq`).
     /// Bare `--models` lists models for every auto-detected provider.
@@ -703,6 +721,9 @@ async fn dispatch(cli: Cli, config: Option<llmrace::config::Config>) -> Result<i
     if cli.list {
         return modes::list(cli.json).map(|_| 0);
     }
+    if cli.list_presets {
+        return modes::list_presets(cli.json).map(|_| 0);
+    }
     if let Some(target) = &cli.models {
         let custom = cli.custom_endpoint_args();
         return modes::models_for_cli(target, custom.as_ref(), &cli.model, config.as_ref())
@@ -869,10 +890,15 @@ pub(crate) fn build_run_config(
     if cli.warmup.checked_add(runs.max(1)).is_none() {
         anyhow::bail!("round count overflow: warmup + runs exceeds maximum");
     }
-    let workload = match &cli.workload {
-        Some(path) => llmrace::workload::load(std::path::Path::new(path))
-            .map_err(|e| anyhow::anyhow!("{e}"))?,
-        None => Vec::new(),
+    if cli.workload.is_some() && cli.preset.is_some() {
+        anyhow::bail!("--preset and --workload are mutually exclusive");
+    }
+    let workload = if let Some(path) = &cli.workload {
+        llmrace::workload::load(std::path::Path::new(path)).map_err(|e| anyhow::anyhow!("{e}"))?
+    } else if let Some(preset_name) = &cli.preset {
+        llmrace::presets::load(preset_name).map_err(|e| anyhow::anyhow!("{e}"))?
+    } else {
+        Vec::new()
     };
     if let Some(rubric) = &cli.rubric {
         llmrace::judge::validate_rubric(rubric)
@@ -900,6 +926,8 @@ pub(crate) fn build_run_config(
     };
     let prompt_label = if let Some(path) = &cli.workload {
         format!("workload {path} ({} prompts)", workload.len())
+    } else if let Some(preset_name) = &cli.preset {
+        format!("preset {preset_name} ({} prompts)", workload.len())
     } else {
         cli.prompt.clone()
     };
@@ -982,6 +1010,7 @@ pub(crate) fn build_run_config(
         csv: cli.csv,
         html: cli.html,
         card: cli.card,
+        pr_comment: cli.pr_comment,
         junit: cli.junit,
         sarif: cli.sarif,
         out: cli.out,
@@ -1122,12 +1151,19 @@ fn apply_profile_fields(
             cli.model = vec![model.clone()];
         }
     }
-    if !explicit("prompt") && !explicit("prompt_file") && !explicit("workload") {
+    if !explicit("prompt")
+        && !explicit("prompt_file")
+        && !explicit("workload")
+        && !explicit("preset")
+    {
         if let Some(prompt) = &profile.prompt {
             cli.prompt = prompt.clone();
         }
         if let Some(workload) = &profile.workload {
             cli.workload = Some(workload.clone());
+        }
+        if let Some(preset) = &profile.preset {
+            cli.preset = Some(preset.clone());
         }
     }
     if !explicit("runs") {
