@@ -689,6 +689,25 @@ impl RaceOutcome {
         crate::report::junit_xml(&self.summaries)
     }
 
+    /// A standalone dark-theme SVG race card, as the CLI writes with `--card`.
+    #[must_use]
+    pub fn svg_card(&self) -> String {
+        let groups = if self.winner {
+            let applied = crate::score::applied_weights(&self.summaries, &self.weights);
+            crate::score::score_groups(&self.summaries, &applied)
+        } else {
+            Vec::new()
+        };
+        crate::report::svg_card_with_sampling(
+            &self.summaries,
+            &self.bench.prompt,
+            self.actual_runs(),
+            self.bench.max_tokens,
+            &groups,
+            Some(&self.bench.sampling),
+        )
+    }
+
     /// The JSON report the CLI writes with `--json`.
     #[must_use]
     pub fn json(&self) -> String {
