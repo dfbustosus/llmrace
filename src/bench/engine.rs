@@ -38,6 +38,8 @@ fn backoff(attempt: usize, retry_after: Option<Duration>) -> Duration {
 const MAX_ANSWER_BYTES: usize = 1024 * 1024;
 const MAX_TOOL_ARGS_BYTES: usize = 1024 * 1024;
 const MAX_ITL_GAPS: usize = 65_536;
+const MAX_HTML_PREVIEW_BYTES: usize = 2048;
+const MAX_CAPTURED_PREVIEW_RUNS: usize = 50;
 
 fn push_capped(buf: &mut String, s: &str, max_bytes: usize) {
     if buf.len() >= max_bytes {
@@ -289,6 +291,7 @@ async fn run_warmup_rounds(
                 id: prompt_id,
                 text: prompt,
                 probe,
+                capture_preview: false,
             },
             stop,
             tx,
@@ -343,6 +346,7 @@ async fn run_closed_loop_lane(
         if idx > 0 && deadline.is_some_and(|dl| Instant::now() >= dl) {
             break;
         }
+        let capture_preview = idx < MAX_CAPTURED_PREVIEW_RUNS;
         let round = config.warmup.saturating_add(idx);
         idx = idx.saturating_add(1);
         let (prompt_id, prompt) =
@@ -356,6 +360,7 @@ async fn run_closed_loop_lane(
                 id: prompt_id,
                 text: prompt,
                 probe: false,
+                capture_preview,
             },
             stop,
             tx,
@@ -400,10 +405,20 @@ async fn run_closed_loop_lane(
 fn wrap_single_outcome(
     outcome: RequestOutcome,
     prompt_id: &str,
+    capture_preview: bool,
 ) -> std::result::Result<RunMetrics, RoundFailure> {
     if let Some(m) = outcome.metrics() {
         let mut metrics = m.clone();
-        metrics.response_text = None;
+        metrics.response_text = if capture_preview {
+            m.response_text
+                .as_deref()
+                .filter(|s| !s.trim().is_empty())
+                .map(|text| {
+                    crate::util::truncate_utf8_bytes(text, MAX_HTML_PREVIEW_BYTES).to_string()
+                })
+        } else {
+            None
+        };
         metrics.total_ms = outcome.elapsed_ms;
         metrics.ttfb_ms = outcome.effective_ttfb_ms().unwrap_or(0.0);
         metrics.requests = vec![outcome];
@@ -631,6 +646,7 @@ async fn run_open_loop_lane(
             config.warmup,
             config.warmup.saturating_add(dispatch_idx),
         );
+        let capture_preview = dispatch_idx < MAX_CAPTURED_PREVIEW_RUNS;
         let job = build_request_job(
             client,
             spec,
@@ -641,6 +657,7 @@ async fn run_open_loop_lane(
                 id: prompt_id,
                 text: prompt,
                 probe: false,
+                capture_preview,
             },
         );
         let stop_clone = Arc::clone(stop);
@@ -670,7 +687,10 @@ async fn run_open_loop_lane(
                             prompt_id: prompt_id_owned.clone(),
                         })],
                     });
-            (idx, wrap_single_outcome(outcome, &prompt_id_owned))
+            (
+                idx,
+                wrap_single_outcome(outcome, &prompt_id_owned, capture_preview),
+            )
         });
 
         dispatch_idx = dispatch_idx.saturating_add(1);
@@ -710,6 +730,7 @@ struct RoundPrompt<'a> {
     id: &'a str,
     text: &'a str,
     probe: bool,
+    capture_preview: bool,
 }
 
 fn build_request_job(
@@ -724,6 +745,7 @@ fn build_request_job(
         id: prompt_id,
         text: prompt,
         probe,
+        capture_preview,
     } = prompt;
     let item = config.workload.iter().find(|item| item.id == prompt_id);
     let mut sampling = config.sampling.clone();
@@ -799,6 +821,7 @@ fn build_request_job(
         tool_definitions,
         expect_tool,
         has_rubric,
+        capture_preview: !probe && capture_preview,
         variant_label: config.variant.clone(),
         sampling,
     }
@@ -828,6 +851,7 @@ async fn run_round(
                 id: prompt.id,
                 text: prompt.text,
                 probe: prompt.probe,
+                capture_preview: prompt.capture_preview,
             },
         );
         let progress = progress.cloned();
@@ -960,7 +984,15 @@ async fn run_round(
             judge_pass: None,
             judge_score: None,
             judge_reason: None,
-            response_text: None,
+            response_text: if prompt.capture_preview {
+                all.iter()
+                    .find_map(|m| m.response_text.as_deref().filter(|s| !s.trim().is_empty()))
+                    .map(|text| {
+                        crate::util::truncate_utf8_bytes(text, MAX_HTML_PREVIEW_BYTES).to_string()
+                    })
+            } else {
+                None
+            },
         };
         metrics.requests = requests;
         Ok(metrics)
@@ -1068,6 +1100,7 @@ struct RequestJob {
     tool_definitions: Vec<crate::tools::ToolDefinition>,
     expect_tool: Option<String>,
     has_rubric: bool,
+    capture_preview: bool,
     variant_label: Option<Arc<str>>,
     sampling: crate::provider::Sampling,
 }
@@ -1195,11 +1228,13 @@ where
         if let Some(t) = &event.token {
             tokens += 1;
             chars += t.len() as u64;
-            if job.expect.is_some() || job.has_rubric {
+            if job.expect.is_some() || job.has_rubric || job.capture_preview {
                 let cap = if job.expect.is_some() {
                     MAX_ANSWER_BYTES
-                } else {
+                } else if job.has_rubric {
                     crate::judge::MAX_JUDGE_ANSWER_BYTES
+                } else {
+                    MAX_HTML_PREVIEW_BYTES
                 };
                 push_capped(&mut answer, t, cap);
             }
@@ -1295,6 +1330,8 @@ where
             crate::util::truncate_utf8_bytes(&answer, crate::judge::MAX_JUDGE_ANSWER_BYTES)
                 .to_string(),
         )
+    } else if job.capture_preview && !answer.trim().is_empty() {
+        Some(crate::util::truncate_utf8_bytes(&answer, MAX_HTML_PREVIEW_BYTES).to_string())
     } else {
         None
     };
@@ -1544,6 +1581,7 @@ mod tests {
             tool_definitions: Vec::new(),
             expect_tool: None,
             has_rubric: false,
+            capture_preview: false,
             variant_label: None,
             sampling: crate::provider::Sampling::default(),
         };
@@ -1673,6 +1711,7 @@ mod tests {
             tool_definitions: vec![time_tool],
             expect_tool: Some("get_time".into()),
             has_rubric: true,
+            capture_preview: false,
             variant_label: None,
             sampling: crate::provider::Sampling::default(),
         };
@@ -1733,5 +1772,89 @@ mod tests {
         );
         assert_eq!(m2.tool_selected_ok, Some(true));
         assert_eq!(m2.task_ok, Some(true));
+    }
+
+    #[tokio::test]
+    async fn html_preview_capture_is_bounded_and_disabled_when_flag_is_false() {
+        let cfg = BenchConfig {
+            prompt: "hello".into(),
+            runs: 2,
+            warmup: 0,
+            max_tokens: 8,
+            ..BenchConfig::default()
+        };
+        let (handle, _rx) = spawn_lane(
+            reqwest::Client::new(),
+            ProviderSpec::mock(),
+            "mock-fast".into(),
+            cfg,
+        );
+        let summary = handle.await.expect("join lane");
+        assert_eq!(summary.runs.len(), 2);
+        for run in &summary.runs {
+            let preview = run
+                .response_text
+                .as_deref()
+                .expect("measured run should capture bounded preview for HTML report");
+            assert!(!preview.trim().is_empty());
+            assert!(preview.len() <= MAX_HTML_PREVIEW_BYTES);
+        }
+
+        let long_chunk = "x".repeat(MAX_HTML_PREVIEW_BYTES + 512);
+        let mut job = RequestJob {
+            client: reqwest::Client::new(),
+            spec: ProviderSpec::mock(),
+            model: "mock-1".into(),
+            model_label: Arc::from("mock-1"),
+            prompt: "hi".into(),
+            prompt_id: String::new(),
+            messages: Vec::new(),
+            expect: None,
+            expect_match: crate::workload::ExpectMatch::Exact,
+            max_tokens: 64,
+            timeout: Duration::from_secs(5),
+            tools: false,
+            tool_task: "weather".into(),
+            tool: None,
+            tool_definitions: Vec::new(),
+            expect_tool: None,
+            has_rubric: false,
+            capture_preview: true,
+            variant_label: None,
+            sampling: crate::provider::Sampling::default(),
+        };
+        let bounded = consume_stream(
+            futures_util::stream::iter(vec![Ok(StreamEvent {
+                token: Some(long_chunk.clone()),
+                ..StreamEvent::default()
+            })]),
+            ServerTiming::default(),
+            Instant::now(),
+            tokio::time::Instant::now() + Duration::from_secs(5),
+            &job,
+            None,
+        )
+        .await
+        .expect("bounded preview");
+        assert_eq!(
+            bounded.response_text.as_deref().map(str::len),
+            Some(MAX_HTML_PREVIEW_BYTES)
+        );
+
+        job.capture_preview = false;
+        let disabled = consume_stream(
+            futures_util::stream::iter(vec![Ok(StreamEvent {
+                token: Some(long_chunk),
+                ..StreamEvent::default()
+            })]),
+            ServerTiming::default(),
+            Instant::now(),
+            tokio::time::Instant::now() + Duration::from_secs(5),
+            &job,
+            None,
+        )
+        .await
+        .expect("disabled preview");
+        assert!(disabled.response_text.is_none());
     }
 }
