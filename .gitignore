@@ -3,3 +3,4 @@
 llmrace-report.*
 .env
 __pycache__/
+/docs/book/
