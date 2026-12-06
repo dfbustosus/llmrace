@@ -80,7 +80,7 @@ Run the exact same engine inside `cargo test` or your own Rust service — no su
 
 ```toml
 # Disable default `cli` feature to skip clap/clap_complete/clap_mangen:
-llmrace = { version = "1.51", default-features = false }
+llmrace = { version = "1.52", default-features = false }
 ```
 
 ```rust
