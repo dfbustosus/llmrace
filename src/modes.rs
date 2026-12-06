@@ -563,10 +563,30 @@ pub(crate) async fn alert_test(webhook: Option<&str>, notify_desktop: bool) -> R
     Ok(())
 }
 
-/// `llmrace --recommend [--json]`
-pub(crate) fn recommend(json: bool, storage: &str) -> Result<()> {
+/// `llmrace --recommend [--json] [--export litellm] [--out path]`
+pub(crate) fn recommend(json: bool, export: Option<&str>, out: &str, storage: &str) -> Result<()> {
     let records = crate::run::reports::load_history_entries(storage)?;
     let profiles = llmrace::recommend::build_profiles(&records);
+    if let Some(fmt) = export {
+        if json {
+            anyhow::bail!("--export cannot be combined with --json");
+        }
+        if !fmt.eq_ignore_ascii_case("litellm") {
+            anyhow::bail!("invalid --export '{fmt}' (supported: litellm)");
+        }
+        let yaml = llmrace::recommend::render_litellm_config(&profiles);
+        if out == "-" || out == "llmrace-report.md" {
+            print!("{yaml}");
+        } else {
+            let dest = std::path::Path::new(out);
+            crate::run::reports::write_atomic(dest, yaml.as_bytes())?;
+            println!(
+                "\u{2713} LiteLLM router config written to {}",
+                dest.display()
+            );
+        }
+        return Ok(());
+    }
     if json {
         let payload: Vec<serde_json::Value> = profiles
             .iter()
