@@ -1,0 +1,92 @@
+{
+  "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
+  "name": "io.github.dfbustosus/llmrace",
+  "title": "llmrace",
+  "description": "Race LLM providers head-to-head (TTFT, tokens/s, goodput, cost, $/pass) and run statistically sound CI regression and SLO gates.",
+  "websiteUrl": "https://dfbustosus.github.io/llmrace/",
+  "repository": {
+    "url": "https://github.com/dfbustosus/llmrace",
+    "source": "github"
+  },
+  "version": "1.51.0",
+  "packages": [
+    {
+      "registryType": "pypi",
+      "identifier": "llmrace",
+      "version": "1.51.0",
+      "runtimeHint": "uvx",
+      "transport": {
+        "type": "stdio"
+      },
+      "packageArguments": [
+        {
+          "type": "named",
+          "name": "--mcp",
+          "description": "Start the cancel-safe JSON-RPC stdio MCP server."
+        }
+      ],
+      "environmentVariables": [
+        {
+          "name": "OPENAI_API_KEY",
+          "description": "Optional OpenAI API key (omit to race offline mock or local Ollama/vLLM/SGLang/MLX lanes).",
+          "isRequired": false,
+          "isSecret": true
+        },
+        {
+          "name": "ANTHROPIC_API_KEY",
+          "description": "Optional Anthropic API key.",
+          "isRequired": false,
+          "isSecret": true
+        },
+        {
+          "name": "GEMINI_API_KEY",
+          "description": "Optional Google Gemini API key.",
+          "isRequired": false,
+          "isSecret": true
+        },
+        {
+          "name": "GROQ_API_KEY",
+          "description": "Optional Groq API key.",
+          "isRequired": false,
+          "isSecret": true
+        },
+        {
+          "name": "OPENROUTER_API_KEY",
+          "description": "Optional OpenRouter API key.",
+          "isRequired": false,
+          "isSecret": true
+        }
+      ]
+    },
+    {
+      "registryType": "npm",
+      "identifier": "llmrace",
+      "version": "1.51.0",
+      "runtimeHint": "npx",
+      "transport": {
+        "type": "stdio"
+      },
+      "packageArguments": [
+        {
+          "type": "named",
+          "name": "--mcp",
+          "description": "Start the cancel-safe JSON-RPC stdio MCP server."
+        }
+      ]
+    },
+    {
+      "registryType": "oci",
+      "identifier": "ghcr.io/dfbustosus/llmrace:1.51.0",
+      "transport": {
+        "type": "stdio"
+      },
+      "packageArguments": [
+        {
+          "type": "named",
+          "name": "--mcp",
+          "description": "Start the cancel-safe JSON-RPC stdio MCP server."
+        }
+      ]
+    }
+  ]
+}
