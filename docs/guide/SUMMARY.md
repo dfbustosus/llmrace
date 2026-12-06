@@ -12,5 +12,6 @@
 
 # Reference
 
+- [Open LLM Benchmark Index](benchmarks.md)
 - [Methodology, Statistics & Reports](methodology.md)
 - [MCP Server & Rust Library API](mcp-and-rust-api.md)
