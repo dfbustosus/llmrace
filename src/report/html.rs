@@ -153,6 +153,11 @@ pub fn html_report_with_sampling(
         body.push_str(&pareto);
     }
 
+    let outputs = outputs_inspector_html(&ranked);
+    if !outputs.is_empty() {
+        body.push_str(&outputs);
+    }
+
     let lanes: Vec<&LaneSummary> = summaries.iter().filter(|s| s.successful()).collect();
     if !lanes.is_empty() {
         body.push_str("<section><h2>Per-run latency</h2>");
@@ -184,13 +189,36 @@ pub fn html_report_with_sampling(
         "<!DOCTYPE html><html lang='en'><head><meta charset='utf-8'><meta name='viewport' content='width=device-width,initial-scale=1'>\
 <title>llmrace report</title><style>\
 :root {{ color-scheme: dark; }}\
-body {{ font-family: ui-monospace, 'SF Mono', Menlo, monospace; background: #0d1117; color: #e6edf3; margin: 0 auto; max-width: 780px; padding: 2rem 1rem; }}\
+body {{ font-family: ui-monospace, 'SF Mono', Menlo, monospace; background: #0d1117; color: #e6edf3; margin: 0 auto; max-width: 960px; padding: 2rem 1rem; }}\
 h1 {{ color: #3390ff; }} h2 {{ border-bottom: 1px solid #21262d; padding-bottom: .3rem; }}\
 section {{ margin: 2rem 0; }} table {{ border-collapse: collapse; width: 100%; }} th, td {{ border: 1px solid #21262d; padding: .3rem .6rem; text-align: left; }}\
 th {{ color: #8b949e; }} svg {{ width: 100%; height: auto; background: #161b22; border: 1px solid #21262d; border-radius: 6px; }}\
 text {{ fill: #8b949e; font-size: 10px; }} .ttfb {{ fill: #8b949e; }} .gen {{ fill: #3390ff; }}\
 .podium {{ list-style: none; padding: 0; }} .podium li {{ padding: .25rem 0; }} .medal {{ margin-right: .5rem; }} .score {{ color: #8b949e; }}\
-.empty {{ color: #8b949e; }} footer {{ color: #484f58; margin-top: 3rem; }} code {{ color: #8b949e; }}
+.empty {{ color: #8b949e; }} footer {{ color: #484f58; margin-top: 3rem; }} code {{ color: #8b949e; }}\
+.of-in {{ position: absolute; opacity: 0; pointer-events: none; }}\
+.of-lbl {{ display: inline-block; padding: .2rem .65rem; margin: 0 .4rem .8rem 0; border: 1px solid #30363d; border-radius: 999px; font-size: .8rem; color: #8b949e; cursor: pointer; user-select: none; }}\
+.of-in:checked + .of-lbl {{ background: #1f6feb; border-color: #388bfd; color: #ffffff; }}\
+#of-fail:checked ~ .out-list .out-round[data-has-fail='0'] {{ display: none; }}\
+#of-fail:checked ~ .out-list .out-card:not([data-status='fail']) {{ display: none; }}\
+#of-pass:checked ~ .out-list .out-round[data-has-pass='0'] {{ display: none; }}\
+#of-pass:checked ~ .out-list .out-card:not([data-status='pass']) {{ display: none; }}\
+.out-round {{ border: 1px solid #21262d; border-radius: 8px; background: #161b22; margin: .8rem 0; padding: .6rem .8rem; }}\
+.out-round summary {{ cursor: pointer; font-weight: 600; color: #e6edf3; padding: .2rem 0; }}\
+.out-grid {{ display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: .75rem; margin-top: .7rem; }}\
+.out-card {{ background: #0d1117; border: 1px solid #30363d; border-radius: 6px; padding: .7rem .8rem; display: flex; flex-direction: column; gap: .45rem; min-width: 0; }}\
+.out-card[data-status='fail'] {{ border-color: #f85149; }}\
+.out-card[data-status='pass'] {{ border-color: #238636; }}\
+.out-head {{ display: flex; justify-content: space-between; align-items: baseline; gap: .5rem; flex-wrap: wrap; }}\
+.out-lane {{ font-weight: 700; color: #e6edf3; }} .out-model {{ color: #8b949e; font-size: .8rem; }}\
+.out-meta {{ color: #8b949e; font-size: .78rem; }}\
+.badge {{ font-size: .72rem; font-weight: 700; padding: .1rem .45rem; border-radius: 999px; letter-spacing: .03em; }}\
+.badge-pass {{ background: #12261e; color: #3fb950; border: 1px solid #238636; }}\
+.badge-fail {{ background: #2d1215; color: #f85149; border: 1px solid #f85149; }}\
+.badge-ok {{ background: #161b22; color: #8b949e; border: 1px solid #30363d; }}\
+.out-pre {{ margin: 0; padding: .55rem; background: #161b22; border: 1px solid #21262d; border-radius: 4px; white-space: pre-wrap; word-break: break-word; font-size: .8rem; max-height: 16rem; overflow-y: auto; color: #e6edf3; }}\
+.out-tool {{ font-size: .78rem; color: #79c0ff; word-break: break-word; }}\
+.out-judge {{ font-size: .78rem; color: #d2a8ff; border-top: 1px solid #21262d; padding-top: .4rem; word-break: break-word; }}
 </style></head><body>\
 <h1>🏁 llmrace report</h1>\
 <p class='empty'>{} runs · max {} tokens · prompt: <code>{}{}</code> · {}{}</p>\
@@ -205,6 +233,198 @@ text {{ fill: #8b949e; font-size: 10px; }} .ttfb {{ fill: #8b949e; }} .gen {{ fi
         crate::util::today_utc(),
         env!("CARGO_PKG_VERSION"),
     )
+}
+
+/// Interactive side-by-side output & judge-diff explorer (pure HTML + CSS,
+/// zero JavaScript so reports stay safe under strict CSP / offline viewers).
+fn outputs_inspector_html(ranked: &[&LaneSummary]) -> String {
+    const MAX_INSPECTOR_ROUNDS: usize = 40;
+    const MAX_INSPECTOR_PREVIEW_BYTES: usize = 2048;
+    const MAX_INSPECTOR_TOOL_ARGS_BYTES: usize = 600;
+
+    fn run_has_inspector_content(run: &crate::bench::RunMetrics) -> bool {
+        run.response_text
+            .as_deref()
+            .is_some_and(|s| !s.trim().is_empty())
+            || run.tool_name.is_some()
+            || !run.tool_args.trim().is_empty()
+            || run.task_ok.is_some()
+            || run.judge_pass.is_some()
+            || run.judge_score.is_some()
+            || run
+                .judge_reason
+                .as_deref()
+                .is_some_and(|s| !s.trim().is_empty())
+    }
+
+    fn run_status(run: &crate::bench::RunMetrics) -> (&'static str, &'static str, &'static str) {
+        if run.task_ok == Some(false) || run.judge_pass == Some(false) {
+            ("fail", "badge-fail", "FAIL")
+        } else if run.task_ok == Some(true) || run.judge_pass == Some(true) {
+            ("pass", "badge-pass", "PASS")
+        } else {
+            ("ok", "badge-ok", "OK")
+        }
+    }
+
+    let total_rounds = ranked.iter().map(|s| s.runs.len()).max().unwrap_or(0);
+    if total_rounds == 0 {
+        return String::new();
+    }
+    let shown_rounds = total_rounds.min(MAX_INSPECTOR_ROUNDS);
+
+    let mut any_content = false;
+    let mut any_graded = false;
+    let mut rounds_html = String::new();
+
+    for idx in 0..shown_rounds {
+        let entries: Vec<(&LaneSummary, &crate::bench::RunMetrics)> = ranked
+            .iter()
+            .filter_map(|lane| {
+                lane.runs
+                    .get(idx)
+                    .filter(|r| run_has_inspector_content(r))
+                    .map(|r| (*lane, r))
+            })
+            .collect();
+        if entries.is_empty() {
+            continue;
+        }
+        any_content = true;
+
+        let mut has_fail = false;
+        let mut has_pass = false;
+        for (_, run) in &entries {
+            let (status, _, _) = run_status(run);
+            if status == "fail" {
+                has_fail = true;
+                any_graded = true;
+            } else if status == "pass" {
+                has_pass = true;
+                any_graded = true;
+            }
+        }
+
+        let prompt_id = entries
+            .iter()
+            .find_map(|(_, r)| (!r.prompt_id.is_empty()).then_some(r.prompt_id.as_str()));
+        let open_attr = if idx < 5 || has_fail { " open" } else { "" };
+        rounds_html.push_str(&format!(
+            "<details class='out-round' data-has-fail='{}' data-has-pass='{}'{open_attr}><summary>Round {}",
+            u8::from(has_fail),
+            u8::from(has_pass),
+            idx + 1,
+        ));
+        if let Some(pid) = prompt_id {
+            rounds_html.push_str(&format!(
+                " · <code>{}</code>",
+                crate::util::html_escape(pid)
+            ));
+        }
+        rounds_html.push_str("</summary><div class='out-grid'>");
+
+        for (lane, run) in entries {
+            let (status, badge_cls, badge_txt) = run_status(run);
+            rounds_html.push_str(&format!(
+                "<article class='out-card' data-status='{status}'><div class='out-head'><div><span class='out-lane'>{}</span> <span class='out-model'>{}</span></div><span class='badge {badge_cls}'>{badge_txt}</span></div><div class='out-meta'>TTFT {} ms · total {:.0} ms · {} tok</div>",
+                crate::util::html_escape(&lane.name),
+                crate::util::html_escape(&lane.model),
+                crate::util::html_escape(&fmt_ms(run.ttfb_ms)),
+                run.total_ms,
+                run.tokens,
+            ));
+
+            if run.tool_name.is_some() || !run.tool_args.trim().is_empty() {
+                let name = run.tool_name.as_deref().unwrap_or("tool");
+                let args_bounded = crate::util::truncate_utf8_bytes(
+                    run.tool_args.trim(),
+                    MAX_INSPECTOR_TOOL_ARGS_BYTES,
+                );
+                let args_suffix = if run.tool_args.trim().len() > args_bounded.len() {
+                    "…"
+                } else {
+                    ""
+                };
+                rounds_html.push_str(&format!(
+                    "<div class='out-tool'>Tool: <code>{}({}{})</code></div>",
+                    crate::util::html_escape(name),
+                    crate::util::html_escape(args_bounded),
+                    args_suffix,
+                ));
+            }
+
+            if let Some(text) = run
+                .response_text
+                .as_deref()
+                .filter(|s| !s.trim().is_empty())
+            {
+                let bounded =
+                    crate::util::truncate_utf8_bytes(text.trim(), MAX_INSPECTOR_PREVIEW_BYTES);
+                let suffix = if text.trim().len() > bounded.len() {
+                    "…"
+                } else {
+                    ""
+                };
+                rounds_html.push_str(&format!(
+                    "<pre class='out-pre'>{}{}</pre>",
+                    crate::util::html_escape(bounded),
+                    suffix,
+                ));
+            }
+
+            if run.judge_score.is_some()
+                || run
+                    .judge_reason
+                    .as_deref()
+                    .is_some_and(|s| !s.trim().is_empty())
+            {
+                let score_str = run
+                    .judge_score
+                    .filter(|v| v.is_finite())
+                    .map(|s| format!(" {s:.2}"))
+                    .unwrap_or_default();
+                let reason_str = run
+                    .judge_reason
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(|r| format!(" — {}", crate::util::html_escape(r)))
+                    .unwrap_or_default();
+                rounds_html.push_str(&format!(
+                    "<div class='out-judge'>Judge{score_str}{reason_str}</div>"
+                ));
+            }
+
+            rounds_html.push_str("</article>");
+        }
+
+        rounds_html.push_str("</div></details>");
+    }
+
+    if !any_content {
+        return String::new();
+    }
+
+    let mut out = String::from("<section class='outputs'><h2>Outputs &amp; Judge Diff</h2>");
+    if total_rounds > MAX_INSPECTOR_ROUNDS {
+        out.push_str(&format!(
+            "<p class='empty'>Showing first {MAX_INSPECTOR_ROUNDS} of {total_rounds} rounds.</p>"
+        ));
+    }
+    if any_graded {
+        out.push_str(
+            "<input class='of-in' type='radio' name='of' id='of-all' checked>\
+             <label class='of-lbl' for='of-all'>All</label>\
+             <input class='of-in' type='radio' name='of' id='of-fail'>\
+             <label class='of-lbl' for='of-fail'>Failed only</label>\
+             <input class='of-in' type='radio' name='of' id='of-pass'>\
+             <label class='of-lbl' for='of-pass'>Passed only</label>",
+        );
+    }
+    out.push_str("<div class='out-list'>");
+    out.push_str(&rounds_html);
+    out.push_str("</div></section>");
+    out
 }
 
 /// Horizontal per-run bars: grey TTFB segment + blue generation segment.
@@ -397,5 +617,85 @@ mod tests {
         assert!(html.contains("p&lt;x&gt;"), "{html}");
         assert!(!html.contains("<script>"), "{html}");
         assert!(!html.contains("<img"), "{html}");
+    }
+
+    #[test]
+    fn html_outputs_inspector_renders_side_by_side_escapes_xss_and_caps_rounds() {
+        let fast = LaneSummary {
+            name: "fast<lane>".into(),
+            model: "gpt-fast".into(),
+            concurrency: 1,
+            runs: vec![RunMetrics {
+                total_ms: 80.0,
+                ttfb_ms: 15.0,
+                tokens: 24,
+                prompt_id: "code<1>".into(),
+                task_ok: Some(true),
+                judge_pass: Some(true),
+                judge_score: Some(0.95),
+                judge_reason: Some("clean <script>alert(1)</script>".into()),
+                response_text: Some("fn add(a: i32, b: i32) -> i32 { a + b } <!-- xss -->".into()),
+                ..RunMetrics::default()
+            }],
+            ..LaneSummary::default()
+        };
+        let slow = LaneSummary {
+            name: "slow".into(),
+            model: "m-slow".into(),
+            concurrency: 1,
+            runs: vec![RunMetrics {
+                total_ms: 200.0,
+                ttfb_ms: 50.0,
+                tokens: 12,
+                prompt_id: "code<1>".into(),
+                tool_name: Some("calc<fn>".into()),
+                tool_args: "{\"x\":\"<img src=x onerror=alert(1)>\"}".into(),
+                task_ok: Some(false),
+                judge_pass: Some(false),
+                judge_score: Some(0.10),
+                judge_reason: Some("wrong answer".into()),
+                response_text: Some("bad output <svg onload=alert(1)>".into()),
+                ..RunMetrics::default()
+            }],
+            ..LaneSummary::default()
+        };
+        let html = html_report(&[fast, slow], "hi", 1, 64, &[]);
+        assert!(html.contains("<h2>Outputs &amp; Judge Diff</h2>"), "{html}");
+        assert!(html.contains("id='of-fail'"), "{html}");
+        assert!(html.contains("id='of-pass'"), "{html}");
+        assert!(html.contains("data-status='pass'"), "{html}");
+        assert!(html.contains("data-status='fail'"), "{html}");
+        assert!(html.contains("code&lt;1&gt;"), "{html}");
+        assert!(html.contains("fn add(a: i32, b: i32)"), "{html}");
+        assert!(html.contains("Judge 0.95"), "{html}");
+        assert!(html.contains("calc&lt;fn&gt;"), "{html}");
+        assert!(!html.contains("<script>"), "{html}");
+        assert!(!html.contains("<img"), "{html}");
+        assert!(!html.contains("<svg onload"), "{html}");
+
+        // Verify 40-round cap keeps high-volume races bounded.
+        let many = LaneSummary {
+            name: "many".into(),
+            model: "m".into(),
+            concurrency: 1,
+            runs: (0..60)
+                .map(|i| RunMetrics {
+                    total_ms: 40.0,
+                    ttfb_ms: 10.0,
+                    tokens: 8,
+                    response_text: Some(format!("answer {i}")),
+                    ..RunMetrics::default()
+                })
+                .collect(),
+            ..LaneSummary::default()
+        };
+        let capped = html_report(&[many], "hi", 60, 32, &[]);
+        assert!(
+            capped.contains("Showing first 40 of 60 rounds."),
+            "{capped}"
+        );
+        assert_eq!(capped.matches("class='out-round'").count(), 40);
+        // Plain ungraded runs should not emit empty pass/fail filter toggles.
+        assert!(!capped.contains("id='of-fail'"), "{capped}");
     }
 }
