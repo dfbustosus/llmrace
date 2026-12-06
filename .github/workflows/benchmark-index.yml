@@ -1,0 +1,90 @@
+name: Open LLM Benchmark Index
+
+on:
+  schedule:
+    # Weekly Monday 13:00 UTC snapshot
+    - cron: "0 13 * * 1"
+  workflow_dispatch:
+    inputs:
+      preset:
+        description: "Built-in llmrace preset to benchmark"
+        required: false
+        default: "coding"
+        type: choice
+        options:
+          - coding
+          - reasoning
+          - tool-use
+          - json-strict
+          - rag-cache
+      runs:
+        description: "Measured rounds per lane"
+        required: false
+        default: "5"
+        type: choice
+        options:
+          - "3"
+          - "5"
+          - "10"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: benchmark-index
+  cancel-in-progress: true
+
+jobs:
+  benchmark:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Detect configured provider secrets
+        id: detect
+        env:
+          OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+          GROQ_API_KEY: ${{ secrets.GROQ_API_KEY }}
+          OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+        run: |
+          providers=()
+          [ -n "${OPENAI_API_KEY}" ] && providers+=("openai")
+          [ -n "${ANTHROPIC_API_KEY}" ] && providers+=("anthropic")
+          [ -n "${GROQ_API_KEY}" ] && providers+=("groq")
+          [ -n "${OPENROUTER_API_KEY}" ] && providers+=("openrouter")
+          [ -n "${GEMINI_API_KEY}" ] && providers+=("gemini")
+          if [ "${#providers[@]}" -eq 0 ]; then
+            echo "providers=mock=mock-fast mock=mock-steady" >> "$GITHUB_OUTPUT"
+            echo "mode=dry-run" >> "$GITHUB_OUTPUT"
+          else
+            echo "providers=${providers[*]}" >> "$GITHUB_OUTPUT"
+            echo "mode=live" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Run benchmark via llmrace-action
+        uses: dfbustosus/llmrace-action@v1
+        env:
+          OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+          GROQ_API_KEY: ${{ secrets.GROQ_API_KEY }}
+          OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+        with:
+          providers: ${{ steps.detect.outputs.providers }}
+          out: benchmark-index.md
+          args: "--preset ${{ inputs.preset || 'coding' }} -n ${{ inputs.runs || '5' }} --warmup 1 --winner --json --html --card"
+          post-comment: "false"
+
+      - name: Upload benchmark artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: llmrace-benchmark-index-${{ inputs.preset || 'coding' }}-${{ steps.detect.outputs.mode }}
+          path: |
+            benchmark-index.md
+            benchmark-index.json
+            benchmark-index.html
+            benchmark-index.svg
+          retention-days: 90
