@@ -150,6 +150,35 @@ pub(crate) fn list_presets(json: bool) -> Result<()> {
     Ok(())
 }
 
+/// `llmrace --import-workload <file> [--import-format auto|promptfoo|openai-evals|huggingface] [--out file.jsonl|-]`
+pub(crate) fn import_workload(path: &str, format: &str, out: &str) -> Result<()> {
+    let fmt = llmrace::import::ImportFormat::parse(format).ok_or_else(|| {
+        anyhow::anyhow!(
+            "invalid --import-format '{format}' (expected auto, promptfoo, openai-evals, or huggingface)"
+        )
+    })?;
+    let prompts = llmrace::import::import_file(std::path::Path::new(path), fmt)
+        .map_err(|e| anyhow::anyhow!("{e}"))?;
+    let jsonl = llmrace::import::to_jsonl(&prompts).map_err(|e| anyhow::anyhow!("{e}"))?;
+    if out == "-" {
+        print!("{jsonl}");
+        return Ok(());
+    }
+    let dest = if out == "llmrace-report.md" {
+        std::path::PathBuf::from("workload.jsonl")
+    } else {
+        std::path::PathBuf::from(out)
+    };
+    crate::run::reports::write_atomic(&dest, jsonl.as_bytes())?;
+    println!(
+        "\u{2713} imported {} prompt(s) from {} \u{2192} {}",
+        prompts.len(),
+        path,
+        dest.display()
+    );
+    Ok(())
+}
+
 /// `llmrace --dashboard [--out file.html]`
 pub(crate) fn dashboard(days: u64, out: &str, storage: &str) -> Result<()> {
     let records = crate::run::reports::load_history_entries(storage)?;
@@ -612,6 +641,7 @@ pub(crate) async fn run_suite(
     base_cli.judge = None;
     base_cli.rubric = None;
     base_cli.preset = None;
+    base_cli.context_tokens = None;
     base_cli.pr_comment = None;
     base_cli.slo.clear();
     base_cli.profile_slo = None;
