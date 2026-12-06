@@ -1,0 +1,168 @@
+# Getting Started & Installation
+
+## Install
+
+### Homebrew (macOS & Linux)
+
+```bash
+brew install dfbustosus/tap/llmrace
+```
+
+### Python (`uvx` / `pip`)
+
+The wheel ships the compiled static binary for your platform — no Rust toolchain needed:
+
+```bash
+# Zero-install run with uv
+uvx llmrace mock mock --no-tui -n 3 --warmup 0 --winner
+
+# Or install globally / into a virtualenv
+pip install llmrace
+```
+
+### Prebuilt Binary (`cargo-binstall` / GitHub Releases)
+
+```bash
+cargo binstall llmrace
+```
+
+Or download a checksum-verified archive directly from [GitHub Releases](https://github.com/dfbustosus/llmrace/releases) for Linux (x86_64 / aarch64, GNU & musl), macOS (Apple Silicon & Intel), and Windows (x86_64).
+
+### Docker
+
+```bash
+docker run --rm -e OPENAI_API_KEY ghcr.io/dfbustosus/llmrace openai -n 5
+
+# ~3 MB FROM-scratch static musl image:
+docker run --rm -e OPENAI_API_KEY ghcr.io/dfbustosus/llmrace-scratch:scratch openai -n 5
+
+# Mount /report to persist report files:
+docker run --rm -v "$PWD:/report" -e OPENAI_API_KEY ghcr.io/dfbustosus/llmrace openai --json
+```
+
+### GitHub Actions
+
+```yaml
+- uses: dfbustosus/llmrace-action@v1
+  with:
+    providers: openai groq
+    args: "-n 5 --winner --json"
+  env:
+    OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
+    GROQ_API_KEY: ${{ secrets.GROQ_API_KEY }}
+```
+
+### From crates.io or Source
+
+```bash
+cargo install llmrace
+# Optional SQLite history backend (requires Rust 1.89+):
+cargo install llmrace --features sqlite
+
+# From source:
+git clone https://github.com/dfbustosus/llmrace
+cd llmrace && cargo install --path .
+```
+
+### Shell Completions & Man Page
+
+```bash
+llmrace --completions zsh > ~/.zfunc/_llmrace   # bash | zsh | fish | powershell | elvish
+llmrace --man > llmrace.1
+```
+
+---
+
+## Core Workflows
+
+### 1. First Race (No API Key Required)
+
+```bash
+# Two offline mock lanes, podium, and Welch significance check
+llmrace mock mock --no-tui -n 3 --warmup 0 --winner
+
+# Auto-detect every provider configured via environment variables
+llmrace
+
+# Race specific providers head-to-head
+llmrace openai anthropic groq gemini --winner
+```
+
+In the interactive TUI, press `s` to toggle between registration order and leader-first order (healthy completed lanes and highest live tok/s first), or `q` to quit once complete.
+
+### 2. Mixed Models, Local + Cloud, and Prompt Shapes
+
+```bash
+# Same provider, several models head-to-head
+llmrace openai=gpt-4o-mini openai=gpt-4.1 ollama=llama3.2:1b --winner
+
+# Include local Ollama models with per-provider model overrides
+llmrace openai ollama -m gpt-4o-mini -m ollama=llama3.2:1b
+
+# Custom prompt (inline or from file / stdin)
+llmrace openai groq -p "Explain transformer attention in 3 sentences." -n 5 --json --csv
+llmrace openai groq --prompt-file prompts/attention.txt
+
+# Prompt-variant sweep across built-in or custom shapes
+llmrace openai groq --sweep short,long,code,json,reasoning
+
+# Reproducible sampling (fills unset temperature=0, top-p=1, seed=0 and stamps report)
+llmrace openai groq --reproducible
+llmrace openai groq --temperature 0 --top-p 1 --seed 1 --system "Be concise."
+```
+
+### 3. Podium Scoring & Retries
+
+```bash
+# Weighted composite winner (ttfb / tps / p95 / cost / task / cost_per_pass)
+llmrace openai groq --winner --weights ttfb=50,tps=50
+llmrace openai groq --winner --weights tps=60,cost=40
+llmrace openai groq --winner --weights task=50,cost_per_pass=50
+
+# Retry transient failures up to 3 times (honors Retry-After, capped at 30s)
+llmrace openai groq --retries 3
+
+# Markdown straight to stdout (great for GitHub Step Summaries) + JSON alongside
+llmrace openai groq -n 5 --out - --json > "$GITHUB_STEP_SUMMARY"
+```
+
+### 4. Profiles & Configuration (`llmrace.toml`)
+
+```bash
+# Generate starter llmrace.toml with example profiles (fast, overnight, saturation, load, repro, ci, eval)
+llmrace --init
+llmrace --profile fast
+```
+
+Precedence is always **defaults < profile < CLI flags**. See [`examples/llmrace.toml`](https://github.com/dfbustosus/llmrace/blob/main/examples/llmrace.toml) for a full reference.
+
+### 5. Saturation & Open-Loop Load Testing
+
+```bash
+# Closed-loop concurrency: 8 parallel requests per provider per round
+llmrace openai groq -c 8 -n 5
+
+# Closed-loop saturation curve: find the goodput knee
+llmrace openai groq --ramp 1,2,4,8 -n 3
+
+# Open-loop arrival-rate load test (avoids coordinated omission; constant or poisson)
+llmrace openai groq --rps 5 --arrival poisson --max-in-flight 32 --duration 30
+
+# Open-loop saturation curve across target arrival rates (requests/sec)
+llmrace openai groq --ramp-rps 0.5,1,2,5 --arrival poisson --max-in-flight 32 -n 10
+```
+
+> **Memory note:** Time-bounded runs retain per-round and per-request telemetry in memory for statistics. For long-horizon monitoring use `--watch --record`, which persists each round immediately and keeps bounded windows.
+
+### 6. Diagnosing Your Setup
+
+```bash
+llmrace --doctor            # keys, endpoint egress, local daemons, config, history
+llmrace --doctor --json     # structured output for CI
+llmrace --list --json       # full provider registry with availability
+llmrace --models groq       # live model list from a provider
+llmrace --models myvllm --endpoint http://localhost:8000/v1/chat/completions --provider-name myvllm
+llmrace --schema > schema.json   # JSON Schema (Draft 2020-12) for race.json
+```
+
+Any HTTP response counts as endpoint reachability — even a `401` proves DNS, TLS, and routing work, separating missing keys from blocked egress.
