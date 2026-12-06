@@ -32,9 +32,12 @@
 # Homebrew (macOS & Linux)
 brew install dfbustosus/tap/llmrace
 
-# Python (zero-install with uv, or pip — ships the compiled binary, no Rust needed)
+# Python (zero-install with uv, or pip — ships compiled binary + typed Python API)
 uvx llmrace mock mock --no-tui -n 3 --warmup 0 --winner
 pip install llmrace
+
+# Node.js (zero-install wrapper for prebuilt platform binaries)
+npx llmrace mock mock --no-tui -n 3 --warmup 0 --winner
 
 # Prebuilt binary via cargo-binstall (or GitHub Releases)
 cargo binstall llmrace
@@ -125,9 +128,14 @@ llmrace openai=gpt-4o-mini \
   --workload examples/workloads/demo-local.jsonl -n 3 --warmup 1 --winner
 ```
 
-## MCP server & Rust library
+## MCP server, Python API & Rust library
 
-Wire `llmrace` into **Claude Code**, **Cursor**, or any MCP client so agents can benchmark providers and run CI gates directly (`llmrace_race`, `llmrace_gate`, `llmrace_doctor`, `llmrace_list` — cancel-safe, `format: "json"` + `structuredContent`):
+Wire `llmrace` into **Claude Code**, **Cursor**, **Windsurf**, or **VS Code** (`server.json` MCP Registry manifest included; 4 cancel-safe tools with `format: "json"` + `structuredContent`):
+
+```bash
+# Claude Code one-liner
+claude mcp add llmrace -- llmrace --mcp
+```
 
 ```json
 {
@@ -137,7 +145,13 @@ Wire `llmrace` into **Claude Code**, **Cursor**, or any MCP client so agents can
 }
 ```
 
-Or embed the engine directly inside `cargo test` with scoped pricing and zero global state ([`examples/cargo_test_gate.rs`](examples/cargo_test_gate.rs)):
+Or run gates natively from **Python / pytest** (`pip install llmrace`) or **Rust** (`cargo test`, [`examples/cargo_test_gate.rs`](examples/cargo_test_gate.rs)):
+
+```python
+import llmrace
+res = llmrace.gate(["openai", "groq"], preset="coding", slo={"max_ttfb_p95_ms": 1500})
+llmrace.assert_gate_passes(res)
+```
 
 ```rust
 use llmrace::provider::ProviderSpec;
