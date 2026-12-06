@@ -2,7 +2,7 @@
   "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
   "name": "io.github.dfbustosus/llmrace",
   "title": "llmrace",
-  "description": "Race LLM providers head-to-head (TTFT, tokens/s, goodput, cost, $/pass) and run statistically sound CI regression and SLO gates.",
+  "description": "Race LLM providers on TTFT, goodput & $/pass with Welch significance and CI SLO gates.",
   "websiteUrl": "https://dfbustosus.github.io/llmrace/",
   "repository": {
     "url": "https://github.com/dfbustosus/llmrace",
@@ -55,22 +55,6 @@
           "description": "Optional OpenRouter API key.",
           "isRequired": false,
           "isSecret": true
-        }
-      ]
-    },
-    {
-      "registryType": "npm",
-      "identifier": "llmrace",
-      "version": "1.52.0",
-      "runtimeHint": "npx",
-      "transport": {
-        "type": "stdio"
-      },
-      "packageArguments": [
-        {
-          "type": "named",
-          "name": "--mcp",
-          "description": "Start the cancel-safe JSON-RPC stdio MCP server."
         }
       ]
     },
