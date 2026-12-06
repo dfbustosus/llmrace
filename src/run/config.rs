@@ -49,6 +49,8 @@ pub(crate) struct RunConfig {
     pub html: bool,
     /// Write a shareable standalone SVG race card.
     pub card: bool,
+    /// Optional output path (`-` for stdout) for a sticky GitHub PR comment.
+    pub pr_comment: Option<String>,
     /// Write a JUnit XML report.
     pub junit: bool,
     /// Write a SARIF report.
