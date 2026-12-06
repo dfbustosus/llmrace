@@ -1,0 +1,16 @@
+# Summary
+
+[Introduction](introduction.md)
+
+# User Guide
+
+- [Getting Started & Installation](getting-started.md)
+- [Providers, Gateways & Pricing](providers.md)
+- [Workloads, Tool Evals, Judge & Caching](workloads-and-evals.md)
+- [CI Quality Gates, SLOs & Distributed Probes](ci-gates.md)
+- [Monitoring, Trends & Prometheus](monitoring.md)
+
+# Reference
+
+- [Methodology, Statistics & Reports](methodology.md)
+- [MCP Server & Rust Library API](mcp-and-rust-api.md)
