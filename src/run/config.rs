@@ -47,6 +47,8 @@ pub(crate) struct RunConfig {
     pub csv: bool,
     /// Write an HTML report.
     pub html: bool,
+    /// Write a shareable standalone SVG race card.
+    pub card: bool,
     /// Write a JUnit XML report.
     pub junit: bool,
     /// Write a SARIF report.
