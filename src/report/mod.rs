@@ -5,6 +5,7 @@ mod identity;
 mod json;
 mod junit;
 mod markdown;
+mod pr_comment;
 mod svg;
 
 pub use html::{html_report, html_report_grouped, html_report_with_sampling};
@@ -17,6 +18,7 @@ pub use json::{
 pub use junit::{junit_xml, junit_xml_with_gate, junit_xml_with_slo};
 pub(crate) use markdown::variant_table;
 pub use markdown::{histogram_section, markdown, terminal_table};
+pub use pr_comment::{pr_comment_markdown, PrCommentOptions, PR_COMMENT_MARKER};
 pub use svg::{svg_card, svg_card_with_sampling};
 
 use crate::bench::LaneSummary;
