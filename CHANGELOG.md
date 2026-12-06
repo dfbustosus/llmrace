@@ -7,6 +7,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- **Interactive HTML Outputs & Judge Diff Inspector (`src/bench/engine.rs`, `src/report/html.rs`)**:
+  - Captured bounded per-round response previews (up to 2 KiB per run, capped at the first 50 measured rounds per lane, strictly `#[serde(skip)]` so `race.json` and `docs/schema.json` stay unchanged)
+  - Embedded a zero-JavaScript, pure-HTML/CSS side-by-side **Outputs & Judge Diff** section inside `race.html` with collapsible round cards (capped at 40 rounds), pure-CSS `All` / `Failed only` / `Passed only` filter toggles, tool call previews, and `--judge` score + rationale badges (100% HTML-escaped)
+- **Production LiteLLM router export (`src/recommend.rs`, `src/modes.rs`, `src/main.rs`)**:
+  - Added `recommend::render_litellm_config()` and CLI `--recommend --export litellm [--out litellm_config.yaml]`, ranking recorded history by task pass rate, reliability, goodput, and latency, and generating a YAML-safe LiteLLM `model_list` + `router_settings` fallback chain referencing `os.environ/<VAR>` (never raw secrets)
+- **Zero-key onboarding & visual documentation (`src/main.rs`, `README.md`, `docs/sample-card.svg`, `docs/guide/benchmarks.md`, `.github/workflows/benchmark-index.yml`, `docs/launch/submissions.md`)**:
+  - Upgraded the zero-provider error into a crisp first-run onboarding guide pointing straight to `llmrace mock mock --preset coding --winner --card`, local servers, and `llmrace --doctor`
+  - Embedded a real `llmrace --card` SVG preview (`docs/sample-card.svg`) and sticky PR comment preview in `README.md`, launched the reproducible [Open LLM Benchmark Index](docs/guide/benchmarks.md) + weekly `.github/workflows/benchmark-index.yml` workflow, and added external directory submission templates in `docs/launch/submissions.md`
+
 ## [1.52.0] - 2026-12-06
 
 Shareable SVG race cards (`--card`) & HTML Pareto frontier charts, sticky GitHub PR comment renderer (`--pr-comment`), curated built-in benchmark presets (`--preset`), long-context prefill & cache scaling sweeps (`--context-tokens`), external eval importers (`--import-workload`), built-in `sglang`/`mlx` local providers, typed Python SDK (`llmrace.race`/`gate`/`assert_gate_passes`), `npx llmrace` npm wrapper, `install.sh`/`install.ps1`/`flake.nix`, MCP Registry `server.json`, and GitHub Pages mdBook documentation.
