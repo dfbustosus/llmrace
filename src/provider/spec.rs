@@ -355,6 +355,32 @@ impl ProviderSpec {
         p
     }
 
+    /// Local SGLang OpenAI-compatible server (default port 30000).
+    pub fn sglang() -> Self {
+        let mut p = spec(
+            "sglang",
+            "http://localhost:30000/v1/chat/completions",
+            None,
+            "default",
+            Wire::OpenAiCompat,
+        );
+        p.opt_in = true;
+        p
+    }
+
+    /// Local Apple Silicon `mlx_lm.server` OpenAI-compatible server (default port 8080).
+    pub fn mlx() -> Self {
+        let mut p = spec(
+            "mlx",
+            "http://localhost:8080/v1/chat/completions",
+            None,
+            "default_model",
+            Wire::OpenAiCompat,
+        );
+        p.opt_in = true;
+        p
+    }
+
     /// Amazon Bedrock Converse Stream.
     ///
     /// **Experimental**: the SigV4 signer and binary event-stream decoder
@@ -467,6 +493,8 @@ impl ProviderSpec {
             ProviderSpec::lmstudio(),
             ProviderSpec::llamacpp(),
             ProviderSpec::vllm(),
+            ProviderSpec::sglang(),
+            ProviderSpec::mlx(),
             ProviderSpec::mock(),
         ]
     }
@@ -871,6 +899,51 @@ mod tests {
         assert_eq!(
             ProviderSpec::find("vllm").map(|p| p.wire),
             Some(Wire::OpenAiCompat)
+        );
+
+        let sglang = ProviderSpec::sglang();
+        assert_eq!(sglang.id.as_ref(), "sglang");
+        assert_eq!(
+            sglang.endpoint.as_ref(),
+            "http://localhost:30000/v1/chat/completions"
+        );
+        assert!(sglang.api_key_env.is_none());
+        assert_eq!(sglang.default_model.as_ref(), "default");
+        assert_eq!(sglang.wire, Wire::OpenAiCompat);
+        assert!(sglang.opt_in);
+        assert!(!sglang.experimental);
+        assert_eq!(
+            ProviderSpec::find("sglang").map(|p| p.wire),
+            Some(Wire::OpenAiCompat)
+        );
+        let parsed_sglang = ProviderSpec::parse("sglang=Qwen/Qwen2.5-7B-Instruct").expect("sglang");
+        assert_eq!(parsed_sglang.id.as_ref(), "sglang");
+        assert_eq!(
+            parsed_sglang.default_model.as_ref(),
+            "Qwen/Qwen2.5-7B-Instruct"
+        );
+
+        let mlx = ProviderSpec::mlx();
+        assert_eq!(mlx.id.as_ref(), "mlx");
+        assert_eq!(
+            mlx.endpoint.as_ref(),
+            "http://localhost:8080/v1/chat/completions"
+        );
+        assert!(mlx.api_key_env.is_none());
+        assert_eq!(mlx.default_model.as_ref(), "default_model");
+        assert_eq!(mlx.wire, Wire::OpenAiCompat);
+        assert!(mlx.opt_in);
+        assert!(!mlx.experimental);
+        assert_eq!(
+            ProviderSpec::find("mlx").map(|p| p.wire),
+            Some(Wire::OpenAiCompat)
+        );
+        let parsed_mlx =
+            ProviderSpec::parse("mlx=mlx-community/Qwen2.5-7B-Instruct-4bit").expect("mlx");
+        assert_eq!(parsed_mlx.id.as_ref(), "mlx");
+        assert_eq!(
+            parsed_mlx.default_model.as_ref(),
+            "mlx-community/Qwen2.5-7B-Instruct-4bit"
         );
 
         let parsed_ollama = ProviderSpec::parse("ollama-native=qwen3:8b").expect("ollama-native");
