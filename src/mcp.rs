@@ -385,7 +385,15 @@ fn shared_race_properties() -> serde_json::Map<String, Value> {
     props.insert("prompt".into(), json!({"type": "string"}));
     props.insert(
         "workload".into(),
-        json!({"type": "string", "description": "Path to a JSONL workload file"}),
+        json!({"type": "string", "description": "Path to a JSONL workload file (mutually exclusive with preset)"}),
+    );
+    props.insert(
+        "preset".into(),
+        json!({
+            "type": "string",
+            "enum": ["coding", "reasoning", "tool-use", "json-strict", "rag-cache"],
+            "description": "Curated built-in benchmark preset (mutually exclusive with workload)"
+        }),
     );
     props.insert(
         "runs".into(),
@@ -870,6 +878,10 @@ async fn build_race(args: &Value) -> Result<Race, String> {
     let providers_len = specs.len();
     let prompt = opt_str(args, "prompt")?;
     let workload_path = opt_str(args, "workload")?;
+    let preset_name = opt_str(args, "preset")?;
+    if workload_path.is_some() && preset_name.is_some() {
+        return Err("'preset' and 'workload' are mutually exclusive".into());
+    }
     let runs = opt_usize_in_range(args, "runs", 1, 1000)?;
     let warmup = opt_usize_in_range(args, "warmup", 0, 100)?;
     let max_tokens = opt_u64_in_range(args, "max_tokens", 1, 131_072)?;
@@ -957,6 +969,11 @@ async fn build_race(args: &Value) -> Result<Race, String> {
         let raw = read_regular_file_bounded(path, "workload").await?;
         let workload =
             llmrace::workload::parse(&raw).map_err(|e| format!("loading workload {path}: {e}"))?;
+        workload_has_rubric = workload.iter().any(|w| w.rubric.is_some());
+        race = race.workload(workload);
+    } else if let Some(preset) = preset_name {
+        let workload =
+            llmrace::presets::load(preset).map_err(|e| format!("loading preset {preset}: {e}"))?;
         workload_has_rubric = workload.iter().any(|w| w.rubric.is_some());
         race = race.workload(workload);
     }
@@ -2242,5 +2259,39 @@ mod tests {
         .await;
         let ids: Vec<Value> = batch.iter().map(|r| r["id"].clone()).collect();
         assert_eq!(ids, vec![json!(100), json!(101), json!(102)]);
+    }
+
+    #[tokio::test]
+    async fn mcp_preset_loads_builtin_workload_and_rejects_conflicts() {
+        let race = build_race(&json!({
+            "providers": ["mock"],
+            "preset": "coding",
+            "runs": 2,
+            "warmup": 0
+        }))
+        .await
+        .expect("preset coding should build");
+        let outcome = race.run().await.expect("preset race runs on mock");
+        assert!(outcome.json().contains("coding-v1-sql-cte"));
+
+        assert!(
+            build_race(&json!({
+                "providers": ["mock"],
+                "preset": "nonexistent"
+            }))
+            .await
+            .is_err(),
+            "unknown preset must be rejected"
+        );
+        assert!(
+            build_race(&json!({
+                "providers": ["mock"],
+                "preset": "coding",
+                "workload": "examples/workloads/short-answer.jsonl"
+            }))
+            .await
+            .is_err(),
+            "preset + workload must be mutually exclusive"
+        );
     }
 }
