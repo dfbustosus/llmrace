@@ -1,5 +1,32 @@
 # Workloads, Tool Evals, Judge & Caching
 
+## Built-in Benchmark Presets (`--preset`)
+
+Start benchmarking accuracy, tool selection, JSON Schema compliance, or prefix caching immediately without authoring a JSONL file:
+
+```bash
+# List all curated presets (or --json for automation)
+llmrace --list-presets
+
+# Run a built-in pack head-to-head and save a shareable SVG card
+llmrace openai anthropic gemini --preset coding --winner --card
+
+# Measure cold-vs-warm prefix caching on the built-in operations manual
+llmrace openai anthropic --preset rag-cache --prompt-cache 5m --warmup-mode probe -n 4
+```
+
+| Preset | Prompts | Focus |
+|--------|--------:|-------|
+| `coding` | 4 | SQL CTE, HTTP status codes, Big-O, Rust syntax (`exact`/`contains`/`regex`) |
+| `reasoning` | 4 | Multi-step math & logic puzzles exposing thinking-time vs visible speed |
+| `tool-use` | 4 | Multi-tool selection (`tools` + `expect_tool`) & argument schema validation |
+| `json-strict` | 4 | Strict structured JSON extraction graded against JSON Schemas |
+| `rag-cache` | 4 | Shared reference manual system prefix for `--prompt-cache` cold/warm TTFT |
+
+Every preset embeds its version in prompt IDs (e.g. `coding-v1-sql-cte`), so `request_sha256` and `--baseline` CI gates work identically to custom JSONL workloads. Presets can also be set in `llmrace.toml` (`preset = "coding"`), `--suite` entries, Rust (`Race::preset("coding")?`), and MCP (`"preset": "coding"`).
+
+---
+
 ## JSONL Workloads (`--workload`)
 
 A `--workload` JSONL file shares the exact same prompt sequence across every lane, in order (wrapping if `-n` exceeds line count), and adds a per-prompt breakdown table to reports:
