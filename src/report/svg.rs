@@ -1,0 +1,766 @@
+//! Shareable standalone SVG race cards (`--card`) and Pareto frontier
+//! scatter plots embedded in HTML reports.
+//!
+//! All coordinates are validated to be finite and all untrusted strings pass
+//! through [`crate::util::xml_escape`] so generated SVGs are valid XML 1.0
+//! with zero external fonts, images, or JavaScript.
+
+use super::{lane_label, rank, sampling_inline, top_two_significance};
+use crate::bench::LaneSummary;
+use crate::stats::fmt_ms;
+
+const CARD_WIDTH: f64 = 880.0;
+const MAX_CARD_LANES: usize = 12;
+const MAX_PARETO_POINTS: usize = 32;
+
+/// Renders a standalone dark-theme SVG summary card suitable for sharing in
+/// GitHub PRs, blog posts, READMEs, and social feeds.
+///
+/// `scored` carries the composite podium lanes (from `--winner`); pass an
+/// empty slice to omit podium scores.
+#[must_use]
+pub fn svg_card(
+    summaries: &[LaneSummary],
+    prompt: &str,
+    runs: usize,
+    max_tokens: u64,
+    scored: &[crate::score::Scored],
+) -> String {
+    let groups: Vec<(Option<String>, Vec<crate::score::Scored>)> = if scored.is_empty() {
+        Vec::new()
+    } else {
+        vec![(None, scored.to_vec())]
+    };
+    svg_card_with_sampling(summaries, prompt, runs, max_tokens, &groups, None)
+}
+
+/// Like [`svg_card`], with grouped podiums (for `--sweep`) and an optional
+/// inline sampling summary in the header.
+#[must_use]
+pub fn svg_card_with_sampling(
+    summaries: &[LaneSummary],
+    prompt: &str,
+    runs: usize,
+    max_tokens: u64,
+    groups: &[(Option<String>, Vec<crate::score::Scored>)],
+    sampling: Option<&crate::provider::Sampling>,
+) -> String {
+    let mut ordered: Vec<&LaneSummary> = rank(summaries);
+    ordered.extend(summaries.iter().filter(|s| !s.successful()));
+    let shown: Vec<&LaneSummary> = ordered.iter().copied().take(MAX_CARD_LANES).collect();
+    let omitted = ordered.len().saturating_sub(shown.len());
+
+    let any_task = shown.iter().any(|s| s.task_pass().is_some());
+    let any_cpp = shown.iter().any(|s| {
+        s.cost_per_pass_usd()
+            .is_some_and(|v| v.is_finite() && v >= 0.0)
+    });
+    let any_cost = shown.iter().any(|s| {
+        s.cost_per_run_usd()
+            .is_some_and(|v| v.is_finite() && v >= 0.0)
+    });
+    let any_podium = groups.iter().any(|(_, lanes)| !lanes.is_empty());
+
+    let max_goodput = shown
+        .iter()
+        .filter(|s| s.successful())
+        .map(|s| finite_nonneg(s.goodput_tokens_per_sec()))
+        .fold(0.0_f64, f64::max)
+        .max(1.0);
+
+    let verdict = top_two_significance(summaries).map(|(a, b, delta, p, significant)| {
+        let a_clean = truncate_chars(&a, 24);
+        let b_clean = truncate_chars(&b, 24);
+        if significant {
+            format!(
+                "Welch t-test: {a_clean} vs {b_clean} \u{2014} \u{0394} {delta:+.0} ms, statistically significant (p = {p:.3})"
+            )
+        } else {
+            format!(
+                "Welch t-test: {a_clean} vs {b_clean} \u{2014} \u{0394} {delta:+.0} ms, not significant (p = {p:.2}) \u{2014} gap could be noise"
+            )
+        }
+    });
+
+    let row_h = 44.0;
+    let header_h = 104.0;
+    let table_head_h = 28.0;
+    let lanes_count = shown.len().max(1);
+    let lanes_h = lanes_count as f64 * row_h;
+    let omitted_h = if omitted > 0 { 22.0 } else { 0.0 };
+    let verdict_h = if verdict.is_some() { 44.0 } else { 8.0 };
+    let footer_h = 34.0;
+    let total_h = header_h + table_head_h + lanes_h + omitted_h + verdict_h + footer_h;
+
+    let prompt_preview = truncate_chars(prompt, 78);
+    let sampling_text = sampling
+        .and_then(sampling_inline)
+        .map(|inline| format!(" \u{00b7} {}", truncate_chars(&inline, 48)))
+        .unwrap_or_default();
+    let meta_line = format!(
+        "{runs} runs \u{00b7} max {max_tokens} tok{sampling_text} \u{00b7} {}",
+        crate::util::today_utc()
+    );
+
+    let mut out = String::with_capacity(4096);
+    out.push_str(&format!(
+        "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 {CARD_WIDTH:.0} {total_h:.0}\" width=\"{CARD_WIDTH:.0}\" height=\"{total_h:.0}\" role=\"img\" aria-label=\"llmrace benchmark card\">\n\
+<defs>\n\
+  <linearGradient id=\"bar-win\" x1=\"0\" y1=\"0\" x2=\"1\" y2=\"0\"><stop offset=\"0%\" stop-color=\"#238636\"/><stop offset=\"100%\" stop-color=\"#3fb950\"/></linearGradient>\n\
+  <linearGradient id=\"bar-lane\" x1=\"0\" y1=\"0\" x2=\"1\" y2=\"0\"><stop offset=\"0%\" stop-color=\"#1f6feb\"/><stop offset=\"100%\" stop-color=\"#58a6ff\"/></linearGradient>\n\
+</defs>\n\
+<style>\n\
+  .bg {{ fill: #0d1117; }}\n\
+  .card {{ fill: #161b22; stroke: #30363d; stroke-width: 1; }}\n\
+  .title {{ fill: #e6edf3; font: 700 20px ui-monospace, 'SF Mono', Menlo, Consolas, monospace; }}\n\
+  .accent {{ fill: #58a6ff; }}\n\
+  .meta {{ fill: #8b949e; font: 400 12px ui-monospace, 'SF Mono', Menlo, Consolas, monospace; }}\n\
+  .prompt {{ fill: #c9d1d9; font: 400 12px ui-monospace, 'SF Mono', Menlo, Consolas, monospace; }}\n\
+  .th {{ fill: #8b949e; font: 600 11px ui-monospace, 'SF Mono', Menlo, Consolas, monospace; letter-spacing: 0.4px; }}\n\
+  .lane {{ fill: #e6edf3; font: 600 13px ui-monospace, 'SF Mono', Menlo, Consolas, monospace; }}\n\
+  .model {{ fill: #8b949e; font: 400 11px ui-monospace, 'SF Mono', Menlo, Consolas, monospace; }}\n\
+  .num {{ fill: #e6edf3; font: 500 12px ui-monospace, 'SF Mono', Menlo, Consolas, monospace; }}\n\
+  .win {{ fill: #3fb950; font: 700 12px ui-monospace, 'SF Mono', Menlo, Consolas, monospace; }}\n\
+  .fail {{ fill: #f85149; font: 600 12px ui-monospace, 'SF Mono', Menlo, Consolas, monospace; }}\n\
+  .track {{ fill: #21262d; }}\n\
+  .divider {{ stroke: #21262d; stroke-width: 1; }}\n\
+  .verdict-box {{ fill: #0d1117; stroke: #30363d; stroke-width: 1; }}\n\
+  .verdict {{ fill: #c9d1d9; font: 500 12px ui-monospace, 'SF Mono', Menlo, Consolas, monospace; }}\n\
+  .footer {{ fill: #6e7681; font: 400 11px ui-monospace, 'SF Mono', Menlo, Consolas, monospace; }}\n\
+</style>\n\
+<rect class=\"bg\" width=\"{CARD_WIDTH:.0}\" height=\"{total_h:.0}\" rx=\"12\"/>\n\
+<rect class=\"card\" x=\"14\" y=\"14\" width=\"{:.0}\" height=\"{:.0}\" rx=\"10\"/>\n",
+        CARD_WIDTH - 28.0,
+        total_h - 28.0,
+    ));
+
+    // Header
+    out.push_str(&format!(
+        "<text class=\"title\" x=\"34\" y=\"46\"><tspan class=\"accent\">llmrace</tspan> benchmark</text>\n\
+<text class=\"meta\" x=\"{:.0}\" y=\"45\" text-anchor=\"end\">{}</text>\n\
+<text class=\"prompt\" x=\"34\" y=\"72\">Prompt: {}</text>\n\
+<line class=\"divider\" x1=\"34\" y1=\"88\" x2=\"{:.0}\" y2=\"88\"/>\n",
+        CARD_WIDTH - 34.0,
+        crate::util::xml_escape(&meta_line),
+        crate::util::xml_escape(&prompt_preview),
+        CARD_WIDTH - 34.0,
+    ));
+
+    // Column headers
+    let head_y = header_h + 12.0;
+    let cost_header = if any_cpp {
+        "$/PASS"
+    } else if any_cost {
+        "COST/RUN"
+    } else {
+        ""
+    };
+    let right_header = if any_podium {
+        "PODIUM"
+    } else if any_task {
+        "PASS"
+    } else {
+        "FAIL"
+    };
+    out.push_str(&format!(
+        "<text class=\"th\" x=\"34\" y=\"{head_y:.1}\">LANE</text>\n\
+<text class=\"th\" x=\"286\" y=\"{head_y:.1}\">GOODPUT (TOK/S)</text>\n\
+<text class=\"th\" x=\"564\" y=\"{head_y:.1}\" text-anchor=\"end\">TTFT</text>\n\
+<text class=\"th\" x=\"638\" y=\"{head_y:.1}\" text-anchor=\"end\">P95</text>\n\
+<text class=\"th\" x=\"728\" y=\"{head_y:.1}\" text-anchor=\"end\">{cost_header}</text>\n\
+<text class=\"th\" x=\"846\" y=\"{head_y:.1}\" text-anchor=\"end\">{right_header}</text>\n"
+    ));
+
+    // Lane rows
+    let start_y = header_h + table_head_h;
+    if shown.is_empty() {
+        out.push_str(&format!(
+            "<text class=\"meta\" x=\"34\" y=\"{:.1}\">No lanes recorded.</text>\n",
+            start_y + 22.0
+        ));
+    } else {
+        let medals = ["#1", "#2", "#3"];
+        for (i, s) in shown.iter().enumerate() {
+            let y = start_y + i as f64 * row_h;
+            let rank_badge = if s.successful() {
+                medals
+                    .get(i)
+                    .map(|m| (*m).to_string())
+                    .unwrap_or_else(|| format!("#{}", i + 1))
+            } else {
+                "ERR".to_string()
+            };
+            let base_name = lane_label(s, summaries);
+            let display_name = match &s.variant {
+                Some(v) => format!("{base_name} [{v}]"),
+                None => base_name,
+            };
+            let name_short = truncate_chars(&display_name, 26);
+            let model_short = truncate_chars(&s.model, 30);
+
+            if i > 0 {
+                out.push_str(&format!(
+                    "<line class=\"divider\" x1=\"34\" y1=\"{y:.1}\" x2=\"{:.0}\" y2=\"{y:.1}\"/>\n",
+                    CARD_WIDTH - 34.0
+                ));
+            }
+
+            let rank_cls = if !s.successful() {
+                "fail"
+            } else if i == 0 {
+                "win"
+            } else {
+                "meta"
+            };
+            out.push_str(&format!(
+                "<text class=\"{rank_cls}\" x=\"34\" y=\"{:.1}\">{rank_badge}</text>\n\
+<text class=\"lane\" x=\"64\" y=\"{:.1}\">{}</text>\n\
+<text class=\"model\" x=\"64\" y=\"{:.1}\">{}</text>\n",
+                y + 20.0,
+                y + 19.0,
+                crate::util::xml_escape(&name_short),
+                y + 34.0,
+                crate::util::xml_escape(&model_short),
+            ));
+
+            if s.successful() {
+                let goodput = finite_nonneg(s.goodput_tokens_per_sec());
+                let bar_max = 148.0;
+                let bar_w = ((goodput / max_goodput).clamp(0.0, 1.0) * bar_max).max(2.0);
+                let bar_fill = if i == 0 {
+                    "url(#bar-win)"
+                } else {
+                    "url(#bar-lane)"
+                };
+                let ttfb_str = fmt_ms(finite_nonneg(s.mean_ttfb_ms()));
+                let p95_str = format!("{:.0} ms", finite_nonneg(s.p95_total_ms()));
+                let cost_str = if any_cpp {
+                    match s.cost_per_pass_usd().filter(|v| v.is_finite() && *v >= 0.0) {
+                        Some(v) => crate::cost::format_usd(v),
+                        None => "\u{2014}".to_string(),
+                    }
+                } else if any_cost {
+                    match s.cost_per_run_usd().filter(|v| v.is_finite() && *v >= 0.0) {
+                        Some(v) => crate::cost::format_usd(v),
+                        None => "\u{2014}".to_string(),
+                    }
+                } else {
+                    String::new()
+                };
+                let right_str = if any_podium {
+                    find_podium_score(groups, s, summaries)
+                        .map(|score| format!("{score:.1}"))
+                        .unwrap_or_else(|| "\u{2014}".to_string())
+                } else if any_task {
+                    match s.task_pass() {
+                        Some((ok, n)) => format!("{ok}/{n}"),
+                        None => "\u{2014}".to_string(),
+                    }
+                } else {
+                    format!("{}/{}", s.failed_rounds(), s.measured_rounds())
+                };
+                let tps_cls = if i == 0 { "win" } else { "num" };
+
+                out.push_str(&format!(
+                    "<rect class=\"track\" x=\"286\" y=\"{:.1}\" width=\"{bar_max:.0}\" height=\"12\" rx=\"4\"/>\n\
+<rect fill=\"{bar_fill}\" x=\"286\" y=\"{:.1}\" width=\"{bar_w:.1}\" height=\"12\" rx=\"4\"/>\n\
+<text class=\"{tps_cls}\" x=\"444\" y=\"{:.1}\">{goodput:.1}</text>\n\
+<text class=\"num\" x=\"564\" y=\"{:.1}\" text-anchor=\"end\">{} ms</text>\n\
+<text class=\"num\" x=\"638\" y=\"{:.1}\" text-anchor=\"end\">{}</text>\n\
+<text class=\"num\" x=\"728\" y=\"{:.1}\" text-anchor=\"end\">{}</text>\n\
+<text class=\"{tps_cls}\" x=\"846\" y=\"{:.1}\" text-anchor=\"end\">{}</text>\n",
+                    y + 15.0,
+                    y + 15.0,
+                    y + 25.0,
+                    y + 25.0,
+                    crate::util::xml_escape(&ttfb_str),
+                    y + 25.0,
+                    crate::util::xml_escape(&p95_str),
+                    y + 25.0,
+                    crate::util::xml_escape(&cost_str),
+                    y + 25.0,
+                    crate::util::xml_escape(&right_str),
+                ));
+            } else {
+                let err_hint = s.error.as_deref().unwrap_or("all rounds failed");
+                let err_short = truncate_chars(err_hint, 52);
+                out.push_str(&format!(
+                    "<text class=\"fail\" x=\"286\" y=\"{:.1}\">FAILED \u{00b7} {}</text>\n",
+                    y + 25.0,
+                    crate::util::xml_escape(&err_short),
+                ));
+            }
+        }
+    }
+
+    let mut cursor_y = start_y + lanes_h;
+    if omitted > 0 {
+        out.push_str(&format!(
+            "<text class=\"meta\" x=\"34\" y=\"{:.1}\">+ {omitted} additional lane(s) omitted from card</text>\n",
+            cursor_y + 14.0
+        ));
+        cursor_y += omitted_h;
+    }
+
+    if let Some(v) = &verdict {
+        let box_y = cursor_y + 8.0;
+        out.push_str(&format!(
+            "<rect class=\"verdict-box\" x=\"34\" y=\"{box_y:.1}\" width=\"{:.0}\" height=\"28\" rx=\"6\"/>\n\
+<text class=\"verdict\" x=\"46\" y=\"{:.1}\">{}</text>\n",
+            CARD_WIDTH - 68.0,
+            box_y + 18.0,
+            crate::util::xml_escape(v),
+        ));
+        cursor_y += verdict_h;
+    } else {
+        cursor_y += verdict_h;
+    }
+
+    // Footer
+    let footer_y = cursor_y + 14.0;
+    out.push_str(&format!(
+        "<text class=\"footer\" x=\"34\" y=\"{footer_y:.1}\">generated with llmrace v{}</text>\n\
+<text class=\"footer\" x=\"{:.0}\" y=\"{footer_y:.1}\" text-anchor=\"end\">github.com/dfbustosus/llmrace</text>\n\
+</svg>\n",
+        env!("CARGO_PKG_VERSION"),
+        CARD_WIDTH - 34.0,
+    ));
+
+    out
+}
+
+/// Renders an HTML `<section>` containing inline SVG Pareto frontier scatter
+/// plots (Speed: TTFT vs Goodput, plus Value: `$/pass` vs Task Pass Rate when
+/// priced and graded). Returns an empty string when fewer than two successful
+/// lanes have finite metrics.
+pub(crate) fn pareto_section_html(summaries: &[LaneSummary]) -> String {
+    let ranked = rank(summaries);
+    let successful: Vec<&LaneSummary> = ranked
+        .into_iter()
+        .filter(|s| s.successful())
+        .take(MAX_PARETO_POINTS)
+        .collect();
+    if successful.len() < 2 {
+        return String::new();
+    }
+
+    let speed_points: Vec<ScatterPoint> = successful
+        .iter()
+        .filter_map(|s| {
+            let x = s.mean_ttfb_ms();
+            let y = s.goodput_tokens_per_sec();
+            if x.is_finite() && x >= 0.0 && y.is_finite() && y >= 0.0 {
+                Some(ScatterPoint {
+                    label: short_lane_label(s, summaries),
+                    x,
+                    y,
+                })
+            } else {
+                None
+            }
+        })
+        .collect();
+
+    let value_points: Vec<ScatterPoint> = successful
+        .iter()
+        .filter_map(|s| {
+            let x = s.cost_per_pass_usd()?;
+            let y = s.task_rate()? * 100.0;
+            if x.is_finite() && x >= 0.0 && y.is_finite() && y >= 0.0 {
+                Some(ScatterPoint {
+                    label: short_lane_label(s, summaries),
+                    x,
+                    y,
+                })
+            } else {
+                None
+            }
+        })
+        .collect();
+
+    if speed_points.len() < 2 && value_points.len() < 2 {
+        return String::new();
+    }
+
+    let mut html = String::from("<section><h2>Pareto frontier</h2>");
+    if speed_points.len() >= 2 {
+        html.push_str(&render_pareto_svg(
+            "Speed frontier: TTFT vs Goodput (top-left is faster)",
+            "TTFT (ms, lower is better)",
+            "Goodput (tok/s)",
+            &speed_points,
+            |v| format!("{v:.0} ms"),
+            |v| format!("{v:.0}"),
+        ));
+    }
+    if value_points.len() >= 2 {
+        html.push_str(&render_pareto_svg(
+            "Value frontier: $/pass vs Task Pass Rate (top-left is better)",
+            "Cost per passing answer (USD, lower is better)",
+            "Pass rate (%)",
+            &value_points,
+            crate::cost::format_usd,
+            |v| format!("{v:.0}%"),
+        ));
+    }
+    html.push_str("</section>");
+    html
+}
+
+#[derive(Debug, Clone)]
+struct ScatterPoint {
+    label: String,
+    x: f64,
+    y: f64,
+}
+
+/// Returns indices of Pareto-optimal points for minimizing `x` and maximizing `y`,
+/// sorted by ascending `x` then ascending `y`.
+fn pareto_frontier_indices(points: &[ScatterPoint]) -> Vec<usize> {
+    let mut frontier: Vec<usize> = (0..points.len())
+        .filter(|&i| {
+            let p = &points[i];
+            !points
+                .iter()
+                .enumerate()
+                .any(|(j, q)| j != i && q.x <= p.x && q.y >= p.y && (q.x < p.x || q.y > p.y))
+        })
+        .collect();
+    frontier.sort_by(|&a, &b| {
+        points[a]
+            .x
+            .total_cmp(&points[b].x)
+            .then_with(|| points[a].y.total_cmp(&points[b].y))
+    });
+    frontier
+}
+
+fn render_pareto_svg<Fx, Fy>(
+    title: &str,
+    x_label: &str,
+    y_label: &str,
+    points: &[ScatterPoint],
+    fmt_x: Fx,
+    fmt_y: Fy,
+) -> String
+where
+    Fx: Fn(f64) -> String,
+    Fy: Fn(f64) -> String,
+{
+    const W: f64 = 720.0;
+    const H: f64 = 250.0;
+    const PAD_L: f64 = 68.0;
+    const PAD_R: f64 = 32.0;
+    const PAD_T: f64 = 34.0;
+    const PAD_B: f64 = 44.0;
+    let plot_w = W - PAD_L - PAD_R;
+    let plot_h = H - PAD_T - PAD_B;
+
+    let (x_lo, x_hi) = padded_bounds(points.iter().map(|p| p.x));
+    let (y_lo, y_hi) = padded_bounds(points.iter().map(|p| p.y));
+
+    let map_x = |x: f64| PAD_L + ((x - x_lo) / (x_hi - x_lo)).clamp(0.0, 1.0) * plot_w;
+    let map_y = |y: f64| PAD_T + (1.0 - ((y - y_lo) / (y_hi - y_lo)).clamp(0.0, 1.0)) * plot_h;
+
+    let frontier = pareto_frontier_indices(points);
+    let mut is_frontier = vec![false; points.len()];
+    for &idx in &frontier {
+        if let Some(slot) = is_frontier.get_mut(idx) {
+            *slot = true;
+        }
+    }
+
+    let mut svg = format!(
+        "<svg viewBox='0 0 {W:.0} {H:.0}' style='margin-bottom:1rem'>\
+<text x='{PAD_L:.0}' y='20' style='fill:#e6edf3;font-weight:600;font-size:11px'>{}</text>\
+<line x1='{PAD_L:.0}' y1='{:.0}' x2='{:.0}' y2='{:.0}' stroke='#30363d'/>\
+<line x1='{PAD_L:.0}' y1='{PAD_T:.0}' x2='{PAD_L:.0}' y2='{:.0}' stroke='#30363d'/>\
+<text x='{:.1}' y='{:.1}' text-anchor='middle'>{}</text>\
+<text x='14' y='{:.1}' text-anchor='middle' transform='rotate(-90 14 {:.1})'>{}</text>\
+<text x='{PAD_L:.0}' y='{:.1}'>{}</text>\
+<text x='{:.0}' y='{:.1}' text-anchor='end'>{}</text>\
+<text x='{:.0}' y='{:.1}' text-anchor='end'>{}</text>\
+<text x='{:.0}' y='{:.1}' text-anchor='end'>{}</text>",
+        crate::util::xml_escape(title),
+        PAD_T + plot_h,
+        PAD_L + plot_w,
+        PAD_T + plot_h,
+        PAD_T + plot_h,
+        PAD_L + plot_w / 2.0,
+        H - 8.0,
+        crate::util::xml_escape(x_label),
+        PAD_T + plot_h / 2.0,
+        PAD_T + plot_h / 2.0,
+        crate::util::xml_escape(y_label),
+        PAD_T + plot_h + 14.0,
+        crate::util::xml_escape(&fmt_x(x_lo)),
+        PAD_L + plot_w,
+        PAD_T + plot_h + 14.0,
+        crate::util::xml_escape(&fmt_x(x_hi)),
+        PAD_L - 6.0,
+        PAD_T + 8.0,
+        crate::util::xml_escape(&fmt_y(y_hi)),
+        PAD_L - 6.0,
+        PAD_T + plot_h,
+        crate::util::xml_escape(&fmt_y(y_lo)),
+    );
+
+    if frontier.len() >= 2 {
+        let coords: Vec<String> = frontier
+            .iter()
+            .map(|&idx| format!("{:.1},{:.1}", map_x(points[idx].x), map_y(points[idx].y)))
+            .collect();
+        svg.push_str(&format!(
+            "<polyline fill='none' stroke='#3fb950' stroke-width='1.5' stroke-dasharray='4,3' points='{}'/>",
+            coords.join(" ")
+        ));
+    }
+
+    for (idx, p) in points.iter().enumerate() {
+        let cx = map_x(p.x);
+        let cy = map_y(p.y);
+        let optimal = is_frontier.get(idx).copied().unwrap_or(false);
+        let fill = if optimal { "#3fb950" } else { "#58a6ff" };
+        let radius = if optimal { 5 } else { 4 };
+        let anchor = if cx > PAD_L + plot_w * 0.72 {
+            "end"
+        } else {
+            "start"
+        };
+        let tx = if anchor == "end" { cx - 8.0 } else { cx + 8.0 };
+        let ty = (cy - 4.0).max(PAD_T + 10.0);
+        svg.push_str(&format!(
+            "<circle cx='{cx:.1}' cy='{cy:.1}' r='{radius}' fill='{fill}'/>\
+<text x='{tx:.1}' y='{ty:.1}' text-anchor='{anchor}' style='fill:#c9d1d9;font-size:10px'>{}</text>",
+            crate::util::xml_escape(&p.label),
+        ));
+    }
+
+    svg.push_str("</svg>");
+    svg
+}
+
+fn padded_bounds(values: impl Iterator<Item = f64>) -> (f64, f64) {
+    let mut lo = f64::INFINITY;
+    let mut hi = f64::NEG_INFINITY;
+    for v in values {
+        if v.is_finite() {
+            lo = lo.min(v);
+            hi = hi.max(v);
+        }
+    }
+    if !lo.is_finite() || !hi.is_finite() {
+        return (0.0, 1.0);
+    }
+    let span = (hi - lo).abs();
+    let pad = if span > 1e-9 {
+        span * 0.12
+    } else {
+        (hi.abs() * 0.15).max(1.0)
+    };
+    let min_v = (lo - pad).max(0.0);
+    let max_v = hi + pad;
+    if (max_v - min_v) <= 1e-12 {
+        (min_v, min_v + 1.0)
+    } else {
+        (min_v, max_v)
+    }
+}
+
+fn find_podium_score(
+    groups: &[(Option<String>, Vec<crate::score::Scored>)],
+    summary: &LaneSummary,
+    all: &[LaneSummary],
+) -> Option<f64> {
+    let label = lane_label(summary, all);
+    groups
+        .iter()
+        .filter(|(variant, _)| *variant == summary.variant)
+        .flat_map(|(_, lanes)| lanes.iter())
+        .find(|scored| scored.name == label)
+        .map(|scored| scored.score)
+        .filter(|score| score.is_finite())
+}
+
+fn short_lane_label(summary: &LaneSummary, summaries: &[LaneSummary]) -> String {
+    let base = lane_label(summary, summaries);
+    let combined = match &summary.variant {
+        Some(v) => format!("{base} [{v}]"),
+        None => base,
+    };
+    truncate_chars(&combined, 24)
+}
+
+fn finite_nonneg(v: f64) -> f64 {
+    if v.is_finite() && v > 0.0 {
+        v
+    } else {
+        0.0
+    }
+}
+
+fn truncate_chars(s: &str, max_chars: usize) -> String {
+    let mut chars = s.chars();
+    let taken: String = chars.by_ref().take(max_chars).collect();
+    if chars.next().is_some() {
+        format!("{taken}\u{2026}")
+    } else {
+        taken
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::bench::RunMetrics;
+
+    fn sample_lane(name: &str, model: &str, ttfb: f64, total: f64, tokens: u64) -> LaneSummary {
+        LaneSummary {
+            name: name.into(),
+            model: model.into(),
+            concurrency: 1,
+            runs: vec![
+                RunMetrics {
+                    ttfb_ms: ttfb,
+                    total_ms: total,
+                    tokens,
+                    ..RunMetrics::default()
+                },
+                RunMetrics {
+                    ttfb_ms: ttfb + 2.0,
+                    total_ms: total + 4.0,
+                    tokens,
+                    ..RunMetrics::default()
+                },
+            ],
+            ..LaneSummary::default()
+        }
+    }
+
+    #[test]
+    fn svg_card_renders_valid_escaped_svg_with_verdict_and_footer() {
+        let fast = sample_lane("fast<lane>", "model&1", 80.0, 200.0, 120);
+        let slow = sample_lane("slow\"lane\"", "model'2", 240.0, 600.0, 60);
+        let svg = svg_card(&[fast, slow], "prompt <script> & \x07bell", 2, 128, &[]);
+
+        assert!(svg.starts_with("<svg xmlns=\"http://www.w3.org/2000/svg\""));
+        assert!(svg.trim_end().ends_with("</svg>"));
+        assert!(svg.contains("fast&lt;lane&gt;"), "{svg}");
+        assert!(svg.contains("model&amp;1"), "{svg}");
+        assert!(svg.contains("slow&quot;lane&quot;"), "{svg}");
+        assert!(svg.contains("prompt &lt;script&gt; &amp; bell"), "{svg}");
+        assert!(!svg.contains("<script>"), "{svg}");
+        assert!(!svg.contains('\x07'), "{svg}");
+        assert!(svg.contains("Welch t-test:"), "{svg}");
+        assert!(svg.contains("github.com/dfbustosus/llmrace"), "{svg}");
+    }
+
+    #[test]
+    fn svg_card_handles_failed_and_empty_lanes_without_nan() {
+        let failed = LaneSummary {
+            name: "broken".into(),
+            model: "m".into(),
+            concurrency: 1,
+            error: Some("HTTP 503 <upstream>".into()),
+            ..LaneSummary::default()
+        };
+        let svg = svg_card(&[failed], "hi", 3, 64, &[]);
+        assert!(svg.contains("FAILED"), "{svg}");
+        assert!(svg.contains("HTTP 503 &lt;upstream&gt;"), "{svg}");
+        assert!(!svg.contains("NaN"), "{svg}");
+        assert!(!svg.contains("inf"), "{svg}");
+
+        let empty = svg_card(&[], "hi", 1, 32, &[]);
+        assert!(empty.contains("No lanes recorded."), "{empty}");
+    }
+
+    #[test]
+    fn pareto_frontier_identifies_non_dominated_lanes_and_renders_charts() {
+        let pts = vec![
+            ScatterPoint {
+                label: "fast-high".into(),
+                x: 100.0,
+                y: 200.0,
+            },
+            ScatterPoint {
+                label: "dominated".into(),
+                x: 150.0,
+                y: 120.0,
+            },
+            ScatterPoint {
+                label: "fastest-ttft".into(),
+                x: 50.0,
+                y: 110.0,
+            },
+        ];
+        let frontier = pareto_frontier_indices(&pts);
+        assert_eq!(frontier, vec![2, 0]);
+
+        let a = sample_lane("groq", "llama", 60.0, 260.0, 100);
+        let b = sample_lane("cerebras", "llama", 140.0, 240.0, 200);
+        let c = sample_lane("openai", "gpt-4o-mini", 220.0, 500.0, 90);
+        let html = pareto_section_html(&[a, b, c]);
+        assert!(html.contains("<h2>Pareto frontier</h2>"), "{html}");
+        assert!(html.contains("Speed frontier:"), "{html}");
+        assert!(html.contains("<polyline"), "{html}");
+        assert!(!html.contains("NaN"), "{html}");
+    }
+
+    #[test]
+    fn pareto_section_includes_value_frontier_when_priced_and_tasked() {
+        let mut book = crate::cost::PriceBook::new();
+        book.insert(
+            "cheap/m",
+            crate::cost::TokenRates {
+                input: 0.1,
+                output: 0.2,
+                cache_read: None,
+                cache_write: None,
+                cache_write_1h: None,
+            },
+        );
+        book.insert(
+            "pricey/m",
+            crate::cost::TokenRates {
+                input: 5.0,
+                output: 15.0,
+                cache_read: None,
+                cache_write: None,
+                cache_write_1h: None,
+            },
+        );
+        let cheap = LaneSummary {
+            name: "cheap".into(),
+            model: "m".into(),
+            concurrency: 1,
+            price_book: Some(book.clone()),
+            runs: vec![RunMetrics {
+                ttfb_ms: 100.0,
+                total_ms: 300.0,
+                tokens: 100,
+                prompt_tokens: 200,
+                task_ok: Some(true),
+                ..RunMetrics::default()
+            }],
+            ..LaneSummary::default()
+        };
+        let pricey = LaneSummary {
+            name: "pricey".into(),
+            model: "m".into(),
+            concurrency: 1,
+            price_book: Some(book),
+            runs: vec![RunMetrics {
+                ttfb_ms: 150.0,
+                total_ms: 400.0,
+                tokens: 100,
+                prompt_tokens: 200,
+                task_ok: Some(true),
+                ..RunMetrics::default()
+            }],
+            ..LaneSummary::default()
+        };
+        let html = pareto_section_html(&[cheap, pricey]);
+        assert!(html.contains("Speed frontier:"), "{html}");
+        assert!(html.contains("Value frontier:"), "{html}");
+    }
+}
