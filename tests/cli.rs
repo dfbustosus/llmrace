@@ -3467,3 +3467,129 @@ fn import_workload_and_context_tokens_sweep_work_end_to_end() {
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn html_inspector_litellm_export_and_zero_key_onboarding_work_end_to_end() {
+    let dir = unique_temp_dir("growth-pack");
+
+    // 1. Race with --html --json --record populates the Outputs & Judge Diff
+    //    inspector in HTML while keeping response_text strictly absent from JSON.
+    let out_md = dir.join("race.md");
+    let race = Command::new(env!("CARGO_BIN_EXE_llmrace"))
+        .current_dir(&dir)
+        .env("XDG_DATA_HOME", &dir)
+        .env("APPDATA", &dir)
+        .args([
+            "mock=mock-alpha",
+            "mock=mock-beta",
+            "--no-tui",
+            "-n",
+            "2",
+            "--warmup",
+            "0",
+            "--max-tokens",
+            "16",
+            "--html",
+            "--json",
+            "--record",
+            "--out",
+            out_md.to_str().expect("utf8"),
+        ])
+        .output()
+        .expect("spawn mock race with --html --record");
+    assert!(
+        race.status.success(),
+        "stderr={}",
+        String::from_utf8_lossy(&race.stderr)
+    );
+    let html = std::fs::read_to_string(dir.join("race.html")).expect("read race.html");
+    assert!(html.contains("<h2>Outputs &amp; Judge Diff</h2>"), "{html}");
+    assert!(html.contains("class='out-pre'"), "{html}");
+    assert!(!html.contains("<script>"), "{html}");
+    let json = std::fs::read_to_string(dir.join("race.json")).expect("read race.json");
+    assert!(!json.contains("response_text"), "{json}");
+
+    // 2. `--recommend --export litellm` prints valid LiteLLM YAML from recorded history
+    //    and supports atomic `--out <file>` writing.
+    let litellm_stdout = Command::new(env!("CARGO_BIN_EXE_llmrace"))
+        .current_dir(&dir)
+        .env("XDG_DATA_HOME", &dir)
+        .env("APPDATA", &dir)
+        .args(["--recommend", "--export", "litellm"])
+        .output()
+        .expect("spawn --recommend --export litellm");
+    assert!(
+        litellm_stdout.status.success(),
+        "stderr={}",
+        String::from_utf8_lossy(&litellm_stdout.stderr)
+    );
+    let yaml = String::from_utf8_lossy(&litellm_stdout.stdout);
+    assert!(yaml.contains("model_list:"), "{yaml}");
+    assert!(yaml.contains("model_name: \"llmrace-primary\""), "{yaml}");
+    assert!(yaml.contains("router_settings:"), "{yaml}");
+
+    let yaml_file = dir.join("litellm_config.yaml");
+    let litellm_file = Command::new(env!("CARGO_BIN_EXE_llmrace"))
+        .current_dir(&dir)
+        .env("XDG_DATA_HOME", &dir)
+        .env("APPDATA", &dir)
+        .args([
+            "--recommend",
+            "--export",
+            "litellm",
+            "--out",
+            yaml_file.to_str().expect("utf8"),
+        ])
+        .output()
+        .expect("spawn --recommend --export litellm --out");
+    assert!(
+        litellm_file.status.success(),
+        "stderr={}",
+        String::from_utf8_lossy(&litellm_file.stderr)
+    );
+    let written = std::fs::read_to_string(&yaml_file).expect("read litellm_config.yaml");
+    assert!(written.contains("model_list:"), "{written}");
+
+    // 3. Invalid `--export` usage fails loudly.
+    let bad_export = Command::new(env!("CARGO_BIN_EXE_llmrace"))
+        .current_dir(&dir)
+        .args(["--export", "litellm"])
+        .output()
+        .expect("spawn --export without --recommend");
+    assert!(!bad_export.status.success());
+
+    let bad_fmt = Command::new(env!("CARGO_BIN_EXE_llmrace"))
+        .current_dir(&dir)
+        .env("XDG_DATA_HOME", &dir)
+        .env("APPDATA", &dir)
+        .args(["--recommend", "--export", "unknown"])
+        .output()
+        .expect("spawn invalid --export format");
+    assert!(!bad_fmt.status.success());
+
+    // 4. Zero-key run surfaces friendly onboarding demo command.
+    let mut zero_cmd = Command::new(env!("CARGO_BIN_EXE_llmrace"));
+    zero_cmd.current_dir(&dir).arg("--no-tui");
+    for spec in llmrace::provider::ProviderSpec::registry() {
+        if let Some(env) = &spec.api_key_env {
+            zero_cmd.env_remove(env.as_ref());
+        }
+        for (_, env) in &spec.header_envs {
+            zero_cmd.env_remove(env);
+        }
+    }
+    let zero_out = zero_cmd.output().expect("spawn zero-key llmrace");
+    assert!(!zero_out.status.success());
+    let zero_err = String::from_utf8_lossy(&zero_out.stderr);
+    assert!(
+        zero_err.contains("no providers configured") || zero_err.contains("every provider failed"),
+        "{zero_err}"
+    );
+    assert!(
+        zero_err.contains("llmrace mock mock --preset coding --winner --card"),
+        "{zero_err}"
+    );
+    assert!(zero_err.contains("llmrace --doctor"), "{zero_err}");
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
