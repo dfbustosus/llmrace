@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- **Shareable SVG race cards & HTML Pareto frontier charts (`src/report/svg.rs`, `src/report/html.rs`, `src/race.rs`, `src/main.rs`)**:
+  - Added `report::svg_card`, `report::svg_card_with_sampling`, `RaceOutcome::svg_card`, and CLI `--card` (plus auto-detection on `--out *.svg`) rendering a standalone, XML-1.0-escaped dark-theme SVG benchmark card with proportional goodput bars, TTFT/p95/cost/`$/pass`, podium scores, and the Welch significance verdict
+  - Added inline SVG **Pareto frontier** scatter plots to `race.html` (**TTFT vs Goodput**, plus **`$/pass` vs Task Pass Rate** when priced and graded) highlighting non-dominated frontier models with zero external JS/CDN dependencies
+- **Built-in `sglang` and `mlx` local inference providers (`src/provider/spec.rs`)**:
+  - Added opt-in `ProviderSpec::sglang()` (`http://localhost:30000/v1/chat/completions`) and `ProviderSpec::mlx()` (`http://localhost:8080/v1/chat/completions`) to `ProviderSpec::registry()`, automatically wired into `--list`, `--models`, `--doctor`, and `--mcp`
+- **Documentation site & roadmap (`README.md`, `ROADMAP.md`, `docs/book.toml`, `docs/guide/`, `.github/workflows/docs.yml`)**:
+  - Streamlined `README.md` into a high-conversion landing page with updated 2026 peer comparison, moved deep guides into an mdBook documentation site with automated GitHub Pages deployment, added `ROADMAP.md`, refreshed `docs/launch/launch-kit.md`, and fixed stale paths in `CONTRIBUTING.md`
+
 ## [1.51.0] - 2026-11-30
 
 Declarative multi-metric SLO gates (`--slo`, `[profiles.<name>.slo]`), split-job CI `--compare --gate`, family-grouped Prometheus/OpenMetrics parity, live TUI leader sorting & hardening, cancel-safe structured JSON MCP, and an expanded Criterion benchmark suite.
