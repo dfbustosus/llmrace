@@ -19,8 +19,8 @@ Any MCP-capable agent (Claude Code, Cursor, Windsurf, VS Code, or your own frame
 
 | Tool | Purpose |
 |------|---------|
-| `llmrace_race` | Race providers (`providers`, prompt/workload, `runs`, `winner`, optional `slo`, `judge`/`rubric`, `reasoning_effort`, `prompt_cache`, `rps`/`arrival`, `format: "markdown" \| "json"` returning standalone JSON + `structuredContent`) |
-| `llmrace_gate` | Run a race against a committed baseline path and/or declarative `slo` (`require_significance`, `fail_on_inconclusive`, `format: "markdown" \| "json"`; sets `isError: true` when the gate or SLO fails) |
+| `llmrace_race` | Race providers (`providers`, prompt/`workload`/`preset`, `runs`, `winner`, optional `slo`, `judge`/`rubric`, `reasoning_effort`, `prompt_cache`, `rps`/`arrival`, `format: "markdown" \| "json"` returning standalone JSON + `structuredContent`) |
+| `llmrace_gate` | Run a race against a committed baseline path and/or declarative `slo` (`preset`/`workload`, `require_significance`, `fail_on_inconclusive`, `format: "markdown" \| "json"`; sets `isError: true` when the gate or SLO fails) |
 | `llmrace_doctor` | Report which providers are configured and reachable — never exposes secret values |
 | `llmrace_list` | Inspect the built-in provider registry |
 
