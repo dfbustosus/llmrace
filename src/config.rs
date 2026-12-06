@@ -147,6 +147,10 @@ pub struct Profile {
     /// Path to a shared JSONL workload file.
     #[serde(default)]
     pub workload: Option<String>,
+    /// Curated built-in benchmark preset (`coding`, `reasoning`, `tool-use`,
+    /// `json-strict`, `rag-cache`). Mutually exclusive with `workload`.
+    #[serde(default)]
+    pub preset: Option<String>,
     /// Built-in tool task name (`weather`, `math`, `lookup`).
     #[serde(default)]
     pub tools: Option<String>,
@@ -539,6 +543,23 @@ fn validate_profile(
         if workload.trim().is_empty() || workload.contains('\0') {
             return Err(Error::Config(format!(
                 "profile '{name}': workload path must be non-empty and contain no NUL bytes"
+            )));
+        }
+    }
+    if let Some(preset) = &p.preset {
+        if p.workload.is_some() {
+            return Err(Error::Config(format!(
+                "profile '{name}': preset and workload are mutually exclusive"
+            )));
+        }
+        if crate::presets::find(preset).is_none() {
+            let names = crate::presets::list()
+                .iter()
+                .map(|info| info.id)
+                .collect::<Vec<_>>()
+                .join(", ");
+            return Err(Error::Config(format!(
+                "profile '{name}': unknown preset '{preset}' (available: {names})"
             )));
         }
     }
@@ -1279,6 +1300,32 @@ mod tests {
             assert!(
                 Config::from_toml_str(bad_toml).is_err(),
                 "must reject invalid slo:\n{bad_toml}"
+            );
+        }
+    }
+
+    #[test]
+    fn profile_validation_checks_preset_and_workload_conflict() {
+        let ok = Config::from_toml_str(
+            r#"
+            [profiles.quick]
+            providers = ["mock"]
+            preset = "coding"
+            "#,
+        )
+        .unwrap();
+        assert_eq!(
+            ok.profile("quick").unwrap().preset.as_deref(),
+            Some("coding")
+        );
+
+        for bad in [
+            "[profiles.p]\npreset = \"does-not-exist\"\n",
+            "[profiles.p]\npreset = \"coding\"\nworkload = \"tasks.jsonl\"\n",
+        ] {
+            assert!(
+                Config::from_toml_str(bad).is_err(),
+                "must reject invalid preset config:\n{bad}"
             );
         }
     }
