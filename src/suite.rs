@@ -55,6 +55,10 @@ pub struct SuiteEntry {
     /// by every lane. When set, this replaces `prompt` and `prompt_file`.
     #[serde(default)]
     pub workload: Option<String>,
+    /// Curated built-in benchmark preset (`coding`, `reasoning`, `tool-use`,
+    /// `json-strict`, `rag-cache`). Mutually exclusive with `workload`.
+    #[serde(default)]
+    pub preset: Option<String>,
     /// Prompt-variant sweep spec (e.g. `"short,json"`).
     #[serde(default)]
     pub sweep: Option<String>,
@@ -110,6 +114,25 @@ fn validate(file: SuiteFile) -> Result<SuiteFile> {
                 "suite '{}': warmup + runs overflows",
                 entry.name
             )));
+        }
+        if entry.workload.is_some() && entry.preset.is_some() {
+            return Err(Error::Config(format!(
+                "suite '{}': preset and workload are mutually exclusive",
+                entry.name
+            )));
+        }
+        if let Some(preset) = &entry.preset {
+            if crate::presets::find(preset).is_none() {
+                let names = crate::presets::list()
+                    .iter()
+                    .map(|info| info.id)
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                return Err(Error::Config(format!(
+                    "suite '{}': unknown preset '{preset}' (available: {names})",
+                    entry.name
+                )));
+            }
         }
     }
     Ok(file)
@@ -247,6 +270,7 @@ mod tests {
                 prompt: None,
                 prompt_file: None,
                 workload: None,
+                preset: None,
                 sweep: None,
                 tools: false,
                 tool_task: None,
