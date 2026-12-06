@@ -30,6 +30,7 @@ llmrace openai groq -n 10 --warmup 2 \
 
 - **JUnit (`--junit` → `race.xml`):** emits one `<testcase>` per checked prompt, so GitHub (`dorny/test-reporter`), GitLab, and Buildkite highlight the exact failing prompt as a failed test.
 - **SARIF 2.1.0 (`--sarif` → `race.sarif`):** upload with `github/codeql-action/upload-sarif` to surface regressions, request mismatches, dead lanes, and SLO breaches as code-scanning alerts on the PR.
+- **Sticky GitHub PR Comments (`--pr-comment <FILE>` or `-`):** renders compact GitHub-flavored Markdown prefixed with `<!-- llmrace-pr-comment -->` (status header, ranked table, Welch verdict, auto-expanded `<details open>` for failing regressions/SLO breaches, and attribution footer) ready for sticky PR comment updates in CI.
 
 Copy-paste workflow: [`docs/example-latency-gate.yml`](https://github.com/dfbustosus/llmrace/blob/main/docs/example-latency-gate.yml).
 
