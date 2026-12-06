@@ -36,7 +36,7 @@ llmrace openai groq --out race.md --json --csv --html --card --junit --sarif
 - **`race.md`** — Ranked Markdown table with mean ± 95% CI, p95, TTFT, tok/s, pass rate, cost, `$/pass`, and Welch significance verdict.
 - **`race.json`** — Machine-readable report validated against [`docs/schema.json`](https://github.com/dfbustosus/llmrace/blob/main/docs/schema.json) (`llmrace --schema`).
 - **`race.csv`** — Per-run rows for spreadsheets and notebooks.
-- **`race.html`** — Self-contained dark-theme HTML page with podium, ranked table, inline SVG **Pareto frontier** scatter plots (TTFT vs Goodput, and `$/pass` vs Task Pass Rate when priced & graded), and per-run latency bars (zero external assets).
+- **`race.html`** — Self-contained dark-theme HTML page with podium, ranked table, inline SVG **Pareto frontier** scatter plots (TTFT vs Goodput, and `$/pass` vs Task Pass Rate when priced & graded), pure-CSS interactive side-by-side **Outputs & Judge Diff** inspector (with `All` / `Failed only` / `Passed only` toggles, zero JavaScript), and per-run latency bars (zero external assets).
 - **`race.svg` (`--card` or `--out race.svg`)** — Standalone dark-theme shareable SVG race card with podium, proportional goodput bars, TTFT/p95/cost/`$/pass`, and Welch significance banner.
 - **`race.xml` (`--junit`)** — Per-prompt `<testcase>` and `<testsuite name="slo">` XML for CI test reporters.
 - **`race.sarif` (`--sarif`)** — SARIF 2.1.0 alerts for GitHub Code Scanning.
