@@ -9,6 +9,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **Long-context prefill & cache scaling sweeps (`src/context.rs`, `src/main.rs`)**:
+  - Added `llmrace::context` (`parse_sizes`, `format_size_label`, `build_prompt`, `build_variants`, capped at `256_000` tokens / `16` levels) and CLI `--context-tokens <SIZES>` (e.g. `1k,4k,16k`), running deterministic synthetic context prompts as named variants (`ctx-1k`, `ctx-4k`, `ctx-16k`) compatible with `--prompt-cache`, `--warmup-mode probe`, HTML/SVG/PR-comment reports, and `--baseline` gates
+- **External eval workload importers (`src/import.rs`, `src/modes.rs`, `src/main.rs`)**:
+  - Added zero-dependency `llmrace::import` (`ImportFormat`, `import_str`, `import_file`, `to_jsonl`) and CLI `--import-workload <FILE>` / `--import-format <auto|promptfoo|openai-evals|huggingface>` converting Promptfoo (YAML/JSON), OpenAI Evals (JSONL), and HuggingFace Datasets (JSONL) into validated `llmrace` JSONL workloads
+- **Multi-channel installers (`install.sh`, `install.ps1`, `flake.nix`)**:
+  - Added SHA-256-verified POSIX shell and Windows PowerShell installers plus a Nix `flake.nix` (`nix run github:dfbustosus/llmrace`), excluded from crates.io tarballs
 - **Typed Python SDK & `pytest` gate helper (`python/llmrace/`, `python/make_wheel.py`, `tests/contracts.py`)**:
   - Added zero-dependency PEP 561 typed Python API (`llmrace.race()`, `llmrace.gate()`, `llmrace.assert_gate_passes()`, `llmrace.doctor()`, `llmrace.presets()`, `llmrace.providers()`, and dataclasses `RaceResult`, `LaneResult`, `SloBreach`, `DoctorCheck`, `LlmRaceError`) bundled directly into every PyPI wheel alongside `uvx llmrace`
 - **`npx llmrace` npm wrapper & MCP Registry manifest (`npm/`, `server.json`, `.github/workflows/release.yml`)**:
