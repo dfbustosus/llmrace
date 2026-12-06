@@ -1473,6 +1473,16 @@ fn list_json_and_doctor_json_cover_ollama_native_sambanova_and_vllm() {
     assert!(vllm["api_key_env"].is_null());
     assert_eq!(vllm["default_model"], "default");
 
+    let sglang = find("sglang");
+    assert_eq!(sglang["opt_in"], true);
+    assert!(sglang["api_key_env"].is_null());
+    assert_eq!(sglang["default_model"], "default");
+
+    let mlx = find("mlx");
+    assert_eq!(mlx["opt_in"], true);
+    assert!(mlx["api_key_env"].is_null());
+    assert_eq!(mlx["default_model"], "default_model");
+
     let doctor = Command::new(env!("CARGO_BIN_EXE_llmrace"))
         .args(["--doctor", "--json"])
         .env_remove("OPENAI_API_KEY")
@@ -1514,6 +1524,14 @@ fn list_json_and_doctor_json_cover_ollama_native_sambanova_and_vllm() {
     assert!(
         names.contains(&"vllm"),
         "doctor should check local vllm daemon: {names:?}"
+    );
+    assert!(
+        names.contains(&"sglang"),
+        "doctor should check local sglang daemon: {names:?}"
+    );
+    assert!(
+        names.contains(&"mlx"),
+        "doctor should check local mlx daemon: {names:?}"
     );
 }
 
@@ -3145,6 +3163,80 @@ fn split_job_compare_gate_emits_artifacts_and_rejects_invalid_invocations() {
             String::from_utf8_lossy(&out.stderr)
         );
     }
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn card_flag_and_svg_extension_write_valid_svg_and_html_includes_pareto() {
+    let dir = unique_temp_dir("svg-card-pareto");
+
+    // 1. `--card` + `--html` + `--winner` alongside default markdown output
+    let out_md = dir.join("race.md");
+    let run = Command::new(env!("CARGO_BIN_EXE_llmrace"))
+        .current_dir(&dir)
+        .args([
+            "mock",
+            "mock",
+            "--no-tui",
+            "-n",
+            "2",
+            "--warmup",
+            "0",
+            "--winner",
+            "--card",
+            "--html",
+            "--out",
+            out_md.to_str().expect("utf8 path"),
+        ])
+        .output()
+        .expect("spawn llmrace --card --html");
+    assert!(
+        run.status.success(),
+        "stderr={}",
+        String::from_utf8_lossy(&run.stderr)
+    );
+
+    let svg_path = dir.join("race.svg");
+    let svg = std::fs::read_to_string(&svg_path).expect("read sibling race.svg");
+    assert!(svg.starts_with("<svg xmlns=\"http://www.w3.org/2000/svg\""));
+    assert!(svg.trim_end().ends_with("</svg>"));
+    assert!(svg.contains("github.com/dfbustosus/llmrace"), "{svg}");
+    assert!(!svg.contains("NaN"), "{svg}");
+
+    let html_path = dir.join("race.html");
+    let html = std::fs::read_to_string(&html_path).expect("read sibling race.html");
+    assert!(html.contains("<h2>Pareto frontier</h2>"), "{html}");
+    assert!(html.contains("Speed frontier:"), "{html}");
+    assert!(!html.contains("NaN"), "{html}");
+
+    // 2. `--out custom.svg` auto-enables SVG card output and writes sibling markdown
+    let direct_svg = dir.join("custom.svg");
+    let run2 = Command::new(env!("CARGO_BIN_EXE_llmrace"))
+        .current_dir(&dir)
+        .args([
+            "mock",
+            "--no-tui",
+            "-n",
+            "1",
+            "--warmup",
+            "0",
+            "--out",
+            direct_svg.to_str().expect("utf8 path"),
+        ])
+        .output()
+        .expect("spawn llmrace --out custom.svg");
+    assert!(
+        run2.status.success(),
+        "stderr={}",
+        String::from_utf8_lossy(&run2.stderr)
+    );
+    let direct_body = std::fs::read_to_string(&direct_svg).expect("read custom.svg");
+    assert!(direct_body.starts_with("<svg xmlns=\"http://www.w3.org/2000/svg\""));
+    assert!(
+        dir.join("custom.md").exists(),
+        "sibling markdown report should be written alongside --out custom.svg"
+    );
 
     let _ = std::fs::remove_dir_all(&dir);
 }
