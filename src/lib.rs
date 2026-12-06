@@ -15,6 +15,7 @@
 //! - [`judge`]: LLM-as-judge rubric grading engine
 //! - [`merge`]: cross-region merging of distributed probe reports
 //! - [`notify`]: alert webhooks and desktop notifications
+//! - [`presets`]: curated, versioned built-in benchmark workloads (`--preset`)
 //! - [`prom`]: Prometheus text-format rendering and pushgateway export
 //! - [`provider`]: provider registry, wire protocols, streaming plumbing
 //! - [`race`]: a high-level multi-provider race for library callers
@@ -81,6 +82,7 @@ pub mod history;
 pub mod judge;
 pub mod merge;
 pub mod notify;
+pub mod presets;
 pub mod prom;
 pub mod provider;
 pub mod race;
