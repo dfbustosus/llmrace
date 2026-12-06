@@ -19,6 +19,7 @@ exclude = [
   "docs/demo-mcp.gif",
   "docs/demo-mcp.tape",
   "docs/social-preview.png",
+  "docs/sample-card.svg",
   "docs/launch/**",
   "docs/book.toml",
   "docs/guide/**",
