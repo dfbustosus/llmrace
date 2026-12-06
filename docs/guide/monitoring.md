@@ -15,6 +15,10 @@ llmrace --trend --days 7 groq
 llmrace --recommend
 llmrace --recommend --json
 
+# Export ranked history directly into a LiteLLM proxy router config
+# (ranks by task pass rate -> reliability -> goodput -> latency; references os.environ/<VAR>, never raw keys)
+llmrace --recommend --export litellm --out litellm_config.yaml
+
 # Self-contained dark-theme static HTML trend dashboard (zero JS/external assets)
 llmrace --dashboard --out site/index.html
 ```
