@@ -655,10 +655,44 @@ class ConsumerContracts(unittest.TestCase):
             result = subprocess.run([*command, "--version"], env=self.env, capture_output=True, text=True, encoding="utf-8", timeout=10)
             self.assertEqual(result.returncode, 0, result.stderr)
             self.assertEqual(result.stdout.strip(), f"llmrace {version}")
+
+        # Verify typed Python wrapper API and pytest gate helper inside the installed wheel.
+        py_api_check = (
+            "import llmrace\n"
+            "presets = llmrace.presets()\n"
+            "assert any(p['id'] == 'coding' for p in presets), presets\n"
+            "res = llmrace.race(['mock', 'mock'], preset='coding', runs=2, warmup=0, winner=True)\n"
+            "assert res.ok and res.winner is not None and len(res.lanes) == 2\n"
+            "llmrace.assert_gate_passes(res)\n"
+            "bad = llmrace.gate(['mock'], slo={'min_goodput_tps': 9999999}, runs=1, warmup=0)\n"
+            "assert bad.gate_failed and len(bad.slo_breaches) == 1\n"
+            "try:\n"
+            "    llmrace.assert_gate_passes(bad)\n"
+            "    raise SystemExit('expected AssertionError')\n"
+            "except AssertionError as exc:\n"
+            "    assert 'SLO breaches' in str(exc), str(exc)\n"
+        )
+        api_run = subprocess.run([str(python), "-c", py_api_check],
+                                 env=self.env, capture_output=True, text=True, encoding="utf-8", timeout=30)
+        self.assertEqual(api_run.returncode, 0, api_run.stderr)
+
+        # Verify npm package assembly, SHA-256 verification, and manifests.
+        npm_spec = importlib.util.spec_from_file_location("make_packages", ROOT / "npm" / "make_packages.py")
+        npm_module = importlib.util.module_from_spec(npm_spec)
+        npm_spec.loader.exec_module(npm_module)
+        npm_out = self.root / "npm-dist"
+        built_npm = npm_module.build_all(version, str(self.root), str(npm_out))
+        self.assertGreaterEqual(len(built_npm), 2)
+        root_pkg = json.loads((npm_out / "llmrace" / "package.json").read_text(encoding="utf-8"))
+        self.assertEqual(root_pkg["version"], version)
+        self.assertTrue(root_pkg["optionalDependencies"])
+
         with archive.open("ab") as fh:
             fh.write(b"corruption")
         with self.assertRaises(SystemExit):
             wheel_module.build(version, str(archive), str(self.root / "bad-dist"))
+        with self.assertRaises(SystemExit):
+            npm_module.build_all(version, str(self.root), str(self.root / "bad-npm"))
 
         musl_dir = self.root / "musl-archives"
         musl_dir.mkdir()
