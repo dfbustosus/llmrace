@@ -1,0 +1,25 @@
+[book]
+title = "llmrace"
+authors = ["dfbustosus"]
+description = "Race LLM providers head-to-head: latency, TTFT, tokens/s, cost, and a statistically sound CI gate that names the prompt."
+language = "en"
+src = "guide"
+
+[build]
+build-dir = "book"
+create-missing = false
+
+[output.html]
+default-theme = "navy"
+preferred-dark-theme = "navy"
+git-repository-url = "https://github.com/dfbustosus/llmrace"
+edit-url-template = "https://github.com/dfbustosus/llmrace/edit/main/docs/{path}"
+site-url = "/llmrace/"
+
+[output.html.search]
+enable = true
+limit-results = 30
+use-boolean-and = true
+boost-title = 2
+boost-hierarchy = 1
+boost-paragraph = 1
