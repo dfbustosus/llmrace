@@ -3240,3 +3240,130 @@ fn card_flag_and_svg_extension_write_valid_svg_and_html_includes_pareto() {
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn presets_list_run_and_pr_comment_output_work_end_to_end() {
+    let dir = unique_temp_dir("presets-and-pr-comment");
+
+    // 1. `--list-presets --json` exposes all five built-in presets.
+    let list = Command::new(env!("CARGO_BIN_EXE_llmrace"))
+        .args(["--list-presets", "--json"])
+        .output()
+        .expect("spawn llmrace --list-presets --json");
+    assert!(
+        list.status.success(),
+        "stderr={}",
+        String::from_utf8_lossy(&list.stderr)
+    );
+    let arr: serde_json::Value = serde_json::from_slice(&list.stdout).expect("valid preset json");
+    let ids: Vec<&str> = arr
+        .as_array()
+        .expect("array")
+        .iter()
+        .map(|entry| entry["id"].as_str().expect("id"))
+        .collect();
+    assert_eq!(
+        ids,
+        vec![
+            "coding",
+            "reasoning",
+            "tool-use",
+            "json-strict",
+            "rag-cache"
+        ]
+    );
+
+    // 2. `--preset coding` runs end-to-end and writes a sticky PR comment + JSON.
+    let comment_path = dir.join("pr-comment.md");
+    let out_md = dir.join("preset-race.md");
+    let run = Command::new(env!("CARGO_BIN_EXE_llmrace"))
+        .current_dir(&dir)
+        .args([
+            "mock",
+            "mock",
+            "--no-tui",
+            "--preset",
+            "coding",
+            "-n",
+            "2",
+            "--warmup",
+            "0",
+            "--winner",
+            "--json",
+            "--pr-comment",
+            comment_path.to_str().expect("utf8 path"),
+            "--out",
+            out_md.to_str().expect("utf8 path"),
+        ])
+        .output()
+        .expect("spawn llmrace --preset coding --pr-comment");
+    assert!(
+        run.status.success(),
+        "stderr={}",
+        String::from_utf8_lossy(&run.stderr)
+    );
+    let comment = std::fs::read_to_string(&comment_path).expect("read pr-comment.md");
+    assert!(comment.starts_with("<!-- llmrace-pr-comment -->"));
+    assert!(
+        comment.contains("### \u{2705} llmrace race passed"),
+        "{comment}"
+    );
+    assert!(comment
+        .contains("Powered by <a href=\"https://github.com/dfbustosus/llmrace\">llmrace</a>"));
+
+    let json_text =
+        std::fs::read_to_string(dir.join("preset-race.json")).expect("read preset-race.json");
+    assert!(json_text.contains("coding-v1-sql-cte"), "{json_text}");
+
+    // 3. `--pr-comment -` with a failing SLO prints the failed marker + SLO details to stdout.
+    let fail = Command::new(env!("CARGO_BIN_EXE_llmrace"))
+        .current_dir(&dir)
+        .args([
+            "mock",
+            "--no-tui",
+            "-n",
+            "1",
+            "--warmup",
+            "0",
+            "--slo",
+            "min_goodput_tps=9999999",
+            "--pr-comment",
+            "-",
+            "--out",
+            dir.join("slo-fail.md").to_str().expect("utf8 path"),
+        ])
+        .output()
+        .expect("spawn llmrace --pr-comment - --slo");
+    assert!(!fail.status.success(), "strict SLO should exit non-zero");
+    let stdout = String::from_utf8_lossy(&fail.stdout);
+    assert!(stdout.contains("<!-- llmrace-pr-comment -->"), "{stdout}");
+    assert!(
+        stdout.contains("### \u{274c} llmrace gate failed"),
+        "{stdout}"
+    );
+    assert!(stdout.contains("SLO breaches (1)"), "{stdout}");
+
+    // 4. Reject unknown preset and `--preset` combined with `--workload`.
+    let bad_preset = Command::new(env!("CARGO_BIN_EXE_llmrace"))
+        .current_dir(&dir)
+        .args(["mock", "--no-tui", "--preset", "unknown-pack"])
+        .output()
+        .expect("spawn unknown preset");
+    assert!(!bad_preset.status.success());
+
+    let conflict = Command::new(env!("CARGO_BIN_EXE_llmrace"))
+        .current_dir(&dir)
+        .args([
+            "mock",
+            "--no-tui",
+            "--preset",
+            "coding",
+            "--workload",
+            "examples/workloads/short-answer.jsonl",
+        ])
+        .output()
+        .expect("spawn preset + workload conflict");
+    assert!(!conflict.status.success());
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
