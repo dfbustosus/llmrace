@@ -1,8 +1,18 @@
-# MCP Server & Rust Library API
+# MCP Server, Python SDK & Rust Library API
 
 ## MCP Server (`llmrace --mcp`)
 
-Any MCP-capable agent (Claude Code, Cursor, Windsurf, VS Code, or your own framework) can race providers, run baseline/SLO gates, and inspect configured providers as native tool calls:
+Any MCP-capable agent (Claude Code, Cursor, Windsurf, VS Code, or your own framework) can race providers, run baseline/SLO gates, and inspect configured providers as native tool calls. Registry metadata lives in [`server.json`](https://github.com/dfbustosus/llmrace/blob/main/server.json).
+
+### Quick Editor Setup
+
+**Claude Code:**
+
+```bash
+claude mcp add llmrace -- llmrace --mcp
+```
+
+**Cursor / Windsurf / Claude Desktop (`mcpServers`):**
 
 ```json
 {
@@ -10,6 +20,20 @@ Any MCP-capable agent (Claude Code, Cursor, Windsurf, VS Code, or your own frame
     "llmrace": {
       "command": "llmrace",
       "args": ["--mcp"]
+    }
+  }
+}
+```
+
+**VS Code (`.vscode/mcp.json`):**
+
+```json
+{
+  "servers": {
+    "llmrace": {
+      "type": "stdio",
+      "command": "uvx",
+      "args": ["llmrace", "--mcp"]
     }
   }
 }
@@ -26,6 +50,27 @@ Any MCP-capable agent (Claude Code, Cursor, Windsurf, VS Code, or your own frame
 
 - **Cancel-safe:** In-flight races honor JSON-RPC `notifications/cancelled` via a dedicated stdin reader task and abort promptly without losing queued frames.
 - **Offline testing:** Pass `"providers": ["mock", "mock"]` to run end-to-end agent tool calls with zero API keys.
+
+---
+
+## Python SDK & `pytest` Helper (`pip install llmrace`)
+
+Every PyPI wheel includes a zero-dependency typed Python wrapper (`py.typed`) calling the bundled static binary cleanly in a temporary directory:
+
+```python
+import llmrace
+
+def test_llm_slo_gate():
+    result = llmrace.gate(
+        ["openai", "groq"],
+        preset="coding",
+        runs=5,
+        slo={"max_ttfb_p95_ms": 1500, "max_error_rate": 0.01},
+    )
+    llmrace.assert_gate_passes(result)
+```
+
+Available exports: `race()`, `gate()`, `assert_gate_passes()`, `doctor()`, `presets()`, `providers()`, `RaceResult`, `LaneResult`, `SloBreach`, `DoctorCheck`, and `LlmRaceError`.
 
 ---
 
