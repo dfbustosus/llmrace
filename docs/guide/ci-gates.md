@@ -32,6 +32,16 @@ llmrace openai groq -n 10 --warmup 2 \
 - **SARIF 2.1.0 (`--sarif` → `race.sarif`):** upload with `github/codeql-action/upload-sarif` to surface regressions, request mismatches, dead lanes, and SLO breaches as code-scanning alerts on the PR.
 - **Sticky GitHub PR Comments (`--pr-comment <FILE>` or `-`):** renders compact GitHub-flavored Markdown prefixed with `<!-- llmrace-pr-comment -->` (status header, ranked table, Welch verdict, auto-expanded `<details open>` for failing regressions/SLO breaches, and attribution footer) ready for sticky PR comment updates in CI.
 
+Use the official [`dfbustosus/llmrace-action@v1`](https://github.com/dfbustosus/llmrace-action) action to install a SHA-256-verified release binary in ~2 seconds and upsert sticky PR comments automatically:
+
+```yaml
+- uses: dfbustosus/llmrace-action@v1
+  with:
+    providers: "openai groq"
+    args: "--preset coding --baseline baseline/llmrace-report.json --max-regression 15 --require-significance"
+    post-comment: "true"
+```
+
 Copy-paste workflow: [`docs/example-latency-gate.yml`](https://github.com/dfbustosus/llmrace/blob/main/docs/example-latency-gate.yml).
 
 ---
