@@ -148,6 +148,11 @@ pub fn html_report_with_sampling(
         body.push_str("</ul></section>");
     }
 
+    let pareto = super::svg::pareto_section_html(summaries);
+    if !pareto.is_empty() {
+        body.push_str(&pareto);
+    }
+
     let lanes: Vec<&LaneSummary> = summaries.iter().filter(|s| s.successful()).collect();
     if !lanes.is_empty() {
         body.push_str("<section><h2>Per-run latency</h2>");
