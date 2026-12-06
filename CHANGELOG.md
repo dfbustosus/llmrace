@@ -9,6 +9,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **Curated built-in benchmark presets (`src/presets.rs`, `src/config.rs`, `src/suite.rs`, `src/race.rs`, `src/main.rs`, `src/modes.rs`, `src/mcp.rs`)**:
+  - Added `llmrace::presets` (`PresetInfo`, `list`, `find`, `load`) with five deterministic, versioned built-in workloads (`coding`, `reasoning`, `tool-use`, `json-strict`, `rag-cache`) validated through `workload::parse` for identical `request_sha256` and `--baseline` gate behavior
+  - Wired CLI `--preset <NAME>` (mutually exclusive with `--workload` / `--prompt-file`) and `--list-presets [--json]`, `Profile::preset`, `SuiteEntry::preset`, `Race::preset()`, and MCP `"preset"` on `llmrace_race` / `llmrace_gate`
+- **Sticky GitHub PR comment renderer (`src/report/pr_comment.rs`, `src/race.rs`, `src/run/reports.rs`, `src/main.rs`)**:
+  - Added `report::PR_COMMENT_MARKER`, `report::PrCommentOptions`, `report::pr_comment_markdown`, `RaceOutcome::pr_comment`, and CLI `--pr-comment <FILE|->` emitting compact GitHub-flavored Markdown with pass/fail/inconclusive header, ranked summary table, Welch verdict, collapsible `<details>` (auto-expanded on failures/SLO breaches), and attribution footer
 - **Shareable SVG race cards & HTML Pareto frontier charts (`src/report/svg.rs`, `src/report/html.rs`, `src/race.rs`, `src/main.rs`)**:
   - Added `report::svg_card`, `report::svg_card_with_sampling`, `RaceOutcome::svg_card`, and CLI `--card` (plus auto-detection on `--out *.svg`) rendering a standalone, XML-1.0-escaped dark-theme SVG benchmark card with proportional goodput bars, TTFT/p95/cost/`$/pass`, podium scores, and the Welch significance verdict
   - Added inline SVG **Pareto frontier** scatter plots to `race.html` (**TTFT vs Goodput**, plus **`$/pass` vs Task Pass Rate** when priced and graded) highlighting non-dominated frontier models with zero external JS/CDN dependencies
