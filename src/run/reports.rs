@@ -106,7 +106,7 @@ pub(super) fn write_reports_full(
         println!("{md}");
     } else {
         let md_path = match out_ext.as_deref() {
-            Some("json" | "csv" | "html" | "xml" | "sarif") => {
+            Some("json" | "csv" | "html" | "xml" | "sarif" | "svg") => {
                 crate::report_sibling(&cfg.out, "md")
             }
             _ => cfg.out.clone(),
@@ -202,6 +202,25 @@ pub(super) fn write_reports_full(
         let path = crate::report_sibling(&cfg.out, "html");
         write_atomic(Path::new(&path), h.as_bytes())?;
         cfg.status(format!("\u{1f310} html report saved to {path}"));
+    }
+    if cfg.card || out_ext.as_deref() == Some("svg") {
+        let groups = if cfg.winner {
+            let weights = llmrace::score::applied_weights(summaries, &cfg.weights);
+            llmrace::score::score_groups(summaries, &weights)
+        } else {
+            Vec::new()
+        };
+        let svg = report::svg_card_with_sampling(
+            summaries,
+            &cfg.prompt,
+            actual_runs,
+            cfg.bench.max_tokens,
+            &groups,
+            Some(&cfg.bench.sampling),
+        );
+        let path = crate::report_sibling(&cfg.out, "svg");
+        write_atomic(Path::new(&path), svg.as_bytes())?;
+        cfg.status(format!("\u{1f3a8} svg card saved to {path}"));
     }
     Ok(())
 }
