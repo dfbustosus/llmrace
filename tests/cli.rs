@@ -3367,3 +3367,103 @@ fn presets_list_run_and_pr_comment_output_work_end_to_end() {
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn import_workload_and_context_tokens_sweep_work_end_to_end() {
+    let dir = unique_temp_dir("import-and-context");
+
+    // 1. Import Promptfoo YAML to JSONL and run it immediately with `--workload`.
+    let pf_path = dir.join("promptfooconfig.yaml");
+    std::fs::write(
+        &pf_path,
+        "prompts:\n  - \"Capital of {{country}}?\"\ntests:\n  - description: \"France\"\n    vars:\n      country: \"France\"\n    assert:\n      - type: contains\n        value: \"Paris\"\n",
+    )
+    .expect("write promptfoo yaml");
+    let imported_path = dir.join("imported.jsonl");
+    let imp = Command::new(env!("CARGO_BIN_EXE_llmrace"))
+        .current_dir(&dir)
+        .args([
+            "--import-workload",
+            pf_path.to_str().expect("utf8"),
+            "--out",
+            imported_path.to_str().expect("utf8"),
+        ])
+        .output()
+        .expect("spawn --import-workload");
+    assert!(
+        imp.status.success(),
+        "stderr={}",
+        String::from_utf8_lossy(&imp.stderr)
+    );
+    let imported = std::fs::read_to_string(&imported_path).expect("read imported.jsonl");
+    assert!(imported.contains("\"id\":\"france\""), "{imported}");
+    assert!(imported.contains("Capital of France?"), "{imported}");
+
+    let race_imp = Command::new(env!("CARGO_BIN_EXE_llmrace"))
+        .current_dir(&dir)
+        .args([
+            "mock",
+            "--no-tui",
+            "--workload",
+            imported_path.to_str().expect("utf8"),
+            "-n",
+            "1",
+            "--warmup",
+            "0",
+            "--out",
+            dir.join("imp-report.md").to_str().expect("utf8"),
+        ])
+        .output()
+        .expect("race imported workload");
+    assert!(
+        race_imp.status.success(),
+        "stderr={}",
+        String::from_utf8_lossy(&race_imp.stderr)
+    );
+
+    // 2. `--context-tokens 500,1k` emits per-context variant lanes in JSON.
+    let ctx_md = dir.join("ctx.md");
+    let ctx_run = Command::new(env!("CARGO_BIN_EXE_llmrace"))
+        .current_dir(&dir)
+        .args([
+            "mock",
+            "--no-tui",
+            "--context-tokens",
+            "500,1k",
+            "-n",
+            "1",
+            "--warmup",
+            "0",
+            "--json",
+            "--out",
+            ctx_md.to_str().expect("utf8"),
+        ])
+        .output()
+        .expect("spawn --context-tokens");
+    assert!(
+        ctx_run.status.success(),
+        "stderr={}",
+        String::from_utf8_lossy(&ctx_run.stderr)
+    );
+    let ctx_json: serde_json::Value = serde_json::from_str(
+        &std::fs::read_to_string(dir.join("ctx.json")).expect("read ctx.json"),
+    )
+    .expect("valid json");
+    let variants: Vec<&str> = ctx_json["providers"]
+        .as_array()
+        .expect("providers array")
+        .iter()
+        .map(|p| p["variant"].as_str().expect("variant"))
+        .collect();
+    assert_eq!(variants, vec!["ctx-500", "ctx-1k"]);
+
+    // 3. Invalid `--context-tokens` fails loudly.
+    let bad_ctx = Command::new(env!("CARGO_BIN_EXE_llmrace"))
+        .current_dir(&dir)
+        .args(["mock", "--no-tui", "--context-tokens", "0"])
+        .output()
+        .expect("spawn bad --context-tokens");
+    assert!(!bad_ctx.status.success());
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
