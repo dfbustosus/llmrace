@@ -77,7 +77,7 @@ llmrace --compare old.json,new.json --gate \
 
 ```yaml
 - repo: https://github.com/dfbustosus/llmrace
-  rev: v1.51.0
+  rev: v1.52.0
   hooks:
     - id: llmrace-gate
       args: [openai, groq, --baseline, baseline/llmrace-report.json,
