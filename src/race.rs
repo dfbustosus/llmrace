@@ -177,6 +177,13 @@ impl Race {
         self
     }
 
+    /// Loads a curated built-in benchmark preset (`coding`, `reasoning`,
+    /// `tool-use`, `json-strict`, `rag-cache`) as the race workload.
+    pub fn preset(self, name: &str) -> Result<Self> {
+        let workload = crate::presets::load(name)?;
+        Ok(self.workload(workload))
+    }
+
     /// Measured rounds per lane.
     #[must_use]
     pub fn runs(mut self, runs: usize) -> Self {
@@ -705,6 +712,30 @@ impl RaceOutcome {
             self.bench.max_tokens,
             &groups,
             Some(&self.bench.sampling),
+        )
+    }
+
+    /// Renders a sticky GitHub PR comment in GitHub-flavored Markdown,
+    /// prefixed with [`crate::report::PR_COMMENT_MARKER`].
+    #[must_use]
+    pub fn pr_comment(&self, slo_breaches: &[crate::gates::SloBreach]) -> String {
+        let groups = if self.winner {
+            let applied = crate::score::applied_weights(&self.summaries, &self.weights);
+            crate::score::score_groups(&self.summaries, &applied)
+        } else {
+            Vec::new()
+        };
+        crate::report::pr_comment_markdown(
+            &self.summaries,
+            &self.bench.prompt,
+            self.actual_runs(),
+            self.bench.max_tokens,
+            &crate::report::PrCommentOptions {
+                slo_breaches,
+                scored: &groups,
+                sampling: Some(&self.bench.sampling),
+                ..crate::report::PrCommentOptions::default()
+            },
         )
     }
 
