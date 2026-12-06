@@ -384,6 +384,11 @@ pub(crate) struct Cli {
     #[arg(help_heading = "History & monitoring", long)]
     recommend: bool,
 
+    /// Export format for `--recommend` (supported: `litellm` for a LiteLLM
+    /// proxy router YAML config; prints to stdout or `--out <file>`).
+    #[arg(help_heading = "History & monitoring", long, value_name = "FORMAT")]
+    export: Option<String>,
+
     /// Render the recorded history into a static HTML dashboard and exit.
     #[arg(help_heading = "History & monitoring", long)]
     dashboard: bool,
@@ -691,6 +696,9 @@ async fn dispatch(cli: Cli, config: Option<llmrace::config::Config>) -> Result<i
     if cli.gate && cli.compare.is_empty() {
         anyhow::bail!("--gate requires --compare <baseline.json,current.json>");
     }
+    if cli.export.is_some() && !cli.recommend {
+        anyhow::bail!("--export requires --recommend");
+    }
     if slo.is_some()
         && (!cli.compare.is_empty()
             || cli.ramp.is_some()
@@ -797,7 +805,8 @@ async fn dispatch(cli: Cli, config: Option<llmrace::config::Config>) -> Result<i
             .map(|_| 0);
     }
     if cli.recommend {
-        return modes::recommend(cli.json, &cli.storage).map(|_| 0);
+        return modes::recommend(cli.json, cli.export.as_deref(), &cli.out, &cli.storage)
+            .map(|_| 0);
     }
     if cli.trend {
         return modes::trend(cli.days, &cli.providers, &cli.storage).map(|_| 0);
@@ -1155,6 +1164,14 @@ fn resolve_judge_arg(
     Ok(judge)
 }
 
+const NO_PROVIDERS_HINT: &str = "no providers configured.\n\n\
+Try an instant zero-key demo:\n  \
+  llmrace mock mock --preset coding --winner --card\n\n\
+Or configure an API key / local model server:\n  \
+  export OPENAI_API_KEY=...        # also ANTHROPIC_API_KEY, GEMINI_API_KEY, GROQ_API_KEY, OPENROUTER_API_KEY\n  \
+  llmrace ollama                   # or: mlx, vllm, sglang, lmstudio, llamacpp\n  \
+  llmrace --doctor                 # inspect keys, endpoints, and local daemons";
+
 fn resolve_providers(
     cli: &Cli,
     config: Option<&llmrace::config::Config>,
@@ -1177,15 +1194,43 @@ fn resolve_providers(
         let available: Vec<ProviderSpec> = ProviderSpec::registry()
             .into_iter()
             .filter(|p| *p.id != *"mock" && !p.opt_in && p.is_available())
+            .filter(|p| p.api_key_env.is_some() || local_endpoint_listening(&p.endpoint))
             .collect();
         if available.is_empty() {
-            anyhow::bail!(
-                "no providers configured; set an API key (e.g. OPENAI_API_KEY), start Ollama, or name providers explicitly"
-            );
+            anyhow::bail!("{NO_PROVIDERS_HINT}");
         }
         return Ok(available);
     }
     Ok(out)
+}
+
+/// Fast non-DNS loopback TCP probe used only during bare `llmrace` auto-detect
+/// so keyless local daemons (like `ollama`) join only when actually listening.
+fn local_endpoint_listening(endpoint: &str) -> bool {
+    let rest = endpoint
+        .strip_prefix("http://")
+        .or_else(|| endpoint.strip_prefix("https://"))
+        .unwrap_or(endpoint);
+    let authority = rest.split('/').next().unwrap_or("");
+    let Some((host, port_str)) = authority.rsplit_once(':') else {
+        return false;
+    };
+    let Ok(port) = port_str.parse::<u16>() else {
+        return false;
+    };
+    let host = host.trim_matches(['[', ']']);
+    let timeout = std::time::Duration::from_millis(80);
+    if host.eq_ignore_ascii_case("localhost") {
+        let v4 = std::net::SocketAddr::from(([127, 0, 0, 1], port));
+        let v6 = std::net::SocketAddr::from(([0, 0, 0, 0, 0, 0, 0, 1], port));
+        return std::net::TcpStream::connect_timeout(&v4, timeout).is_ok()
+            || std::net::TcpStream::connect_timeout(&v6, timeout).is_ok();
+    }
+    if let Ok(ip) = host.parse::<std::net::IpAddr>() {
+        let addr = std::net::SocketAddr::new(ip, port);
+        return std::net::TcpStream::connect_timeout(&addr, timeout).is_ok();
+    }
+    false
 }
 
 fn apply_profile_fields(
@@ -2062,5 +2107,30 @@ mod tests {
         // 6. Malformed --slo spec is rejected cleanly.
         let (bad_slo, _) = parse_with_explicit(&["llmrace", "mock", "--slo", "bogus=10"]);
         assert!(resolve_slo_from_cli(&bad_slo).is_err());
+    }
+
+    #[test]
+    fn no_providers_hint_and_local_probe_behave_deterministically() {
+        assert!(NO_PROVIDERS_HINT.contains("no providers configured"));
+        assert!(NO_PROVIDERS_HINT.contains("llmrace mock mock --preset coding --winner --card"));
+        assert!(NO_PROVIDERS_HINT.contains("llmrace --doctor"));
+
+        // Non-loopback or malformed URLs return false without performing DNS lookups.
+        assert!(!local_endpoint_listening(
+            "https://api.openai.com/v1/chat/completions"
+        ));
+        assert!(!local_endpoint_listening("not-a-url"));
+        assert!(!local_endpoint_listening(
+            "http://127.0.0.1:0/v1/chat/completions"
+        ));
+
+        // When loopback bind is permitted, a listening socket is detected and a closed one is not.
+        if let Ok(listener) = std::net::TcpListener::bind("127.0.0.1:0") {
+            let port = listener.local_addr().expect("local addr").port();
+            let url = format!("http://127.0.0.1:{port}/v1/chat/completions");
+            assert!(local_endpoint_listening(&url));
+            drop(listener);
+            assert!(!local_endpoint_listening(&url));
+        }
     }
 }
