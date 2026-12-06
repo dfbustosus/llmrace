@@ -1,0 +1,84 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 880 386" width="880" height="386" role="img" aria-label="llmrace benchmark card">
+<defs>
+<linearGradient id="bar-win" x1="0" y1="0" x2="1" y2="0"><stop offset="0%" stop-color="#238636"/><stop offset="100%" stop-color="#3fb950"/></linearGradient>
+<linearGradient id="bar-lane" x1="0" y1="0" x2="1" y2="0"><stop offset="0%" stop-color="#1f6feb"/><stop offset="100%" stop-color="#58a6ff"/></linearGradient>
+</defs>
+<style>
+.bg { fill: #0d1117; }
+.card { fill: #161b22; stroke: #30363d; stroke-width: 1; }
+.title { fill: #e6edf3; font: 700 20px ui-monospace, 'SF Mono', Menlo, Consolas, monospace; }
+.accent { fill: #58a6ff; }
+.meta { fill: #8b949e; font: 400 12px ui-monospace, 'SF Mono', Menlo, Consolas, monospace; }
+.prompt { fill: #c9d1d9; font: 400 12px ui-monospace, 'SF Mono', Menlo, Consolas, monospace; }
+.th { fill: #8b949e; font: 600 11px ui-monospace, 'SF Mono', Menlo, Consolas, monospace; letter-spacing: 0.4px; }
+.lane { fill: #e6edf3; font: 600 13px ui-monospace, 'SF Mono', Menlo, Consolas, monospace; }
+.model { fill: #8b949e; font: 400 11px ui-monospace, 'SF Mono', Menlo, Consolas, monospace; }
+.num { fill: #e6edf3; font: 500 12px ui-monospace, 'SF Mono', Menlo, Consolas, monospace; }
+.win { fill: #3fb950; font: 700 12px ui-monospace, 'SF Mono', Menlo, Consolas, monospace; }
+.fail { fill: #f85149; font: 600 12px ui-monospace, 'SF Mono', Menlo, Consolas, monospace; }
+.track { fill: #21262d; }
+.divider { stroke: #21262d; stroke-width: 1; }
+.verdict-box { fill: #0d1117; stroke: #30363d; stroke-width: 1; }
+.verdict { fill: #c9d1d9; font: 500 12px ui-monospace, 'SF Mono', Menlo, Consolas, monospace; }
+.footer { fill: #6e7681; font: 400 11px ui-monospace, 'SF Mono', Menlo, Consolas, monospace; }
+</style>
+<rect class="bg" width="880" height="386" rx="12"/>
+<rect class="card" x="14" y="14" width="852" height="358" rx="10"/>
+<text class="title" x="34" y="46"><tspan class="accent">llmrace</tspan> benchmark</text>
+<text class="meta" x="846" y="45" text-anchor="end">3 runs · max 128 tok · 2026-12-06</text>
+<text class="prompt" x="34" y="72">Prompt: examples/workloads/demo-local.jsonl (measured 2026-11-24)</text>
+<line class="divider" x1="34" y1="88" x2="846" y2="88"/>
+<text class="th" x="34" y="116.0">LANE</text>
+<text class="th" x="286" y="116.0">GOODPUT (TOK/S)</text>
+<text class="th" x="564" y="116.0" text-anchor="end">TTFT</text>
+<text class="th" x="638" y="116.0" text-anchor="end">P95</text>
+<text class="th" x="728" y="116.0" text-anchor="end">$/PASS</text>
+<text class="th" x="846" y="116.0" text-anchor="end">PODIUM</text>
+<text class="win" x="34" y="152.0">#1</text>
+<text class="lane" x="64" y="151.0">openrouter/anthropic/claud…</text>
+<text class="model" x="64" y="166.0">anthropic/claude-haiku-4.5</text>
+<rect class="track" x="286" y="147.0" width="148" height="12" rx="4"/>
+<rect fill="url(#bar-win)" x="286" y="147.0" width="148.0" height="12" rx="4"/>
+<text class="win" x="444" y="157.0">1074.9</text>
+<text class="num" x="564" y="157.0" text-anchor="end">719 ms</text>
+<text class="num" x="638" y="157.0" text-anchor="end">784 ms</text>
+<text class="num" x="728" y="157.0" text-anchor="end">$0.000067</text>
+<text class="win" x="846" y="157.0" text-anchor="end">72.9</text>
+<line class="divider" x1="34" y1="176.0" x2="846" y2="176.0"/>
+<text class="meta" x="34" y="196.0">#2</text>
+<text class="lane" x="64" y="195.0">openrouter/meta-llama/llam…</text>
+<text class="model" x="64" y="210.0">meta-llama/llama-3.3-70b-instr…</text>
+<rect class="track" x="286" y="191.0" width="148" height="12" rx="4"/>
+<rect fill="url(#bar-lane)" x="286" y="191.0" width="12.1" height="12" rx="4"/>
+<text class="num" x="444" y="201.0">87.6</text>
+<text class="num" x="564" y="201.0" text-anchor="end">351 ms</text>
+<text class="num" x="638" y="201.0" text-anchor="end">465 ms</text>
+<text class="num" x="728" y="201.0" text-anchor="end">$0.000021</text>
+<text class="num" x="846" y="201.0" text-anchor="end">23.7</text>
+<line class="divider" x1="34" y1="220.0" x2="846" y2="220.0"/>
+<text class="meta" x="34" y="240.0">#3</text>
+<text class="lane" x="64" y="239.0">openrouter/deepseek/deepse…</text>
+<text class="model" x="64" y="254.0">deepseek/deepseek-chat-v3.1</text>
+<rect class="track" x="286" y="235.0" width="148" height="12" rx="4"/>
+<rect fill="url(#bar-lane)" x="286" y="235.0" width="11.4" height="12" rx="4"/>
+<text class="num" x="444" y="245.0">82.8</text>
+<text class="num" x="564" y="245.0" text-anchor="end">443 ms</text>
+<text class="num" x="638" y="245.0" text-anchor="end">628 ms</text>
+<text class="num" x="728" y="245.0" text-anchor="end">$0.000010</text>
+<text class="num" x="846" y="245.0" text-anchor="end">22.0</text>
+<line class="divider" x1="34" y1="264.0" x2="846" y2="264.0"/>
+<text class="meta" x="34" y="284.0">#4</text>
+<text class="lane" x="64" y="283.0">openai</text>
+<text class="model" x="64" y="298.0">gpt-4o-mini</text>
+<rect class="track" x="286" y="279.0" width="148" height="12" rx="4"/>
+<rect fill="url(#bar-lane)" x="286" y="279.0" width="2.8" height="12" rx="4"/>
+<text class="num" x="444" y="289.0">20.6</text>
+<text class="num" x="564" y="289.0" text-anchor="end">577 ms</text>
+<text class="num" x="638" y="289.0" text-anchor="end">796 ms</text>
+<text class="num" x="728" y="289.0" text-anchor="end">$0.000006</text>
+<text class="num" x="846" y="289.0" text-anchor="end">6.3</text>
+<rect class="verdict-box" x="34" y="316.0" width="812" height="28" rx="6"/>
+<text class="verdict" x="46" y="334.0">Welch t-test: openrouter/anthropic/cla… vs openrouter/meta-llama/ll… — Δ +318 ms, statistically significant (p = 0.000)</text>
+<text class="footer" x="34" y="366.0">generated with llmrace v1.52.0</text>
+<text class="footer" x="846" y="366.0" text-anchor="end">github.com/dfbustosus/llmrace</text>
+</svg>
