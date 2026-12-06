@@ -7,8 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.52.0] - 2026-12-06
+
+Shareable SVG race cards (`--card`) & HTML Pareto frontier charts, sticky GitHub PR comment renderer (`--pr-comment`), curated built-in benchmark presets (`--preset`), long-context prefill & cache scaling sweeps (`--context-tokens`), external eval importers (`--import-workload`), built-in `sglang`/`mlx` local providers, typed Python SDK (`llmrace.race`/`gate`/`assert_gate_passes`), `npx llmrace` npm wrapper, `install.sh`/`install.ps1`/`flake.nix`, MCP Registry `server.json`, and GitHub Pages mdBook documentation.
+
 ### Added
 
+- **Additive public struct fields (semver minor notice):**
+  - `config::Profile::preset: Option<String>`
+  - `suite::SuiteEntry::preset: Option<String>`
 - **Long-context prefill & cache scaling sweeps (`src/context.rs`, `src/main.rs`)**:
   - Added `llmrace::context` (`parse_sizes`, `format_size_label`, `build_prompt`, `build_variants`, capped at `256_000` tokens / `16` levels) and CLI `--context-tokens <SIZES>` (e.g. `1k,4k,16k`), running deterministic synthetic context prompts as named variants (`ctx-1k`, `ctx-4k`, `ctx-16k`) compatible with `--prompt-cache`, `--warmup-mode probe`, HTML/SVG/PR-comment reports, and `--baseline` gates
 - **External eval workload importers (`src/import.rs`, `src/modes.rs`, `src/main.rs`)**:
@@ -1153,7 +1160,20 @@ First stable release. The surface is frozen: CLI flags are a contract, library c
 
 - Initial release: race OpenAI, Anthropic, Groq, OpenRouter and local Ollama with a live TUI and markdown/JSON reports.
 
-[Unreleased]: https://github.com/dfbustosus/llmrace/compare/v1.39.0...HEAD
+[Unreleased]: https://github.com/dfbustosus/llmrace/compare/v1.52.0...HEAD
+[1.52.0]: https://github.com/dfbustosus/llmrace/compare/v1.51.0...v1.52.0
+[1.51.0]: https://github.com/dfbustosus/llmrace/compare/v1.50.0...v1.51.0
+[1.50.0]: https://github.com/dfbustosus/llmrace/compare/v1.49.0...v1.50.0
+[1.49.0]: https://github.com/dfbustosus/llmrace/compare/v1.48.0...v1.49.0
+[1.48.0]: https://github.com/dfbustosus/llmrace/compare/v1.47.0...v1.48.0
+[1.47.0]: https://github.com/dfbustosus/llmrace/compare/v1.46.0...v1.47.0
+[1.46.0]: https://github.com/dfbustosus/llmrace/compare/v1.45.0...v1.46.0
+[1.45.0]: https://github.com/dfbustosus/llmrace/compare/v1.44.0...v1.45.0
+[1.44.0]: https://github.com/dfbustosus/llmrace/compare/v1.43.0...v1.44.0
+[1.43.0]: https://github.com/dfbustosus/llmrace/compare/v1.42.0...v1.43.0
+[1.42.0]: https://github.com/dfbustosus/llmrace/compare/v1.41.0...v1.42.0
+[1.41.0]: https://github.com/dfbustosus/llmrace/compare/v1.40.0...v1.41.0
+[1.40.0]: https://github.com/dfbustosus/llmrace/compare/v1.39.0...v1.40.0
 [1.39.0]: https://github.com/dfbustosus/llmrace/compare/v1.38.0...v1.39.0
 [1.38.0]: https://github.com/dfbustosus/llmrace/compare/v1.37.2...v1.38.0
 [1.37.2]: https://github.com/dfbustosus/llmrace/compare/v1.37.1...v1.37.2
