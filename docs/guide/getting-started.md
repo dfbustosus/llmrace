@@ -26,9 +26,19 @@ pip install llmrace
 npx llmrace mock mock --no-tui -n 3 --warmup 0 --winner
 ```
 
-### Prebuilt Binary (`cargo-binstall` / GitHub Releases)
+### Prebuilt Binary (`curl | sh`, PowerShell, `cargo-binstall`, Nix)
 
 ```bash
+# macOS & Linux (SHA-256 verified)
+curl -fsSL https://raw.githubusercontent.com/dfbustosus/llmrace/main/install.sh | sh
+
+# Windows PowerShell (SHA-256 verified)
+irm https://raw.githubusercontent.com/dfbustosus/llmrace/main/install.ps1 | iex
+
+# Nix
+nix run github:dfbustosus/llmrace -- mock mock --no-tui -n 3 --warmup 0 --winner
+
+# cargo-binstall
 cargo binstall llmrace
 ```
 
