@@ -6,12 +6,14 @@
 //! The crate is organised as:
 //! - [`mod@bench`]: the benchmark engine and lane summaries
 //! - [`config`]: named profiles from `llmrace.toml`
+//! - [`context`]: deterministic long-context prefill and cache-scaling prompt sweeps
 //! - [`cost`]: per-model pricing and cost estimation
 //! - [`dashboard`]: static HTML dashboard rendered from recorded history
 //! - [`doctor`]: environment diagnostics (keys, endpoints, daemons, config, history)
 //! - [`error`]: typed error surface of the `llmrace` library
 //! - [`gates`]: TTFB quality gates over race results
 //! - [`history`]: persistent run history and trend analysis
+//! - [`import`]: importers converting Promptfoo, OpenAI Evals, and HuggingFace datasets to workloads
 //! - [`judge`]: LLM-as-judge rubric grading engine
 //! - [`merge`]: cross-region merging of distributed probe reports
 //! - [`notify`]: alert webhooks and desktop notifications
@@ -73,12 +75,14 @@
 
 pub mod bench;
 pub mod config;
+pub mod context;
 pub mod cost;
 pub mod dashboard;
 pub mod doctor;
 pub mod error;
 pub mod gates;
 pub mod history;
+pub mod import;
 pub mod judge;
 pub mod merge;
 pub mod notify;
