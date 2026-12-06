@@ -8,9 +8,9 @@
 brew install dfbustosus/tap/llmrace
 ```
 
-### Python (`uvx` / `pip`)
+### Python (`uvx` / `pip` + Typed Python SDK)
 
-The wheel ships the compiled static binary for your platform — no Rust toolchain needed:
+The wheel ships the compiled static binary for your platform plus a typed Python API (`llmrace.race()`, `llmrace.gate()`, `llmrace.assert_gate_passes()`) — no Rust toolchain needed:
 
 ```bash
 # Zero-install run with uv
@@ -18,6 +18,12 @@ uvx llmrace mock mock --no-tui -n 3 --warmup 0 --winner
 
 # Or install globally / into a virtualenv
 pip install llmrace
+```
+
+### Node.js (`npx`)
+
+```bash
+npx llmrace mock mock --no-tui -n 3 --warmup 0 --winner
 ```
 
 ### Prebuilt Binary (`cargo-binstall` / GitHub Releases)
