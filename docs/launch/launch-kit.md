@@ -1,108 +1,98 @@
 # Launch kit
 
-Everything needed to put llmrace in front of people. Post order: Show HN
-(Tuesday–Thursday, ~7–9am PT), then Reddit the same day, then let the
-GitHub Action / Docker discoverability do long-tail work.
+Everything needed to put `llmrace` in front of developers. Recommended post order:
+Show HN (Tuesday–Thursday, ~7–9am PT), followed by tailored Reddit posts the same
+day, then recurring model-launch-day benchmarks + GitHub Action / MCP registry
+discoverability for compounding long-tail traffic.
 
-The pitch has two halves, and the second one is what no other LLM
-benchmark does: (1) race providers honestly, and (2) keep them honest
-forever — llmrace is a CI gate, and the failing prompt shows up as a
-failing test.
+The pitch has two halves, and the second is what makes people star and keep it:
+(1) **race providers honestly** (Welch significance, reasoning-token split,
+cold-vs-warm prefix cache TTFT, open-loop Poisson load), and (2) **keep them
+honest in CI** (per-prompt regression gates, declarative `--slo`, `$/pass` with
+post-measurement LLM-as-judge, JUnit + SARIF).
 
 ## Show HN
 
-**Title:** Show HN: LLM benchmark that refuses to lie to you (and gates CI on your prompts)
+**Title:** Show HN: llmrace – hyperfine + a statistical CI quality gate for LLMs (Rust)
 
 **Text:**
 
-I kept seeing teams pick an LLM provider off a single benchmark run —
-three requests, a mean latency, done — and then ship prompts that a
-silent provider update degrades weeks later. So I built llmrace, a
-single-binary CLI that races providers head-to-head and then stays in
-your pipeline:
+I kept seeing teams pick an LLM provider off three requests and a mean latency,
+then get blindsided weeks later when a silent provider update doubled TTFT or
+broke a prompt. So I built `llmrace` — a single-binary safe-Rust CLI (and
+embeddable library + MCP server) that races providers head-to-head and then
+stays in CI:
 
-- **A CI gate that names the prompt.** Record a baseline of your workload
-  once; `--baseline` exits 1 when one prompt's success falls or its
-  latency rises past the threshold — even when the lane average is fine.
-  Welch's test on that prompt's rounds decides what is noise
-  (`--require-significance`), and if the request itself changed, the gate
-  refuses to compare at all. `race.json` lists
-  `regression.failures[].prompt_id`.
-- **It speaks CI natively.** `--junit` turns the failing prompt into a
-  failing test on the pull request. `--sarif` turns every gate failure
-  into a code-scanning alert. In Rust, skip the binary:
-  `Race::new([...]).run().await?.gate(&baseline, GatePolicy::ci_default())`
-  inside a `#[tokio::test]`.
-- **Statistical significance, not vibes.** Welch's t-test between the top
-  two providers, on per-run latencies. One run told me gpt-4o-mini vs
-  gpt-5-nano was "Δ −351 ms, significant (p = 0.010)". Another told me a
-  47 ms gap was "NOT significant (p = 0.85) — the gap could be noise."
-  Most leaderboards would have ranked them anyway.
-- **Reasoning models measured honestly.** gpt-5/o-series think before the
-  first visible token, then dump everything at once. Naive tools/s report
-  30,000 tok/s for gpt-5-nano. llmrace splits hidden reasoning tokens
-  (🧠 count) from visible ones and computes throughput over the honest
-  window: ~176 tok/s.
-- **Real workloads, not toy prompts.** A workload line can be a
-  multi-turn conversation with its own system prompt, demand the answer
-  match a JSON Schema, or demand a tool call whose arguments match a
-  schema you supply — on six provider wire protocols. Warmup can't
-  secretly prime the KV cache (`--warmup-mode probe`), and the report
-  says when cold and warm cache rounds got mixed into one latency sample.
+- **Statistical rigor, not vibes.** Welch's t-test between the top two lanes on
+  per-run latencies, Student-t 95% CIs, and goodput ranking (`tokens/s × success_rate`)
+  so a lane dropping half its rounds never wins on survivors.
+- **A CI gate that names the prompt (plus declarative SLOs).** Record a baseline
+  once; `--baseline` fails when a prompt's pass rate drops, latency regresses
+  (`--require-significance`), or `request_sha256` changes. Need absolute bounds
+  without a baseline? `--slo max_ttfb_p95_ms=1500,max_error_rate=0.01,max_cost_per_pass_usd=0.02`.
+  Native `--junit` (each prompt is a `<testcase>`), `--sarif` (GitHub Code
+  Scanning), and split-job offline `--compare a.json,b.json --gate`.
+- **Reasoning & prompt-caching honesty.** Reasoning models think before emitting
+  visible tokens, then burst output — naive benchmarks report absurd tok/s.
+  `llmrace` splits hidden reasoning tokens (`🧠`), computes throughput over
+  `max(total - TTFB, server_ms)`, maps `--reasoning-effort` / `--thinking-budget`
+  and `--prompt-cache 5m|1h` across wires, and measures cold-vs-warm TTFT + net
+  cache savings without warmup secretly priming your cache (`--warmup-mode probe`).
+- **Quality + `$/pass` without contaminating latency.** JSONL workloads support
+  `exact`, `contains`, `regex`, `json_schema`, multi-tool selection across all 7
+  streaming wires, and post-measurement `--judge` rubric grading — ranking models
+  by exact cost per correct answer (`$/pass`).
+- **Real load testing & agent integration.** Open-loop Poisson arrival-rate load
+  curves (`--rps` / `--ramp-rps`, avoiding coordinated omission), 24+ cloud &
+  local providers (Ollama, vLLM, LM Studio, llama.cpp, SGLang, MLX), and a
+  cancel-safe MCP server (`llmrace --mcp`) for Claude Code / Cursor.
 
-Also in the box: live TUI race view, TTFT/inter-token-latency/cost per
-provider (cache discounts priced), saturation curves (`--ramp 1,2,4,8`),
-cross-region probe merging, watch mode with debounced alerts, the OpenAI
-Responses API as a first-class wire next to Chat Completions, one-line
-GitHub Action, Homebrew/Docker/crates.io/PyPI distribution. 100% safe
-Rust, no telemetry, no config file required.
+100% safe Rust (`#![forbid(unsafe_code)]`, `#![deny(clippy::unwrap_used)]`),
+9 fuzz targets, zero telemetry, zero config required:
 
 ```bash
-brew install dfbustosus/tap/llmrace   # or: pip install llmrace
+brew install dfbustosus/tap/llmrace   # or: uvx llmrace / pip install llmrace
 llmrace mock mock --no-tui -n 3 --warmup 0 --winner   # no key needed
 llmrace openai anthropic groq gemini --winner
 ```
 
-Happy to talk methodology — the honesty features each came from a real
-measurement bug (the changelog keeps the receipts).
+Happy to dig into measurement methodology — almost every feature came from a
+real benchmarking bug (all documented in the changelog).
 
-## r/LocalLLaMA / r/MachineLearning variant
+## r/LocalLLaMA variant
 
-**Title:** I built a CLI that races LLM providers with error bars (and
-catches when your "benchmark" is just noise)
+**Title:** I built a zero-dependency Rust CLI to race local models (Ollama/vLLM/SGLang/MLX/llama.cpp) against cloud APIs with error bars and open-loop RPS curves
 
-Lead with the Ollama angle for r/LocalLLaMA: race your local models
-against cloud APIs from your terminal, see thinking-time vs streaming
-time split, ITL jitter, saturation curves for concurrency tuning. Then
-the eval-harness angle for r/MachineLearning: the same workload file
-drives a CI gate — prompt pass/fail as JUnit tests, regressions as SARIF
-alerts, per-prompt latency with Welch significance — so an eval stops
-being a spreadsheet someone reruns by hand.
+Lead with the local-inference angle: compare quantizations and serving engines
+side-by-side in a live TUI, see honest TTFT vs thinking-time split, ITL p99
+stutter counts, and open-loop Poisson saturation knees (`--ramp-rps`), then
+compare `$/pass` against cloud APIs on the exact same JSONL workload.
 
 ## r/rust variant
 
-**Title:** llmrace — a TUI benchmarking CLI in 100% safe Rust (forbid(unsafe)),
-fuzzed parsers, no-unwrap binary, semver-checked releases
+**Title:** llmrace — a live TUI LLM benchmarker & CI gate in 100% safe Rust (`forbid(unsafe)`, zero unwraps, 9 fuzz targets, semver-checked library)
 
-Focus: ratatui live view, custom SSE parser O(n) + fuzz targets, Welch
-stats without dependencies (incomplete beta + Lanczos, textbook-verified),
-automated releases from tag to Homebrew. It's also a library:
-`llmrace::race::Race` runs a full multi-lane race from your own test
-suite with scoped per-race pricing (no global state), and the CLI's
-JUnit/SARIF/JSON renderers are public functions.
+Focus: `ratatui` live view with leader-first sort (`s`), O(n) bounded SSE &
+NDJSON parsers fuzzed across split boundaries, dependency-free Welch t-test /
+Student-t stats, deterministic SplitMix64 open-loop Poisson scheduler, cancel-safe
+MCP stdio server, dual MSRV (1.88 / 1.89), and embeddable `llmrace::race::Race`
+library API with scoped `PriceBook` pricing.
 
-## Checklist
+## r/MachineLearning / r/LLMDevs variant
 
-- [ ] Post Show HN; reply to every comment in the first 2 hours
-- [ ] Same-day Reddit posts (tailor per subreddit above)
-- [ ] Pin a GitHub discussion for feedback
-- [ ] Verify demo GIF renders on each platform (HN strips images —
-      link it: raw GitHub URL of docs/demo.gif)
-- [x] Have one real fresh race ready to paste: the 2026-11-24
-      four-model table in the README (OpenAI direct + three via
-      OpenRouter, Pass 3/3, cost on every lane, p = 0.003 verdict).
-      Gist: https://gist.github.com/dfbustosus/3400b6fe9396cea972dc496a6105bcca
-- [ ] Have the CI workflow ready to paste too:
-      docs/example-latency-gate.yml (baseline → gate → JUnit + SARIF)
-- [ ] Star-gazing is fine; watch for issue #126/#127 (Bedrock/Vertex
-      good-first-issues) attracting contributors from the traffic
+**Title:** Stop shipping LLM benchmarks without p-values: open-source CLI for head-to-head latency, prompt-cache savings, multi-tool evals, $/pass, and CI gates
+
+Focus on methodology: coordinated omission (`--rps --arrival poisson`), KV-cache
+probe hygiene (`--warmup-mode probe`), post-measurement nonce-isolated LLM-as-judge
+(`--judge`), `$/pass` composite ranking, and reproducible `request_sha256` /
+`experiment_sha256` CI gates with JUnit + SARIF output.
+
+## Launch checklist
+
+- [ ] Audit live public availability: crates.io, PyPI (`uvx llmrace`), `dfbustosus/homebrew-tap`, GHCR Docker, `dfbustosus/llmrace-action`
+- [ ] Re-record `docs/demo.gif` (<15s) showing v1.51+ features (`s` sort, `$/pass`, Welch verdict) and generate a shareable SVG race card (`--card`)
+- [ ] Pin a GitHub Discussion for feedback & community benchmark results
+- [ ] Verify raw GitHub URLs render cleanly on HN/Reddit (HN strips inline images — link raw `docs/demo.gif` and SVG/HTML report)
+- [ ] Post Show HN (Tue–Thu, 7–9am PT); reply to every comment in the first 2 hours
+- [ ] Same-day tailored posts to `r/LocalLLaMA`, `r/rust`, and `r/LLMDevs`
+- [ ] Follow up on every major frontier model release with a reproducible 4-model `llmrace` race within hours of launch
