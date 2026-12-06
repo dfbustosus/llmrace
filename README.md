@@ -16,7 +16,7 @@
 
 *Single static binary · 100% safe Rust · Zero telemetry · 26+ cloud & local providers · Built-in MCP server*
 
-**[Documentation](docs/guide/introduction.md)** · **[Quick Start](#quick-start)** · **[CI Gate](#ci-quality-gate)** · **[MCP Server](#mcp-server--rust-library)** · **[Roadmap](ROADMAP.md)**
+**[Documentation](https://dfbustosus.github.io/llmrace/)** · **[Quick Start](#quick-start)** · **[CI Gate](#ci-quality-gate)** · **[Live Benchmarks](docs/guide/benchmarks.md)** · **[MCP Server](#mcp-server-python-api--rust-library)** · **[Roadmap](ROADMAP.md)**
 
 </div>
 
@@ -61,10 +61,13 @@ llmrace mock mock --no-tui -n 3 --warmup 0 --winner
 # 2. Race cloud and local providers head-to-head (auto-detects configured env vars if omitted)
 llmrace openai anthropic groq gemini ollama=llama3.2:1b --winner
 
-# 3. Run a curated benchmark pack with zero setup, rank by $/pass, and export a shareable SVG card
+# 3. Run a curated benchmark pack with zero setup, rank by $/pass, and export a shareable SVG card + HTML diff explorer
 llmrace openai anthropic gemini \
-  --preset coding --winner --card \
+  --preset coding --winner --card --html \
   --weights ttfb=20,tps=20,task=30,cost_per_pass=30
+
+# 4. Turn recorded race history directly into a production LiteLLM router config
+llmrace --recommend --export litellm --out litellm_config.yaml
 ```
 
 ## Why llmrace
@@ -74,7 +77,7 @@ Every provider claims to be the fastest. `llmrace` sends the same streaming requ
 - **Honest speed & reliability:** Measures TTFT, TPOT, ITL p50/p95/p99, stutters (>250 ms), and **goodput** (`tokens/s × success_rate`) — a lane dropping half its rounds never wins on survivors.
 - **Statistical rigor, not vibes:** Student-t 95% CIs, 3σ outlier flags, and **Welch's t-test** between the top two lanes (`p < 0.05`) so you know whether a gap is real or noise.
 - **Reasoning & cache honesty:** Separates hidden reasoning tokens (`🧠`) from visible output, prevents post-thinking burst inflation, and benchmarks native prefix caching (`--prompt-cache 5m|1h --warmup-mode probe`) with cold-vs-warm TTFT and net `cache_savings_usd`.
-- **Quality + cost in one pass:** Checks `exact`, `contains`, `regex`, `json_schema`, multi-tool selection across all 7 streaming wires, and post-measurement `--judge` grading — surfacing exact **`$/pass`** without contaminating latency.
+- **Quality + cost in one pass:** Checks `exact`, `contains`, `regex`, `json_schema`, multi-tool selection across all 7 streaming wires, and post-measurement `--judge` grading — surfacing exact **`$/pass`** and an interactive side-by-side **Outputs & Judge Diff** inspector in `race.html` without contaminating latency.
 - **CI gates that name the prompt:** `--baseline` and declarative `--slo` fail builds with JUnit (`<testcase>` per prompt), SARIF 2.1.0 (GitHub Code Scanning), and split-job offline `--compare --gate`.
 - **Real load testing:** Closed-loop `--ramp 1,2,4,8` and open-loop Poisson `--rps` / `--ramp-rps` arrival scheduling (avoiding coordinated omission) with per-request p99 tails and `achieved_rps`.
 
@@ -109,11 +112,35 @@ llmrace openai groq -n 5 \
   --json --junit --sarif
 ```
 
-Use as a one-line GitHub Action (`dfbustosus/llmrace-action@v1`), copy [`docs/example-latency-gate.yml`](docs/example-latency-gate.yml), or run as a `pre-commit` hook (`rev: v1.52.0`). See [CI Quality Gates, SLOs & Distributed Probes](docs/guide/ci-gates.md).
+Use as a one-line GitHub Action (`dfbustosus/llmrace-action@v1`) with sticky PR comments, copy [`docs/example-latency-gate.yml`](docs/example-latency-gate.yml), or run as a `pre-commit` hook (`rev: v1.52.0`). See [CI Quality Gates, SLOs & Distributed Probes](docs/guide/ci-gates.md).
+
+```yaml
+- uses: dfbustosus/llmrace-action@v1
+  with:
+    providers: "openai groq"
+    args: "--preset coding --baseline baseline/llmrace-report.json --max-regression 15 --require-significance"
+    post-comment: "true"
+```
+
+<details>
+<summary>Preview: sticky PR comment posted automatically on every pull request</summary>
+
+> ### ✅ llmrace CI Gate — Passed
+>
+> | Rank | Lane | Goodput | TTFT | p95 | Pass | $/pass |
+> |---:|---|---:|---:|---:|---:|---:|
+> | 🥇 | `groq` (`llama-3.3-70b-versatile`) | **284.2 tok/s** | 142 ms | 318 ms | 5/5 | $0.00004 |
+> | 🥈 | `openai` (`gpt-4o-mini`) | 94.8 tok/s | 310 ms | 612 ms | 5/5 | $0.00002 |
+>
+> ⚖ **Welch t-test:** `groq` vs `openai` — Δ −294 ms, statistically significant (`p = 0.002`)
+
+</details>
 
 ## Real-world results
 
-Measured 2026-11-24 — OpenAI direct plus three frontier models through OpenRouter on [`demo-local.jsonl`](examples/workloads/demo-local.jsonl) (3 rounds, warmup excluded):
+Measured 2026-11-24 — OpenAI direct plus three frontier models through OpenRouter on [`demo-local.jsonl`](examples/workloads/demo-local.jsonl) (3 rounds, warmup excluded). Exported directly via `llmrace --card`:
+
+![llmrace shareable SVG race card](docs/sample-card.svg)
 
 | Provider | Model | TTFT | p95 | Tokens/s | Pass | Cost/run | Podium |
 |---|---|---:|---:|---:|---|---:|---|
@@ -175,7 +202,8 @@ assert!(!outcome.gate(&baseline, GatePolicy::ci_default()).gate_failed(true));
 | [Providers, Gateways & Pricing](docs/guide/providers.md) | All 26+ built-in providers (incl. `sglang`, `mlx`, `vllm`), Azure/custom gateways, pricing overrides |
 | [Workloads, Evals, Judge & Caching](docs/guide/workloads-and-evals.md) | JSONL workloads, JSON Schema, multi-tool selection, `--judge`, `$/pass`, `--reasoning-effort`, `--prompt-cache` |
 | [CI Gates, SLOs & Distributed Probes](docs/guide/ci-gates.md) | `--baseline`, `--slo`, `--compare --gate`, JUnit/SARIF, pre-commit, cross-region `--merge` |
-| [Monitoring, Trends & Prometheus](docs/guide/monitoring.md) | `--record`, `--trend`, `--recommend`, `--dashboard`, `--watch` webhooks, OpenMetrics export |
+| [Monitoring, Trends & Prometheus](docs/guide/monitoring.md) | `--record`, `--trend`, `--recommend --export litellm`, `--dashboard`, `--watch` webhooks, OpenMetrics export |
+| [Open LLM Benchmark Index](docs/guide/benchmarks.md) | Reproducible frontier & local model latency, goodput, `$/pass`, and Welch p-value reference runs |
 | [Methodology, Statistics & Reports](docs/guide/methodology.md) | Exact formulas, Welch t-test, open-loop scheduling, `request_sha256`, `docs/schema.json` |
 | [MCP Server & Rust Library API](docs/guide/mcp-and-rust-api.md) | MCP stdio tools, cancel-safety, `Race` builder, live progress handles, `PriceBook` |
 
