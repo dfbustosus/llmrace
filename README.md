@@ -54,10 +54,10 @@ llmrace mock mock --no-tui -n 3 --warmup 0 --winner
 # 2. Race cloud and local providers head-to-head (auto-detects configured env vars if omitted)
 llmrace openai anthropic groq gemini ollama=llama3.2:1b --winner
 
-# 3. Grade accuracy, tool calling, or open-ended rubrics and rank by $/pass
+# 3. Run a curated benchmark pack with zero setup, rank by $/pass, and export a shareable SVG card
 llmrace openai anthropic gemini \
-  --workload examples/workloads/short-answer.jsonl \
-  --winner --weights ttfb=20,tps=20,task=30,cost_per_pass=30
+  --preset coding --winner --card \
+  --weights ttfb=20,tps=20,task=30,cost_per_pass=30
 ```
 
 ## Why llmrace
@@ -91,10 +91,10 @@ Record a baseline once, then gate every PR on per-prompt accuracy, latency, and 
 ```bash
 # Gate against a committed baseline (exits 1 on regression, dead lane, or request hash change)
 llmrace openai groq -n 10 --warmup 2 \
-  --workload examples/workloads/short-answer.jsonl \
+  --preset coding \
   --baseline baseline/llmrace-report.json \
   --max-regression 15 --require-significance \
-  --json --junit --sarif --out llmrace-report.md
+  --json --junit --sarif --pr-comment pr-comment.md --out llmrace-report.md
 
 # Or enforce declarative multi-metric SLOs without a baseline file
 llmrace openai groq -n 5 \
