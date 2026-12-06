@@ -184,3 +184,46 @@ jobs:
           python -m pip install --quiet twine==6.1.0
           python -m twine check dist/*.whl
           python -m twine upload dist/*.whl
+
+  npm:
+    name: Publish npm packages
+    needs: release
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          registry-url: "https://registry.npmjs.org"
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.13"
+      - name: Check for npm token
+        id: gate
+        env:
+          NPM_TOKEN: ${{ secrets.NPM_TOKEN }}
+        run: |
+          if [ -z "$NPM_TOKEN" ]; then
+            echo "NPM_TOKEN not set — skipping npm publish"
+            echo "upload=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "upload=true" >> "$GITHUB_OUTPUT"
+          fi
+      - name: Download release binaries
+        if: steps.gate.outputs.upload == 'true'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ github.ref_name }}
+        run: gh release download "$TAG" --pattern 'llmrace-*' --dir dist-assets
+      - name: Assemble and publish npm packages
+        if: steps.gate.outputs.upload == 'true'
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          version="${TAG#v}"
+          python3 npm/make_packages.py "$version" dist-assets npm-dist
+          for pkg in npm-dist/platform-*; do
+            (cd "$pkg" && npm publish --access public)
+          done
+          (cd npm-dist/llmrace && npm publish --access public)
