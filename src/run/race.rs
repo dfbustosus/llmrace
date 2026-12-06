@@ -172,6 +172,11 @@ pub(crate) async fn run_race_with_stop(
     // pass over a total outage.
     if llmrace::gates::all_lanes_failed(&summaries) {
         eprintln!("\n✗ every provider failed — no metrics were measured");
+        if !cfg.quiet {
+            eprintln!(
+                "  hint: run `llmrace --doctor` to check keys & local servers, or `llmrace mock mock --preset coding --winner --card` to try offline"
+            );
+        }
         gate_failed = true;
     }
 
