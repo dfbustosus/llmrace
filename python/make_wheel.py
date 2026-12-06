@@ -45,16 +45,29 @@ Rust toolchain needed.
 ## Quick start
 
 ```bash
+# Zero-install run with uv
+uvx llmrace mock mock --no-tui -n 3 --warmup 0 --winner
+
+# Or install and run from the shell
 pip install llmrace
+llmrace openai anthropic gemini --preset coding --winner --card
+```
 
-# no API key needed — two mock lanes, a podium, and whether the gap is noise
-llmrace mock mock --no-tui -n 3 --warmup 0 --winner
+## Python API & pytest gate
 
-# the same race on the providers you pay for
-llmrace openai anthropic groq gemini --winner
+```python
+import llmrace
 
-# one workload, every lane, the same prompt on the same round
-llmrace openai groq --workload prompts.jsonl --winner
+res = llmrace.race(["mock", "mock"], preset="coding", runs=2, warmup=0, winner=True)
+assert res.winner is not None
+
+# Gate latency/cost/pass rate directly inside pytest
+checked = llmrace.gate(
+    ["openai", "groq"],
+    preset="coding",
+    slo={"max_ttfb_p95_ms": 1500, "max_error_rate": 0.01},
+)
+llmrace.assert_gate_passes(checked)
 ```
 
 ## What it does
@@ -131,6 +144,12 @@ def build(version: str, archive: str, outdir: str) -> str:
         init_py = fh.read().replace(b'__version__ = "0.0.0"', f'__version__ = "{version}"'.encode())
     with open(os.path.join(here, "llmrace", "__main__.py"), "rb") as fh:
         main_py = fh.read()
+    with open(os.path.join(here, "llmrace", "_bin.py"), "rb") as fh:
+        bin_py = fh.read()
+    with open(os.path.join(here, "llmrace", "api.py"), "rb") as fh:
+        api_py = fh.read()
+    with open(os.path.join(here, "llmrace", "py.typed"), "rb") as fh:
+        py_typed = fh.read()
 
     dist_info = f"llmrace-{version}.dist-info"
     metadata = (
@@ -170,6 +189,9 @@ def build(version: str, archive: str, outdir: str) -> str:
     files = {
         "llmrace/__init__.py": init_py,
         "llmrace/__main__.py": main_py,
+        "llmrace/_bin.py": bin_py,
+        "llmrace/api.py": api_py,
+        "llmrace/py.typed": py_typed,
         f"llmrace/bin/{bin_name}": binary,
         f"{dist_info}/METADATA": metadata,
         f"{dist_info}/WHEEL": wheel_meta,
