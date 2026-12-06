@@ -39,6 +39,10 @@ pip install llmrace
 # Node.js (zero-install wrapper for prebuilt platform binaries)
 npx llmrace mock mock --no-tui -n 3 --warmup 0 --winner
 
+# Shell / PowerShell (SHA-256 verified) or Nix
+curl -fsSL https://raw.githubusercontent.com/dfbustosus/llmrace/main/install.sh | sh
+nix run github:dfbustosus/llmrace -- mock mock --no-tui -n 3 --warmup 0 --winner
+
 # Prebuilt binary via cargo-binstall (or GitHub Releases)
 cargo binstall llmrace
 
