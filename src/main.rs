@@ -294,6 +294,10 @@ pub(crate) struct Cli {
     #[arg(help_heading = "Output", long)]
     html: bool,
 
+    /// Also write a shareable standalone dark-theme SVG race card.
+    #[arg(help_heading = "Output", long)]
+    card: bool,
+
     /// Also write a JUnit XML report — one test case per checked prompt,
     /// so CI test reporters show a failing prompt as a failing test.
     #[arg(help_heading = "Output", long)]
@@ -977,6 +981,7 @@ pub(crate) fn build_run_config(
         json: cli.json,
         csv: cli.csv,
         html: cli.html,
+        card: cli.card,
         junit: cli.junit,
         sarif: cli.sarif,
         out: cli.out,
