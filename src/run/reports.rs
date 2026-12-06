@@ -222,6 +222,33 @@ pub(super) fn write_reports_full(
         write_atomic(Path::new(&path), svg.as_bytes())?;
         cfg.status(format!("\u{1f3a8} svg card saved to {path}"));
     }
+    if let Some(target) = &cfg.pr_comment {
+        let groups = if cfg.winner {
+            let weights = llmrace::score::applied_weights(summaries, &cfg.weights);
+            llmrace::score::score_groups(summaries, &weights)
+        } else {
+            Vec::new()
+        };
+        let comment = report::pr_comment_markdown(
+            summaries,
+            &cfg.prompt,
+            actual_runs,
+            cfg.bench.max_tokens,
+            &report::PrCommentOptions {
+                regression: regression.map(|r| (r, cfg.max_regression, cfg.require_significance)),
+                fail_on_inconclusive: cfg.fail_on_inconclusive,
+                slo_breaches: slo_breaches.unwrap_or(&[]),
+                scored: &groups,
+                sampling: Some(&cfg.bench.sampling),
+            },
+        );
+        if target == "-" {
+            print!("{comment}");
+        } else {
+            write_atomic(Path::new(target), comment.as_bytes())?;
+            cfg.status(format!("\u{1f4ac} pr comment saved to {target}"));
+        }
+    }
     Ok(())
 }
 
