@@ -463,6 +463,17 @@ pub(crate) struct Cli {
     #[arg(help_heading = "Prompt shaping", long)]
     sweep: Option<String>,
 
+    /// Long-context prefill & cache scaling sweep at comma-separated token
+    /// budgets (e.g. `1k,4k,16k`). Generates deterministic prompts sized to
+    /// each target context length; pair with `--prompt-cache 5m --warmup-mode probe`.
+    #[arg(
+        help_heading = "Prompt shaping",
+        long,
+        value_name = "SIZES",
+        conflicts_with_all = ["sweep", "workload", "preset", "tools", "ramp", "ramp_rps", "watch", "suite"]
+    )]
+    context_tokens: Option<String>,
+
     /// Load a named profile from llmrace.toml (explicit flags win).
     #[arg(help_heading = "Prompt shaping", long)]
     profile: Option<String>,
@@ -478,6 +489,21 @@ pub(crate) struct Cli {
     /// List curated built-in benchmark presets (`--preset`).
     #[arg(help_heading = "Modes", long)]
     list_presets: bool,
+
+    /// Import a Promptfoo (YAML/JSON), OpenAI Evals (JSONL), or HuggingFace
+    /// (JSONL) dataset into an `llmrace` JSONL workload (`--out -` for stdout).
+    #[arg(help_heading = "Modes", long, value_name = "FILE")]
+    import_workload: Option<String>,
+
+    /// Source format for `--import-workload`: `auto` (default), `promptfoo`,
+    /// `openai-evals`, or `huggingface`.
+    #[arg(
+        help_heading = "Modes",
+        long,
+        value_name = "FORMAT",
+        default_value = "auto"
+    )]
+    import_format: String,
 
     /// List the models a provider currently offers (e.g. `--models groq`).
     /// Bare `--models` lists models for every auto-detected provider.
@@ -724,6 +750,9 @@ async fn dispatch(cli: Cli, config: Option<llmrace::config::Config>) -> Result<i
     if cli.list_presets {
         return modes::list_presets(cli.json).map(|_| 0);
     }
+    if let Some(src) = &cli.import_workload {
+        return modes::import_workload(src, &cli.import_format, &cli.out).map(|_| 0);
+    }
     if let Some(target) = &cli.models {
         let custom = cli.custom_endpoint_args();
         return modes::models_for_cli(target, custom.as_ref(), &cli.model, config.as_ref())
@@ -868,9 +897,28 @@ pub(crate) fn build_run_config(
     };
     let effective_config = config.or(discovered.as_ref());
     let selected = resolve_providers(&cli, effective_config)?;
-    let custom_variants = effective_config
+    let mut custom_variants = effective_config
         .map(|c| c.variants.clone())
         .unwrap_or_default();
+    let mut sweep = cli.sweep.clone();
+    if let Some(spec) = &cli.context_tokens {
+        if cli.workload.is_some() || cli.preset.is_some() {
+            anyhow::bail!("--context-tokens cannot be combined with --workload or --preset");
+        }
+        let sizes = llmrace::context::parse_sizes(spec).map_err(|e| anyhow::anyhow!("{e}"))?;
+        let question = if cli.prompt == llmrace::race::DEFAULT_PROMPT {
+            llmrace::context::DEFAULT_CONTEXT_QUESTION
+        } else {
+            cli.prompt.as_str()
+        };
+        let generated = llmrace::context::build_variants(&sizes, question);
+        let mut names = Vec::with_capacity(generated.len());
+        for (name, prompt) in generated {
+            names.push(name.clone());
+            custom_variants.insert(name, prompt);
+        }
+        sweep = Some(names.join(","));
+    }
 
     // pre-flight: fail fast on experimental providers missing credentials
     // (better than starting the race and failing on the first request)
@@ -928,6 +976,8 @@ pub(crate) fn build_run_config(
         format!("workload {path} ({} prompts)", workload.len())
     } else if let Some(preset_name) = &cli.preset {
         format!("preset {preset_name} ({} prompts)", workload.len())
+    } else if let Some(spec) = &cli.context_tokens {
+        format!("context sweep ({spec})")
     } else {
         cli.prompt.clone()
     };
@@ -995,7 +1045,7 @@ pub(crate) fn build_run_config(
         model_overrides: cli.model,
         bench,
         prompt: prompt_label,
-        sweep: cli.sweep,
+        sweep,
         custom_variants,
         ramp: cli.ramp,
         ramp_rps: cli.ramp_rps,
@@ -1155,6 +1205,7 @@ fn apply_profile_fields(
         && !explicit("prompt_file")
         && !explicit("workload")
         && !explicit("preset")
+        && !explicit("context_tokens")
     {
         if let Some(prompt) = &profile.prompt {
             cli.prompt = prompt.clone();
