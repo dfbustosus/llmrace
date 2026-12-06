@@ -109,7 +109,7 @@ llmrace openai groq -n 5 \
   --json --junit --sarif
 ```
 
-Use as a one-line GitHub Action (`dfbustosus/llmrace-action@v1`), copy [`docs/example-latency-gate.yml`](docs/example-latency-gate.yml), or run as a `pre-commit` hook (`rev: v1.51.0`). See [CI Quality Gates, SLOs & Distributed Probes](docs/guide/ci-gates.md).
+Use as a one-line GitHub Action (`dfbustosus/llmrace-action@v1`), copy [`docs/example-latency-gate.yml`](docs/example-latency-gate.yml), or run as a `pre-commit` hook (`rev: v1.52.0`). See [CI Quality Gates, SLOs & Distributed Probes](docs/guide/ci-gates.md).
 
 ## Real-world results
 
