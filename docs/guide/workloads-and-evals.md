@@ -1,0 +1,118 @@
+# Workloads, Tool Evals, Judge & Caching
+
+## JSONL Workloads (`--workload`)
+
+A `--workload` JSONL file shares the exact same prompt sequence across every lane, in order (wrapping if `-n` exceeds line count), and adds a per-prompt breakdown table to reports:
+
+```bash
+llmrace openai groq --workload examples/workloads/short-answer.jsonl --winner
+llmrace openai groq --workload examples/workloads/short-answer.jsonl --ramp 1,2,4
+```
+
+Each JSONL line supports:
+
+| Field | Description |
+|-------|-------------|
+| `id` | Stable prompt identifier reported in per-prompt tables and CI `regression.failures[].prompt_id` |
+| `prompt` or `messages` | Single user prompt string, or multi-turn conversation ending on a user turn |
+| `system` | Optional per-prompt system prompt override |
+| `expect` | Expected answer (trimmed text, JSON object, number, regex pattern, or JSON Schema) |
+| `match` | `exact` (default), `contains` (case-sensitive substring), `regex` (1 MiB DFA cap), or `json_schema` |
+| `tool` | Single function tool schema whose streamed arguments are validated |
+| `tools` + `expect_tool` | Multi-tool array (up to 64 schemas, mutually exclusive with `tool`) grading both tool selection (`tool_selection_rate`) and argument schema compliance |
+| `rubric` | Per-prompt grading criterion when `--judge` is configured (overrides CLI `--rubric`) |
+
+---
+
+## Structured Outputs (`--json-output`, `--response-schema`)
+
+Force structured output across wires and grade compliance with `match: "json_schema"`:
+
+```bash
+# Force JSON mode across wires (OpenAI Chat/Responses, Cohere, Gemini, native Ollama)
+llmrace openai openai-responses gemini --json-output
+
+# Force an explicit JSON Schema and grade output compliance
+llmrace openai groq --response-schema answer.schema.json \
+  --workload examples/workloads/short-answer.jsonl
+```
+
+---
+
+## Tool Calling (`--tools` & Multi-Tool Selection)
+
+```bash
+# Built-in tool-calling tasks (weather, math, lookup)
+llmrace openai groq --tools math
+```
+
+Streamed tool names and tool-call argument chunks are decoded across all 7 real streaming wires (`OpenAiCompat`, `OpenAiResponses`, `Anthropic`, `Gemini`/`Vertex`, `Cohere`, `Bedrock`, `Ollama`), including zero-argument tool calls (`{}`) and ITL tracking on tool-call-only streams.
+
+---
+
+## Post-Measurement LLM-as-Judge & `$/pass`
+
+Grade open-ended answers strictly **after** all candidate lanes finish, so judge latency never contaminates candidate TTFT, total latency, ITL, `achieved_rps`, or `cost_per_run_usd`:
+
+```bash
+# Judge answers against a rubric
+llmrace openai anthropic gemini --judge openai=gpt-4o-mini \
+  --rubric "Answer accurately in under 3 sentences with no unsupported claims." --winner
+
+# Rank by cost-per-correct-answer ($/pass) + quality + speed
+llmrace openai anthropic gemini --judge openai=gpt-4o-mini \
+  --rubric "Must return a valid SQL query using a CTE." \
+  --winner --weights ttfb=20,tps=20,task=30,cost_per_pass=30
+```
+
+- Judge prompts isolate candidate outputs inside unpredictable per-call nonce delimiters and validate `0.0..=1.0` JSON verdicts fail-closed (`judge_errors` marks `task_ok = false` so CI gates never turn false-green).
+- `$/pass` (`cost_per_pass_usd`) computes `total_successful_cost / passed_requests` and can be weighted directly via `--weights cost_per_pass=...`.
+
+---
+
+## Reasoning Effort & Thinking Budgets
+
+Control reasoning depth natively across wires without rewriting requests:
+
+```bash
+llmrace openai anthropic gemini ollama-native \
+  --reasoning-effort low --thinking-budget 2048 --max-tokens 4096
+
+# Explicitly disable thinking where supported (distinct from leaving unset in request_sha256)
+llmrace openai anthropic gemini --reasoning-effort off
+```
+
+Wire mapping:
+- **OpenAI Chat / Responses:** `reasoning_effort` / `reasoning.effort` (`off` → `"none"`)
+- **Anthropic & Bedrock Claude:** `thinking` + `output_config.effort` (requires `--max-tokens` > `--thinking-budget`)
+- **Gemini & Vertex:** `generationConfig.thinkingConfig`
+- **Native Ollama (`ollama-native`):** `think`
+
+---
+
+## Prompt Prefix Caching (`--prompt-cache`)
+
+Measure real cold-vs-warm TTFT and net per-round cache savings across wires:
+
+```bash
+# 5m or 1h prefix cache TTL (alias: --cache-prefix); pair with --warmup-mode probe
+llmrace openai anthropic --system "You are a concise analyst." \
+  --prompt-cache 5m --warmup-mode probe -n 5
+
+llmrace anthropic bedrock --system "You are a concise analyst." \
+  --cache-prefix 1h --warmup-mode probe -n 5
+```
+
+- Attaches Anthropic `cache_control` (+ `extended-cache-ttl-2025-04-11` beta header for `1h`), Bedrock Converse `cachePoint`, and OpenAI deterministic `prompt_cache_key` routing hashes.
+- `--warmup-mode probe` sends a minimal `ping` without cache breakpoints so warmup establishes TLS without secretly priming your workload's KV cache.
+- Reports surface token-weighted `cache_hit_rate`, median `cold_ttfb_ms` vs `warm_ttfb_ms`, and signed `cache_savings_usd`.
+
+---
+
+## Suites (`--suite`)
+
+Run multiple independent races in one combined report:
+
+```bash
+llmrace --suite examples/llmrace.suite.toml
+```
