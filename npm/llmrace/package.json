@@ -1,0 +1,44 @@
+{
+  "name": "llmrace",
+  "version": "1.51.0",
+  "description": "Race LLM providers head-to-head: latency, TTFT, tokens/s, cost, and a statistically sound CI gate that names the prompt.",
+  "license": "MIT OR Apache-2.0",
+  "homepage": "https://dfbustosus.github.io/llmrace/",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/dfbustosus/llmrace.git"
+  },
+  "bugs": {
+    "url": "https://github.com/dfbustosus/llmrace/issues"
+  },
+  "keywords": [
+    "llm",
+    "benchmark",
+    "openai",
+    "anthropic",
+    "latency",
+    "eval",
+    "ci",
+    "mcp",
+    "cli"
+  ],
+  "bin": {
+    "llmrace": "bin/llmrace.js"
+  },
+  "files": [
+    "bin/llmrace.js",
+    "README.md",
+    "LICENSE-MIT",
+    "LICENSE-APACHE"
+  ],
+  "engines": {
+    "node": ">=18"
+  },
+  "optionalDependencies": {
+    "@llmrace/darwin-arm64": "1.51.0",
+    "@llmrace/darwin-x64": "1.51.0",
+    "@llmrace/linux-x64": "1.51.0",
+    "@llmrace/linux-arm64": "1.51.0",
+    "@llmrace/win32-x64": "1.51.0"
+  }
+}
