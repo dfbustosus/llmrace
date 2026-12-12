@@ -19,6 +19,8 @@ exclude = [
   "docs/demo-mcp.gif",
   "docs/demo-mcp.tape",
   "docs/social-preview.png",
+  "docs/studio-demo.gif",
+  "docs/studio-preview.png",
   "docs/sample-card.svg",
   "docs/launch/**",
   "docs/book.toml",
@@ -30,6 +32,7 @@ exclude = [
   "docker/**",
   "npm/**",
   "python/**",
+  "web/**",
   "server.json",
   "install.sh",
   "install.ps1",
@@ -63,10 +66,10 @@ bin-dir = "{ bin }{ binary-ext }"
 
 [features]
 default = ["cli"]
-## CLI binary dependencies (`clap`, `clap_complete`, `clap_mangen`).
-## Library embedders can disable default features (`default-features = false`)
-## to skip CLI parsing dependencies.
-cli = ["dep:clap", "dep:clap_complete", "dep:clap_mangen"]
+## CLI binary dependencies (`clap`, `clap_complete`, `clap_mangen`, and Tokio
+## loopback networking for `--ui`). Library embedders can disable default
+## features (`default-features = false`) to skip CLI/UI dependencies.
+cli = ["dep:clap", "dep:clap_complete", "dep:clap_mangen", "tokio/net", "tokio/io-util"]
 ## SQLite storage backend for history (`--storage sqlite`); requires Rust 1.89.
 sqlite = ["dep:rusqlite"]
 
