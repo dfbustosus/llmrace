@@ -296,12 +296,25 @@ fn race_experiment_variants(cfg: &RunConfig) -> Vec<(String, String)> {
         .collect()
 }
 
+/// Validates a `--storage` backend name without touching the filesystem.
+pub(crate) fn validate_storage_backend(storage: &str) -> Result<()> {
+    match storage {
+        "jsonl" => Ok(()),
+        #[cfg(feature = "sqlite")]
+        "sqlite" => Ok(()),
+        #[cfg(not(feature = "sqlite"))]
+        "sqlite" => anyhow::bail!("sqlite backend requires rebuilding with --features sqlite"),
+        other => anyhow::bail!("unknown storage backend '{other}' (expected jsonl or sqlite)"),
+    }
+}
+
 /// Persists history records using the selected storage backend (`jsonl` or `sqlite`)
 /// and returns the destination path.
 pub(crate) fn record_history_entries(
     storage: &str,
     records: &[llmrace::history::HistoryRecord],
 ) -> Result<PathBuf> {
+    validate_storage_backend(storage)?;
     match storage {
         "jsonl" => {
             let path = llmrace::history::history_path();
@@ -316,14 +329,13 @@ pub(crate) fn record_history_entries(
             llmrace::sqlite::save(&conn, records).with_context(|| "writing sqlite history")?;
             Ok(path)
         }
-        #[cfg(not(feature = "sqlite"))]
-        "sqlite" => anyhow::bail!("sqlite backend requires rebuilding with --features sqlite"),
-        other => anyhow::bail!("unknown storage backend '{other}' (expected jsonl or sqlite)"),
+        _ => unreachable!("validated above"),
     }
 }
 
 /// Loads history records from the selected storage backend (`jsonl` or `sqlite`).
 pub(crate) fn load_history_entries(storage: &str) -> Result<Vec<llmrace::history::HistoryRecord>> {
+    validate_storage_backend(storage)?;
     match storage {
         "jsonl" => Ok(llmrace::history::load(&llmrace::history::history_path())),
         #[cfg(feature = "sqlite")]
@@ -332,9 +344,7 @@ pub(crate) fn load_history_entries(storage: &str) -> Result<Vec<llmrace::history
                 .with_context(|| "opening sqlite history")?;
             Ok(llmrace::sqlite::load(&conn).with_context(|| "reading sqlite history")?)
         }
-        #[cfg(not(feature = "sqlite"))]
-        "sqlite" => anyhow::bail!("sqlite backend requires rebuilding with --features sqlite"),
-        other => anyhow::bail!("unknown storage backend '{other}' (expected jsonl or sqlite)"),
+        _ => unreachable!("validated above"),
     }
 }
 

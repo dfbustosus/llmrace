@@ -168,6 +168,68 @@ pub fn count_records(path: &Path) -> rusqlite::Result<usize> {
     Ok(usize::try_from(count.max(0)).unwrap_or(usize::MAX))
 }
 
+/// Loads up to the newest `limit` records (returned in chronological order)
+/// along with the total row count, opening the database strictly read-only so
+/// missing databases are never created or modified.
+///
+/// Returns `Ok((0, Vec::new()))` when `path` does not exist.
+pub fn load_recent_readonly(
+    path: &Path,
+    limit: usize,
+) -> rusqlite::Result<(usize, Vec<HistoryRecord>)> {
+    let flags =
+        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX;
+    let conn = match Connection::open_with_flags(path, flags) {
+        Ok(c) => c,
+        Err(rusqlite::Error::SqliteFailure(err, _))
+            if err.code == rusqlite::ErrorCode::CannotOpen && !path.exists() =>
+        {
+            return Ok((0, Vec::new()));
+        }
+        Err(e) => return Err(e),
+    };
+    conn.busy_timeout(Duration::from_secs(2))?;
+    let total_i64: i64 = conn.query_row("SELECT COUNT(*) FROM runs", [], |row| row.get(0))?;
+    let total = usize::try_from(total_i64.max(0)).unwrap_or(usize::MAX);
+    if limit == 0 || total == 0 {
+        return Ok((total, Vec::new()));
+    }
+    let lim = i64::try_from(limit).unwrap_or(i64::MAX);
+    let mut stmt = conn.prepare(
+        "SELECT timestamp_unix, provider, model, variant, concurrency,
+                mean_total_ms, p95_total_ms, mean_ttfb_ms, mean_tokens_per_sec,
+                itl_p95_ms, reasoning_tokens, thinking_ms,
+                failure_rate, goodput_tokens_per_sec, retry_attempts, cost_per_run_usd,
+                task_pass_rate, request_sha256
+         FROM runs ORDER BY timestamp_unix DESC, rowid DESC LIMIT ?1",
+    )?;
+    let rows = stmt.query_map([lim], |row| {
+        Ok(HistoryRecord {
+            timestamp_unix: row.get::<_, i64>(0)?.max(0) as u64,
+            provider: row.get(1)?,
+            model: row.get(2)?,
+            variant: row.get(3)?,
+            concurrency: row.get::<_, i64>(4)?.max(0) as usize,
+            mean_total_ms: row.get(5)?,
+            p95_total_ms: row.get(6)?,
+            mean_ttfb_ms: row.get(7)?,
+            mean_tokens_per_sec: row.get(8)?,
+            itl_p95_ms: row.get(9)?,
+            reasoning_tokens: row.get::<_, Option<i64>>(10)?.map(|v| v.max(0) as u64),
+            thinking_ms_estimate: row.get(11)?,
+            failure_rate: row.get(12)?,
+            goodput_tokens_per_sec: row.get(13)?,
+            retry_attempts: row.get::<_, Option<i64>>(14)?.unwrap_or(0).max(0) as u64,
+            cost_per_run_usd: row.get(15)?,
+            task_pass_rate: row.get(16)?,
+            request_sha256: row.get(17)?,
+        })
+    })?;
+    let mut records: Vec<HistoryRecord> = rows.collect::<rusqlite::Result<_>>()?;
+    records.reverse();
+    Ok((total, records))
+}
+
 #[cfg(test)]
 mod tests {
     #![allow(clippy::unwrap_used)]
@@ -310,6 +372,38 @@ mod tests {
                 .unwrap();
         }
         assert!(count_records(&empty).is_err());
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn load_recent_readonly_handles_missing_and_limits_chronologically() {
+        let dir = unique_temp_dir("recent-ro");
+        let missing = dir.join("nested").join("history.sqlite3");
+        let (total, rows) = load_recent_readonly(&missing, 10).unwrap();
+        assert_eq!(total, 0);
+        assert!(rows.is_empty());
+        assert!(!missing.exists(), "must not create missing database");
+
+        let db_path = dir.join("history.sqlite3");
+        {
+            let conn = open(&db_path).unwrap();
+            save(
+                &conn,
+                &[
+                    sample_record(10, "p1"),
+                    sample_record(20, "p2"),
+                    sample_record(30, "p3"),
+                    sample_record(40, "p4"),
+                ],
+            )
+            .unwrap();
+        }
+        let (total, recent) = load_recent_readonly(&db_path, 2).unwrap();
+        assert_eq!(total, 4);
+        assert_eq!(recent.len(), 2);
+        assert_eq!(recent[0].provider, "p3");
+        assert_eq!(recent[1].provider, "p4");
 
         let _ = std::fs::remove_dir_all(&dir);
     }

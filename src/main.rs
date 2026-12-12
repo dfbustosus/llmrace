@@ -6,6 +6,8 @@
 mod mcp;
 mod modes;
 mod run;
+#[deny(clippy::unwrap_used)]
+mod ui;
 
 use anyhow::{Context, Result};
 use clap::Parser;
@@ -235,6 +237,46 @@ pub(crate) struct Cli {
     /// baselines as tools (race, gate, doctor, list).
     #[arg(help_heading = "Modes", long)]
     mcp: bool,
+
+    /// Launch the interactive local Web Studio (`http://127.0.0.1:<port>`)
+    /// with live streaming race track, interactive weight sliders, Pareto
+    /// frontier, ROI calculator, diff inspector, and 2x PNG/SVG card export.
+    #[arg(
+        help_heading = "Modes",
+        long,
+        conflicts_with_all = [
+            "mcp",
+            "watch",
+            "suite",
+            "ramp",
+            "ramp_rps",
+            "compare",
+            "merge",
+            "doctor",
+            "schema",
+            "dashboard",
+            "trend",
+            "recommend",
+            "list",
+            "list_presets",
+            "init",
+            "man",
+            "version_json",
+            "alert_test",
+            "import_workload",
+            "models",
+            "completions",
+        ]
+    )]
+    ui: bool,
+
+    /// Loopback TCP port for `--ui` (use `0` for an OS-assigned port).
+    #[arg(help_heading = "Modes", long, default_value_t = 7878, requires = "ui")]
+    ui_port: u16,
+
+    /// With `--ui`: print the Studio URL without auto-opening a browser.
+    #[arg(help_heading = "Modes", long, requires = "ui")]
+    no_open: bool,
 
     /// Compare two saved JSON reports side by side (a.json,b.json) and exit.
     #[arg(help_heading = "Modes", long, value_delimiter = ',')]
@@ -739,6 +781,11 @@ async fn dispatch(cli: Cli, config: Option<llmrace::config::Config>) -> Result<i
     if cli.mcp {
         return mcp::serve().await.map(|_| 0);
     }
+    if cli.ui {
+        return ui::serve(cli.ui_port, !cli.no_open, &cli.storage)
+            .await
+            .map(|_| 0);
+    }
     if cli.doctor {
         return modes::doctor(cli.json).await.map(|_| 0);
     }
@@ -1165,7 +1212,8 @@ fn resolve_judge_arg(
 }
 
 const NO_PROVIDERS_HINT: &str = "no providers configured.\n\n\
-Try an instant zero-key demo:\n  \
+Try the interactive Web Studio or an instant zero-key CLI demo:\n  \
+  llmrace --ui\n  \
   llmrace mock mock --preset coding --winner --card\n\n\
 Or configure an API key / local model server:\n  \
   export OPENAI_API_KEY=...        # also ANTHROPIC_API_KEY, GEMINI_API_KEY, GROQ_API_KEY, OPENROUTER_API_KEY\n  \

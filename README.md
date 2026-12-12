@@ -4,7 +4,7 @@
 
 **The same request, every provider, one verdict.**
 
-*`hyperfine` + a statistical CI quality gate for LLMs — live TUI, TTFT, tokens/s, p95, reasoning split, prompt-cache savings, `$/pass`, and Welch's t-test.*
+*`hyperfine` + a statistical CI quality gate + an interactive local Web Studio (`--ui`) for LLMs — live F1 race track, TTFT, tokens/s, p95, reasoning split, prompt-cache savings, `$/pass`, and Welch's t-test.*
 
 [![CI](https://img.shields.io/github/actions/workflow/status/dfbustosus/llmrace/ci.yml?style=flat-square&logo=githubactions&label=CI)](https://github.com/dfbustosus/llmrace/actions)
 [![Crates.io](https://img.shields.io/crates/v/llmrace?style=flat-square&logo=rust&color=3390FF)](https://crates.io/crates/llmrace)
@@ -22,9 +22,9 @@
 
 ---
 
-![llmrace demo](docs/demo.gif)
+![llmrace Studio live demo](docs/studio-demo.gif)
 
-*Four frontier models stream the same workload live, ranked by goodput with cost, pass rate, and a Welch significance verdict. Works offline with `mock` or locally with `ollama`, `vllm`, `sglang`, `mlx`, `lmstudio`, and `llamacpp`.*
+*`llmrace --ui` — live SSE streaming race, Welch's t-test verdict, interactive `$/pass` decision sliders & Pareto frontier, monthly ROI simulator, 2× Retina share card designer, and offline CI regression diff workbench (zero API keys needed for the 4-model showcase). Works offline with `mock` or locally with `ollama`, `vllm`, `sglang`, `mlx`, `lmstudio`, and `llamacpp`.*
 
 ## Install
 
@@ -52,28 +52,42 @@ docker run --rm -e OPENAI_API_KEY ghcr.io/dfbustosus/llmrace openai -n 5
 
 Also available via `cargo install llmrace`, [GitHub Releases](https://github.com/dfbustosus/llmrace/releases) (Linux/macOS/Windows with SHA-256 checksums), and as a one-line GitHub Action (`dfbustosus/llmrace-action@v1`). See [Getting Started & Installation](docs/guide/getting-started.md).
 
+## Interactive local Web Studio (`llmrace --ui`)
+
+Run `llmrace --ui` to open the embedded React + TypeScript + Tailwind telemetry workbench locally on `127.0.0.1` — zero accounts, zero external CDNs, zero telemetry:
+
+![llmrace Studio interactive telemetry workbench](docs/studio-preview.png)
+
+*Live SSE telemetry track with dual-phase TTFT/decode bars & sparklines, Welch's t-test verdict, real-time decision weight sliders, interactive Pareto frontier (`TTFT vs Goodput` & `$/pass vs Accuracy`), 95% CI latency decomposition, monthly migration ROI simulator, side-by-side output & judge diff inspector, offline `baseline.json` vs `candidate.json` Regression Diff workbench, and 1-click **2× Retina PNG** / SVG race card designer.*
+
 ## Quick start
 
 ```bash
-# 1. Try it right now with zero API keys — podium + Welch significance verdict
+# 1. Launch the interactive local Web Studio (no API keys needed — 1-click demo, live F1 track, sliders, Pareto chart & 2x PNG cards)
+llmrace --ui
+
+# 2. Or try the CLI right now with zero API keys — podium + Welch significance verdict
 llmrace mock mock --no-tui -n 3 --warmup 0 --winner
 
-# 2. Race cloud and local providers head-to-head (auto-detects configured env vars if omitted)
+# 3. Race cloud and local providers head-to-head (auto-detects configured env vars if omitted)
 llmrace openai anthropic groq gemini ollama=llama3.2:1b --winner
 
-# 3. Run a curated benchmark pack with zero setup, rank by $/pass, and export a shareable SVG card + HTML diff explorer
+# 4. Run a curated benchmark pack with zero setup, rank by $/pass, and export a shareable SVG card + HTML diff explorer
 llmrace openai anthropic gemini \
   --preset coding --winner --card --html \
   --weights ttfb=20,tps=20,task=30,cost_per_pass=30
 
-# 4. Turn recorded race history directly into a production LiteLLM router config
+# 5. Turn recorded race history directly into a production LiteLLM router config
 llmrace --recommend --export litellm --out litellm_config.yaml
 ```
+
+![llmrace CLI live terminal race](docs/demo.gif)
 
 ## Why llmrace
 
 Every provider claims to be the fastest. `llmrace` sends the same streaming request to all of them simultaneously, refuses to let noise or broken rounds cheat, and stays in CI to catch silent regressions:
 
+- **Interactive local Web Studio (`llmrace --ui`):** Embedded React 19 + TypeScript + Tailwind CSS telemetry workbench served straight from the single safe-Rust binary (strictly `127.0.0.1`, strict `'self'` CSP, zero external CDNs, zero telemetry) — live SSE race track with sparklines, real-time decision weight sliders + interactive Pareto frontier + 95% CI latency decomposition, monthly migration ROI simulator, side-by-side output/tool/judge diff inspector, offline `baseline.json` vs `candidate.json` Regression Diff workbench, customizable **2× Retina PNG** & SVG card designer, History & LiteLLM Router export, and drag-and-drop `race.json` analysis.
 - **Honest speed & reliability:** Measures TTFT, TPOT, ITL p50/p95/p99, stutters (>250 ms), and **goodput** (`tokens/s × success_rate`) — a lane dropping half its rounds never wins on survivors.
 - **Statistical rigor, not vibes:** Student-t 95% CIs, 3σ outlier flags, and **Welch's t-test** between the top two lanes (`p < 0.05`) so you know whether a gap is real or noise.
 - **Reasoning & cache honesty:** Separates hidden reasoning tokens (`🧠`) from visible output, prevents post-thinking burst inflation, and benchmarks native prefix caching (`--prompt-cache 5m|1h --warmup-mode probe`) with cold-vs-warm TTFT and net `cache_savings_usd`.

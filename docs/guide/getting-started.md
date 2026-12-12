@@ -91,6 +91,23 @@ llmrace --man > llmrace.1
 
 ## Core Workflows
 
+### 0. Interactive Local Web Studio (`--ui`)
+
+Launch the embedded browser Studio directly from the single static binary (strictly bound to `127.0.0.1`, zero telemetry, zero external CDNs):
+
+```bash
+# Start Studio on http://127.0.0.1:7878 and open your browser
+llmrace --ui
+
+# Custom port or headless mode (prints URL without opening a browser)
+llmrace --ui --ui-port 8080 --no-open
+```
+
+Inside the Studio you can:
+- Click **Run Interactive 4-Model Showcase** (zero API keys) or pick auto-detected cloud providers and running local daemons (`ollama`, `mlx`, `vllm`, `sglang`, `lmstudio`, `llamacpp`) and watch the live SSE telemetry track with dual-phase TTFT/decode bars and sparklines.
+- Drag **TTFT / Goodput / p95 / Accuracy / Cost / `$/pass`** decision weight sliders with real-time podium, interactive Pareto frontier (`TTFT vs Goodput` & `$/pass vs Accuracy`), and stacked 95% CI latency decomposition updates.
+- Project monthly spend & savings in the **Production Cost & Migration ROI Simulator**, inspect side-by-side outputs / tool calls / judge rationales, compare committed baselines in the offline **Regression Diff** workbench, browse **History & Router** (with LiteLLM YAML export), drop any local `race.json` for client-side inspection, and export **2× Retina PNG** or SVG race cards, CLI commands, and GitHub Action CI gates in one click.
+
 ### 1. First Race (No API Key Required)
 
 ```bash
