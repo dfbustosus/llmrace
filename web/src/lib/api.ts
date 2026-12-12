@@ -6,6 +6,7 @@ import type {
   StudioMeta,
   Weights,
 } from '../types';
+import { MAX_MONTHLY_VOLUME } from './roi';
 
 function extractAndScrubSessionToken(): string {
   const meta = document.querySelector('meta[name="llmrace-token"]');
@@ -86,7 +87,7 @@ export async function fetchServerCardSvg(
   if (cleanTag) payload.tag = cleanTag;
   if (monthlyRequests !== undefined && Number.isFinite(monthlyRequests)) {
     const rounded = Math.round(monthlyRequests);
-    if (rounded >= 1 && rounded <= 1_000_000_000_000) {
+    if (rounded >= 1 && rounded <= MAX_MONTHLY_VOLUME) {
       payload.monthly_requests = rounded;
     }
   }
