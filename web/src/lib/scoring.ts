@@ -22,7 +22,10 @@ export const LANE_COLORS = [
 
 export function stripControl(value: unknown): string {
   if (value === null || value === undefined) return '';
-  return String(value).replace(/[\x00-\x1f\x7f-\x9f\u2028\u2029\u202a-\u202e\u2066-\u2069]/g, '');
+  return String(value).replace(
+    /[\x00-\x1f\x7f-\x9f\u2028\u2029\u202a-\u202e\u2066-\u2069\ufffe\uffff]/g,
+    '',
+  );
 }
 
 export function finiteNum(value: unknown): number | null {
