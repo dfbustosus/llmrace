@@ -16,7 +16,7 @@
 
 *Single static binary · 100% safe Rust · Zero telemetry · 26+ cloud & local providers · Built-in MCP server*
 
-**[Documentation](https://dfbustosus.github.io/llmrace/)** · **[Quick Start](#quick-start)** · **[CI Gate](#ci-quality-gate)** · **[Live Benchmarks](docs/guide/benchmarks.md)** · **[MCP Server](#mcp-server-python-api--rust-library)** · **[Roadmap](ROADMAP.md)**
+**[🌐 Live Interactive Playground (No Install)](https://dfbustosus.github.io/llmrace/studio/)** · **[Documentation](https://dfbustosus.github.io/llmrace/)** · **[Quick Start](#quick-start)** · **[CI Gate](#ci-quality-gate)** · **[Live Benchmarks](docs/guide/benchmarks.md)** · **[MCP Server](#mcp-server-python-api--rust-library)** · **[Roadmap](ROADMAP.md)**
 
 </div>
 
@@ -37,7 +37,7 @@ uvx llmrace mock mock --no-tui -n 3 --warmup 0 --winner
 pip install llmrace
 
 # Node.js (zero-install wrapper for prebuilt platform binaries)
-npx llmrace mock mock --no-tui -n 3 --warmup 0 --winner
+npx @dfbustosus/llmrace mock mock --no-tui -n 3 --warmup 0 --winner
 
 # Shell / PowerShell (SHA-256 verified) or Nix
 curl -fsSL https://raw.githubusercontent.com/dfbustosus/llmrace/main/install.sh | sh
@@ -52,9 +52,9 @@ docker run --rm -e OPENAI_API_KEY ghcr.io/dfbustosus/llmrace openai -n 5
 
 Also available via `cargo install llmrace`, [GitHub Releases](https://github.com/dfbustosus/llmrace/releases) (Linux/macOS/Windows with SHA-256 checksums), and as a one-line GitHub Action (`dfbustosus/llmrace-action@v1`). See [Getting Started & Installation](docs/guide/getting-started.md).
 
-## Interactive local Web Studio (`llmrace --ui`)
+## Interactive local Web Studio (`llmrace --ui`) & Live Playground
 
-Run `llmrace --ui` to open the embedded React + TypeScript + Tailwind telemetry workbench locally on `127.0.0.1` — zero accounts, zero external CDNs, zero telemetry:
+Try the **[Interactive Browser Playground (zero install)](https://dfbustosus.github.io/llmrace/studio/)** right now (Cloud Coding, Reasoning Thinking Split, and Local Apple Silicon MLX vs Ollama vs llama.cpp shootouts, plus client-side `race.json` drop-in inspection) — or run `llmrace --ui` to launch the full local Studio on `127.0.0.1` against your own providers with zero accounts, zero external CDNs, and zero telemetry:
 
 ![llmrace Studio interactive telemetry workbench](docs/studio-preview.png)
 
@@ -232,7 +232,7 @@ assert!(!outcome.gate(&baseline, GatePolicy::ci_default()).gate_failed(true));
 
 ## Roadmap & Contributing
 
-See [ROADMAP.md](ROADMAP.md) for the active milestones (docs site, shareable SVG race cards & Pareto charts, `npx llmrace`, typed Python API, sticky PR comments, built-in `--preset` benchmark packs, long-context prefill sweeps, and daily live benchmark index).
+See [ROADMAP.md](ROADMAP.md) for the active milestones (docs site, interactive Web Studio & live browser playground, shareable SVG/PNG race cards & Pareto charts, scoped npm wrapper, typed Python API, sticky PR comments, built-in `--preset` benchmark packs, long-context prefill sweeps, and daily live benchmark index).
 
 PRs are welcome — adding an OpenAI-compatible provider takes ~40 lines in [`src/provider/spec.rs`](src/provider/spec.rs). Check [`good first issue`](https://github.com/dfbustosus/llmrace/issues?q=is%3Aissue+is%3Aopen+label%3A%22good+first+issue%22) and [CONTRIBUTING.md](CONTRIBUTING.md).
 
