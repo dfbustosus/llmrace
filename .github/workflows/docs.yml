@@ -30,7 +30,7 @@ jobs:
           mdbook-version: "0.4.48"
       - name: Build book
         run: mdbook build docs
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v7
         with:
           node-version: "22"
           cache: npm
