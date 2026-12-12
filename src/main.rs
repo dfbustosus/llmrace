@@ -1325,8 +1325,9 @@ fn discover_local_providers(
         .filter(|p| is_builtin_local_provider(p) && *p.id != *"ollama-native")
         .collect();
     // On Apple Silicon, prefer `mlx` when a single server is listening on :8080.
-    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
-    candidates.sort_by_key(|p| usize::from(*p.id != *"mlx"));
+    if cfg!(all(target_os = "macos", target_arch = "aarch64")) {
+        candidates.sort_by_key(|p| usize::from(*p.id != *"mlx"));
+    }
 
     let mut seen_ports: std::collections::BTreeSet<u16> = std::collections::BTreeSet::new();
     let mut discovered = Vec::new();
