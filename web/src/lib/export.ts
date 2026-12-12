@@ -1,4 +1,5 @@
 import type { ProviderReport, RaceReport, Weights } from '../types';
+import { computeStudioRoiHeadline } from './roi';
 import {
   finiteNum,
   fmtMs,
@@ -12,6 +13,8 @@ import {
   scoreGroups,
   stripControl,
 } from './scoring';
+
+export { computeStudioRoiHeadline };
 
 const MAX_CANVAS_W = 4096;
 const MAX_CANVAS_H = 8192;
@@ -106,13 +109,14 @@ export function buildGitHubActionYaml(report: RaceReport, activePreset?: string)
 
 /**
  * Generates a high-craft dark-theme social/PR benchmark SVG card with optional
- * hardware/environment tag, proportional goodput bars, TTFT, p95, pass rate,
- * $/pass, podium scores, and Welch significance verdict.
+ * hardware/environment tag, monthly migration ROI banner, proportional goodput
+ * bars, TTFT, p95, pass rate, $/pass, podium scores, and Welch verdict.
  */
 export function buildStudioRaceCardSvg(
   report: RaceReport,
   weights: Weights,
   hardwareTag: string,
+  monthlyVolume?: number | null,
 ): string {
   const groups = scoreGroups(report.providers, weights);
   const scoreMap = new Map<string, number>();
@@ -127,14 +131,16 @@ export function buildStudioRaceCardSvg(
     .sort((a, b) => laneGoodput(b) - laneGoodput(a))
     .slice(0, 10);
 
+  const roiHeadline = computeStudioRoiHeadline(report, monthlyVolume);
   const W = 960;
   const rowH = 54;
   const headerH = 104;
-  const footerH = 66;
+  const roiH = roiHeadline ? 40 : 0;
+  const footerH = 66 + roiH;
   const H = headerH + Math.max(1, ranked.length) * rowH + footerH;
   const maxGoodput = Math.max(1, ...ranked.map(laneGoodput));
 
-  const cleanTag = stripControl(hardwareTag).trim().slice(0, 48);
+  const cleanTag = stripControl(hardwareTag).trim().slice(0, 80);
   const rawSig = report.significance;
   const sig =
     rawSig &&
@@ -232,8 +238,17 @@ export function buildStudioRaceCardSvg(
   lines.push(
     `<text x="32" y="${fy + 25}" fill="${sig?.significant ? '#34d399' : '#a1a1aa'}" font-family="ui-monospace,SFMono-Regular,Menlo,monospace" font-size="11.5" font-weight="600">${escapeXml(verdictLine.slice(0, 108))}</text>`,
   );
+  if (roiHeadline) {
+    const ry = fy + 36;
+    lines.push(
+      `<rect x="24" y="${ry}" width="${W - 48}" height="28" rx="7" fill="#052e16" fill-opacity="0.7" stroke="#10b981" stroke-opacity="0.45"/>`,
+    );
+    lines.push(
+      `<text x="38" y="${ry + 18}" fill="#34d399" font-family="ui-monospace,SFMono-Regular,Menlo,monospace" font-size="11.5" font-weight="700">${escapeXml(roiHeadline.slice(0, 114))}</text>`,
+    );
+  }
   lines.push(
-    `<text x="${W - 32}" y="${fy + 45}" text-anchor="end" fill="#52525b" font-family="ui-monospace,SFMono-Regular,Menlo,monospace" font-size="11">github.com/dfbustosus/llmrace  ·  single-binary safe Rust</text>`,
+    `<text x="${W - 32}" y="${fy + roiH + 45}" text-anchor="end" fill="#52525b" font-family="ui-monospace,SFMono-Regular,Menlo,monospace" font-size="11">github.com/dfbustosus/llmrace  ·  single-binary safe Rust</text>`,
   );
   lines.push(`</svg>`);
   return lines.join('\n');
