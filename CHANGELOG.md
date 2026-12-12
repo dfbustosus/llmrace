@@ -9,6 +9,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **Additive public struct fields & report APIs (semver minor notice):**
+  - `bench::LaneSummary::cost_per_request_usd`
+  - `report::PrCommentOptions::{tag: Option<&'a str>, monthly_requests: Option<u64>}`
+  - `report::{SvgCardOptions, svg_card_with_options, HtmlReportOptions, html_report_with_options, MonthlyRoiRow, MonthlyRoiSummary, monthly_roi, parse_monthly_requests, normalize_tag, format_volume, format_monthly_usd, tag_note, MAX_MONTHLY_REQUESTS, MAX_TAG_CHARS}`
+  - `race::RaceOutcome::{svg_card_with_options, monthly_roi}`
+- **Hardware/Environment Badges (`--tag`) & Monthly Production ROI Projections (`--monthly-requests`) (`src/report/roi.rs`, `src/report/{svg,html,pr_comment,mod}.rs`, `src/race.rs`, `src/run/`, `src/main.rs`, `src/ui/`, `web/`)**:
+  - Added `--tag <LABEL>` (validated & control-char-sanitized, max 80 chars, escaped per output format) to stamp hardware or cloud environment pills onto shareable `--card` SVGs, `--html` reports, `--pr-comment` Markdown, Markdown reports, and Studio's `CLI --card SVG` exporter (`POST /api/export/card`)
+  - Added `--monthly-requests <N>` (accepts integers or `k`/`m`/`b` shorthand such as `100k`, `1m`, `2.5m`, capped at `1e12`) computing quality-honest monthly/annual spend & migration ROI across priced successful lanes (never recommending a cheaper low-accuracy lane over a top-pass-rate lane), rendered across terminal output, Markdown, HTML, SVG `--card`, and `--pr-comment`
 - **Public Zero-Install Browser Playground, Multi-Scenario Showcase & Frontend Test Gate (`.github/workflows/docs.yml`, `.github/workflows/ci.yml`, `web/`, `src/ui/api.rs`)**:
   - Deployed the standalone interactive Studio Playground to GitHub Pages (`https://dfbustosus.github.io/llmrace/studio/`) alongside the mdBook documentation, featuring three curated shootouts (**Frontier Coding**, **Reasoning & Thinking Split**, and **Local Apple Silicon: MLX vs Ollama vs llama.cpp**), URL-hash deep linking (`#scenario=local-apple-silicon`, `#tab=compare`), 7-day sample history + LiteLLM router preview, client-side `race.json` drop-in inspection, and a 1-click **Run Locally** install modal
   - Added automated Node unit test suite (`web/tests/studio.test.ts`, zero new npm packages) covering `score.rs` parity, hostile `race.json` sanitization, CLI/GitHub Action injection hardening, and regression diffs, plus a dedicated `web-studio` CI job enforcing TypeScript checks, unit tests, and zero drift on embedded `src/ui/assets/` (now sharing single-source `web/public/favicon.svg`)
