@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.53.0] - 2026-12-12
+
+Interactive local Web Studio (`llmrace --ui`) & zero-install public Browser Playground (`https://dfbustosus.github.io/llmrace/studio/`), hardware/environment badges (`--tag`) & quality-honest monthly production ROI projections (`--monthly-requests`), interactive pure-HTML Outputs & Judge Diff explorer, production LiteLLM router YAML export (`--recommend --export litellm`), scoped `@dfbustosus/llmrace` npm wrapper, Windows 1 MiB stack-safety fix, and `serde` / `serde_json` supply-chain refresh.
+
 ### Added
 
 - **Additive public struct fields & report APIs (semver minor notice):**
@@ -37,6 +41,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Zero-key onboarding & visual documentation (`src/main.rs`, `README.md`, `docs/sample-card.svg`, `docs/guide/benchmarks.md`, `.github/workflows/benchmark-index.yml`, `docs/launch/submissions.md`)**:
   - Upgraded the zero-provider error into a crisp first-run onboarding guide pointing straight to `llmrace mock mock --preset coding --winner --card`, local servers, and `llmrace --doctor`
   - Embedded a real `llmrace --card` SVG preview (`docs/sample-card.svg`) and sticky PR comment preview in `README.md`, launched the reproducible [Open LLM Benchmark Index](docs/guide/benchmarks.md) + weekly `.github/workflows/benchmark-index.yml` workflow, and added external directory submission templates in `docs/launch/submissions.md`
+
+### Fixed
+
+- **Windows 1 MiB stack overflow on `--completions` / `--man` (`src/main.rs`, `src/modes.rs`)**:
+  - Parsed `Cli` synchronously on a clean stack before starting the Tokio runtime, heap-boxed the `dispatch` async future (`Box::pin`), and passed the prebuilt `clap::Command` into `modes::completions` / `modes::man` so `Cli::command()` is never reconstructed inside the async dispatch stack frame
 
 ## [1.52.0] - 2026-12-06
 
@@ -1191,7 +1200,8 @@ First stable release. The surface is frozen: CLI flags are a contract, library c
 
 - Initial release: race OpenAI, Anthropic, Groq, OpenRouter and local Ollama with a live TUI and markdown/JSON reports.
 
-[Unreleased]: https://github.com/dfbustosus/llmrace/compare/v1.52.0...HEAD
+[Unreleased]: https://github.com/dfbustosus/llmrace/compare/v1.53.0...HEAD
+[1.53.0]: https://github.com/dfbustosus/llmrace/compare/v1.52.0...v1.53.0
 [1.52.0]: https://github.com/dfbustosus/llmrace/compare/v1.51.0...v1.52.0
 [1.51.0]: https://github.com/dfbustosus/llmrace/compare/v1.50.0...v1.51.0
 [1.50.0]: https://github.com/dfbustosus/llmrace/compare/v1.49.0...v1.50.0
