@@ -152,6 +152,9 @@ export interface ProviderReport {
   successful?: boolean;
   error?: string | null;
   concurrency?: number;
+  measured_rounds?: number | null;
+  measured_requests?: number | null;
+  failed_requests?: number | null;
   mean_total_ms?: number | null;
   ci95_total_ms?: [number, number] | null;
   p50_total_ms?: number | null;
