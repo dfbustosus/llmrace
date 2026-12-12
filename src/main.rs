@@ -603,12 +603,13 @@ pub(crate) struct Cli {
     schema: bool,
 }
 
-#[tokio::main]
-async fn main() -> Result<()> {
-    // Parse once, keeping the matches so profile application can tell
-    // explicitly-passed flags apart from clap defaults (ValueSource) —
-    // no raw `std::env::args` scanning.
-    let matches = <Cli as clap::CommandFactory>::command().get_matches();
+fn main() -> Result<()> {
+    // Parse synchronously on a clean stack before starting the Tokio runtime
+    // (critical on Windows where the default main-thread stack is 1 MiB) and
+    // retain `cmd` so `--completions`/`--man` never rebuild `Cli::command()`
+    // inside the async dispatch state machine.
+    let cmd = <Cli as clap::CommandFactory>::command();
+    let matches = cmd.clone().get_matches();
     let explicit =
         |id: &str| matches.value_source(id) == Some(clap::parser::ValueSource::CommandLine);
     let mut cli = <Cli as clap::FromArgMatches>::from_arg_matches(&matches)?;
@@ -637,7 +638,11 @@ async fn main() -> Result<()> {
         cli.top_p.get_or_insert(1.0);
         cli.seed.get_or_insert(0);
     }
-    let code = dispatch(cli, config).await?;
+    let rt = tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()
+        .with_context(|| "initializing Tokio runtime")?;
+    let code = rt.block_on(Box::pin(dispatch(cli, config, cmd)))?;
     if code != 0 {
         use std::io::Write as _;
         let _ = std::io::stdout().flush();
@@ -747,7 +752,11 @@ fn resolve_slo_from_cli(cli: &Cli) -> Result<Option<llmrace::gates::SloPolicy>> 
     Ok(policy)
 }
 
-async fn dispatch(cli: Cli, config: Option<llmrace::config::Config>) -> Result<i32> {
+async fn dispatch(
+    cli: Cli,
+    config: Option<llmrace::config::Config>,
+    mut cmd: clap::Command,
+) -> Result<i32> {
     // Reject impossible sampling, arrival, gate, and SLO settings before any mode, including --suite.
     let _ = sampling_from_cli(&cli)?;
     let _ = resolve_arrival_from_cli(&cli)?;
@@ -807,10 +816,10 @@ async fn dispatch(cli: Cli, config: Option<llmrace::config::Config>) -> Result<i
         return modes::doctor(cli.json).await.map(|_| 0);
     }
     if let Some(shell) = &cli.completions {
-        return modes::completions(shell).map(|_| 0);
+        return modes::completions(shell, &mut cmd).map(|_| 0);
     }
     if cli.man {
-        return modes::man().map(|_| 0);
+        return modes::man(cmd).map(|_| 0);
     }
     if cli.schema {
         print!("{}", llmrace::schema::race_report_schema());
@@ -2151,7 +2160,10 @@ mod tests {
         // 3. Post-profile check rejects profile.slo combined with --compare, --ramp, --ramp-rps.
         let (mut cmp_cli, _) = parse_with_explicit(&["llmrace", "--compare", "a.json,b.json"]);
         apply_profile_fields(&mut cmp_cli, &profile, &|_| false);
-        let cmp_err = dispatch(cmp_cli, None).await.unwrap_err().to_string();
+        let cmp_err = dispatch(cmp_cli, None, clap::Command::new("llmrace"))
+            .await
+            .unwrap_err()
+            .to_string();
         assert!(cmp_err.contains("cannot be combined"), "{cmp_err}");
 
         let (mut ramp_cli, _) = parse_with_explicit(&["llmrace", "--ramp", "1,2", "mock"]);
@@ -2164,13 +2176,19 @@ mod tests {
 
         // 4. --gate without --compare is rejected.
         let (orphan_gate, _) = parse_with_explicit(&["llmrace", "--gate", "mock"]);
-        let gate_err = dispatch(orphan_gate, None).await.unwrap_err().to_string();
+        let gate_err = dispatch(orphan_gate, None, clap::Command::new("llmrace"))
+            .await
+            .unwrap_err()
+            .to_string();
         assert!(gate_err.contains("--gate requires --compare"), "{gate_err}");
 
         // 5. --compare with 1 path or 3 paths is rejected (fixes latent len >= 3 bug).
         for bad_cmp in ["a.json", "a.json,b.json,c.json"] {
             let (cli, _) = parse_with_explicit(&["llmrace", "--compare", bad_cmp]);
-            let err = dispatch(cli, None).await.unwrap_err().to_string();
+            let err = dispatch(cli, None, clap::Command::new("llmrace"))
+                .await
+                .unwrap_err()
+                .to_string();
             assert!(
                 err.contains("--compare expects exactly two"),
                 "expected error for --compare {bad_cmp}, got: {err}"
