@@ -441,6 +441,27 @@ impl LaneSummary {
         Some(crate::cost::usage_cost_usd(rates, self.priced_usage()))
     }
 
+    /// Cost per single successful request in USD, when the model has known pricing.
+    ///
+    /// Divides [`Self::cost_per_run_usd`] by the mean number of successful
+    /// requests per round so concurrent (`-c > 1`) and open-loop (`--rps`)
+    /// runs project per-request spend accurately instead of scaling by round
+    /// concurrency. Identical to [`Self::cost_per_run_usd`] when `concurrency == 1`.
+    #[must_use]
+    pub fn cost_per_request_usd(&self) -> Option<f64> {
+        let per_round = self.cost_per_run_usd()?;
+        let reqs_per_round = self.mean_successful_requests_per_round();
+        if !per_round.is_finite()
+            || per_round < 0.0
+            || !reqs_per_round.is_finite()
+            || reqs_per_round <= 0.0
+        {
+            return None;
+        }
+        let per_req = per_round / reqs_per_round;
+        (per_req.is_finite() && per_req >= 0.0).then_some(per_req)
+    }
+
     /// Cost per passing checked request in USD, when pricing is known and at
     /// least one checked request passed.
     ///
@@ -1350,6 +1371,51 @@ mod tests {
             ..single.clone()
         };
         assert!((quad.priced_usage().prompt - single.priced_usage().prompt * 4.0).abs() < 1e-9);
+    }
+
+    #[test]
+    fn cost_per_request_divides_round_cost_by_successful_requests() {
+        let mut book = crate::cost::PriceBook::new();
+        book.insert(
+            "p/m",
+            crate::cost::TokenRates {
+                input: 1.0,
+                output: 2.0,
+                cache_read: None,
+                cache_write: None,
+                cache_write_1h: None,
+            },
+        );
+        let c1 = LaneSummary {
+            name: "p".into(),
+            model: "m".into(),
+            concurrency: 1,
+            price_book: Some(book.clone()),
+            runs: vec![RunMetrics {
+                prompt_tokens: 1_000,
+                tokens: 500,
+                ..RunMetrics::default()
+            }],
+            ..LaneSummary::default()
+        };
+        let c4 = LaneSummary {
+            name: "p".into(),
+            model: "m".into(),
+            concurrency: 4,
+            price_book: Some(book),
+            runs: vec![RunMetrics {
+                prompt_tokens: 4_000,
+                tokens: 2_000,
+                ..RunMetrics::default()
+            }],
+            ..LaneSummary::default()
+        };
+        let req_c1 = c1.cost_per_request_usd().expect("c1 priced");
+        let req_c4 = c4.cost_per_request_usd().expect("c4 priced");
+        let run_c4 = c4.cost_per_run_usd().expect("c4 round priced");
+        assert!((req_c1 - c1.cost_per_run_usd().expect("c1 round")).abs() < 1e-12);
+        assert!((req_c4 - req_c1).abs() < 1e-12);
+        assert!((run_c4 - req_c1 * 4.0).abs() < 1e-12);
     }
 
     #[test]
