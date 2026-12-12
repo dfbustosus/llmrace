@@ -5,8 +5,8 @@ release archives.
 Usage: make_packages.py <version> <archives-dir> <outdir>
 
 Verifies each release archive's `.sha256` sidecar before extracting the native
-binary into `@llmrace/<os>-<arch>` packages and stamping matching versions into
-the root `llmrace` package.
+binary into `@dfbustosus/llmrace-<os>-<arch>` packages and stamping matching
+versions into the root `@dfbustosus/llmrace` package.
 """
 
 from __future__ import annotations
@@ -22,11 +22,11 @@ import zipfile
 
 # Rust target triple -> (npm package name, os[], cpu[], binary filename)
 TARGETS: dict[str, tuple[str, list[str], list[str], str]] = {
-    "aarch64-apple-darwin": ("@llmrace/darwin-arm64", ["darwin"], ["arm64"], "llmrace"),
-    "x86_64-apple-darwin": ("@llmrace/darwin-x64", ["darwin"], ["x64"], "llmrace"),
-    "x86_64-unknown-linux-musl": ("@llmrace/linux-x64", ["linux"], ["x64"], "llmrace"),
-    "aarch64-unknown-linux-musl": ("@llmrace/linux-arm64", ["linux"], ["arm64"], "llmrace"),
-    "x86_64-pc-windows-msvc": ("@llmrace/win32-x64", ["win32"], ["x64"], "llmrace.exe"),
+    "aarch64-apple-darwin": ("@dfbustosus/llmrace-darwin-arm64", ["darwin"], ["arm64"], "llmrace"),
+    "x86_64-apple-darwin": ("@dfbustosus/llmrace-darwin-x64", ["darwin"], ["x64"], "llmrace"),
+    "x86_64-unknown-linux-musl": ("@dfbustosus/llmrace-linux-x64", ["linux"], ["x64"], "llmrace"),
+    "aarch64-unknown-linux-musl": ("@dfbustosus/llmrace-linux-arm64", ["linux"], ["arm64"], "llmrace"),
+    "x86_64-pc-windows-msvc": ("@dfbustosus/llmrace-win32-x64", ["win32"], ["x64"], "llmrace.exe"),
 }
 
 
