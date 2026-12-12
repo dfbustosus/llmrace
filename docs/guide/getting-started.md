@@ -23,7 +23,7 @@ pip install llmrace
 ### Node.js (`npx`)
 
 ```bash
-npx llmrace mock mock --no-tui -n 3 --warmup 0 --winner
+npx @dfbustosus/llmrace mock mock --no-tui -n 3 --warmup 0 --winner
 ```
 
 ### Prebuilt Binary (`curl | sh`, PowerShell, `cargo-binstall`, Nix)
