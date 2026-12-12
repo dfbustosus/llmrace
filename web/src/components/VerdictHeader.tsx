@@ -6,6 +6,7 @@ import {
   FileCode2,
   Gauge,
   Image as ImageIcon,
+  Link2,
   Scale,
   ShieldAlert,
   ShieldCheck,
@@ -29,6 +30,7 @@ interface VerdictHeaderProps {
   report: RaceReport;
   sourceLabel: string | null;
   onOpenCardModal: () => void;
+  onCopyShareLink: () => void;
   onCopyCli: () => void;
   onCopyAction: () => void;
   onDownloadJson: () => void;
@@ -39,6 +41,7 @@ export function VerdictHeader({
   report,
   sourceLabel,
   onOpenCardModal,
+  onCopyShareLink,
   onCopyCli,
   onCopyAction,
   onDownloadJson,
@@ -126,6 +129,15 @@ export function VerdictHeader({
             >
               <ImageIcon className="w-3.5 h-3.5" />
               <span>Share Card (2x PNG)</span>
+            </button>
+            <button
+              type="button"
+              onClick={onCopyShareLink}
+              className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg panel-elevated hover:border-violet-500/50 text-xs font-medium text-violet-300 hover:text-primary cursor-pointer"
+              title="Copy zero-backend interactive Playground URL (metrics only — no prompts or responses)"
+            >
+              <Link2 className="w-3.5 h-3.5" />
+              <span>Share Link</span>
             </button>
             <button
               type="button"
