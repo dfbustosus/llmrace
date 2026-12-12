@@ -354,6 +354,23 @@ pub(crate) struct Cli {
     #[arg(help_heading = "Output", long, value_name = "FILE")]
     pr_comment: Option<String>,
 
+    /// Hardware or environment label stamped into `--card`, `--html`,
+    /// `--pr-comment`, and Markdown reports (e.g. `"Apple M4 Max · 64GB"` or
+    /// `"us-east-1 · H100"`).
+    #[arg(help_heading = "Output", long, value_name = "LABEL")]
+    tag: Option<String>,
+
+    /// Project monthly & annual spend plus migration ROI across priced lanes
+    /// (accepts positive integers or `k`/`m`/`b` shorthand, e.g. `100k`, `1m`,
+    /// `2.5m`).
+    #[arg(
+        help_heading = "Output",
+        long,
+        value_name = "N",
+        value_parser = llmrace::report::parse_monthly_requests
+    )]
+    monthly_requests: Option<u64>,
+
     /// Also write a JUnit XML report — one test case per checked prompt,
     /// so CI test reporters show a failing prompt as a failing test.
     #[arg(help_heading = "Output", long)]
@@ -1090,6 +1107,12 @@ pub(crate) fn build_run_config(
             .map_err(|e| anyhow::anyhow!("invalid --weights '{spec}': {e}"))?,
         None => llmrace::score::Weights::default(),
     };
+    let tag = cli
+        .tag
+        .as_deref()
+        .map(llmrace::report::normalize_tag)
+        .transpose()
+        .map_err(|msg| anyhow::anyhow!("invalid --tag: {msg}"))?;
     let ramp_rps_arrival = cli
         .ramp_rps
         .as_ref()
@@ -1121,6 +1144,8 @@ pub(crate) fn build_run_config(
         sarif: cli.sarif,
         out: cli.out,
         region: cli.region,
+        tag,
+        monthly_requests: cli.monthly_requests,
         push_gateway: cli.push_gateway,
         prom_output: cli.prom_output,
         alert_webhook: cli.alert_webhook,
