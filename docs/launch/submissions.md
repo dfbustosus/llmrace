@@ -1,6 +1,57 @@
 # External Distribution & Directory Submissions Kit
 
-Ready-to-paste submissions for newsletters, curated awesome-lists, MCP registries, GitHub Marketplace, and model-launch-day benchmarks. Every claim below is verified against `llmrace` `v1.52.0+`.
+Ready-to-paste launch posts and submissions for Show HN, Reddit (`r/LocalLLaMA`, `r/rust`), X/Bluesky, newsletters, curated awesome-lists, MCP registries, GitHub Marketplace, and model-launch-day benchmarks. Every claim below is verified against `llmrace` `v1.53.0+`.
+
+---
+
+## 0. Launch Posts (Show HN, `r/LocalLLaMA`, `r/rust`, X / Bluesky)
+
+### Show HN
+- **Title:** `Show HN: llmrace – Local Web Studio and statistical CI gate to race 26+ LLMs`
+- **URL:** `https://github.com/dfbustosus/llmrace`
+- **First comment:**
+  > I built `llmrace` because most LLM benchmarks either measure one provider at a time, hide partial failures behind survivor-only throughput, or break in CI from latency noise.
+  >
+  > You can click through the zero-install Browser Playground first (no API keys, runs 100% client-side, supports dropping any `race.json`): https://dfbustosus.github.io/llmrace/studio/
+  >
+  > Or launch it locally from one static safe-Rust binary (`brew install dfbustosus/tap/llmrace` or `uvx llmrace`):
+  >
+  > ```bash
+  > llmrace --ui
+  > ```
+  >
+  > What makes it different:
+  > - **Interactive Local Web Studio (`--ui`):** embedded React 19 + TS frontend served straight from the Rust binary on `127.0.0.1` (zero external CDNs, strict `'self'` CSP, zero telemetry) — live SSE race track, decision weight sliders, interactive Pareto frontier (`TTFT vs Goodput` & `$/pass vs Accuracy`), 95% CI latency decomposition, monthly migration ROI simulator, side-by-side output/judge diff inspector, offline Regression Diff workbench, and 1-click **2× Retina PNG** / SVG race cards.
+  > - **Statistical & measurement honesty:** Welch's t-test significance between the top two lanes, goodput (`tok/s × success_rate`), separate reasoning vs visible tokens, native prefix-cache cold/warm TTFT (`--prompt-cache`), open-loop Poisson arrival rates (`--rps`), and `--monthly-requests 1m` quality-honest migration ROI that refuses to recommend a cheaper broken model.
+  > - **CI & agent ready:** per-prompt JUnit, SARIF 2.1.0, declarative `--slo`, sticky GitHub PR comments (`--pr-comment`), LiteLLM router YAML export (`--recommend --export litellm`), and a built-in MCP stdio server (`llmrace --mcp`).
+
+### `r/LocalLLaMA` (Attach native 1440×900 demo video)
+- **Title:** `I built a single-binary local Web Studio + CLI to race MLX, Ollama, llama.cpp, vLLM & cloud models side-by-side with Welch t-tests and 2x PNG shootout cards`
+- **Body:**
+  > Tired of squinting at hand-copied `tok/s` numbers across local engines? `llmrace v1.53.0` auto-detects running local servers (`mlx`, `ollama`, `llamacpp`, `vllm`, `sglang`, `lmstudio`) and races them head-to-head against each other or cloud APIs in a live local browser Studio (`llmrace --ui`) or terminal TUI.
+  >
+  > - **Try the Apple Silicon shootout right in your browser (zero install):** https://dfbustosus.github.io/llmrace/studio/#scenario=local-apple-silicon
+  > - **Run locally on your rig:**
+  >   ```bash
+  >   brew install dfbustosus/tap/llmrace   # or: uvx llmrace
+  >   llmrace --ui
+  >   # Or generate a hardware-tagged shootout card straight from CLI:
+  >   llmrace mlx ollama llamacpp --winner --card --tag "Apple M4 Max · 64GB"
+  >   ```
+  > - **Repo:** https://github.com/dfbustosus/llmrace (MIT/Apache-2.0, zero telemetry, `#![forbid(unsafe_code)]`)
+
+### X / Twitter & Bluesky (Attach native 1440×900 demo video or 2× PNG card)
+> Stop picking LLMs off vibes.
+>
+> `llmrace v1.53` ships an embedded local Web Studio inside a single Rust binary:
+> - Live SSE race across 26+ cloud & local engines (OpenAI, Anthropic, Gemini, Groq, Ollama, MLX, vLLM)
+> - Welch t-test significance, Pareto frontier & `$/pass`
+> - Quality-honest `--monthly-requests 1m` migration ROI + `--tag` hardware cards
+> - 1-click 2× Retina PNG export & CI gates
+>
+> Try it zero-install in your browser: https://dfbustosus.github.io/llmrace/studio/
+> Or locally: `brew install dfbustosus/tap/llmrace && llmrace --ui`
+> https://github.com/dfbustosus/llmrace
 
 ---
 
