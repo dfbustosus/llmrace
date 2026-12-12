@@ -1,8 +1,14 @@
-import { Check, Copy, Download, Image as ImageIcon, X } from 'lucide-react';
+import { Check, Copy, Download, Image as ImageIcon, Link2, X } from 'lucide-react';
 import { useEffect, useMemo, useState } from 'react';
 import { fetchServerCardSvg } from '../lib/api';
 import { buildStudioRaceCardSvg, downloadBlob, svgToPngBlob } from '../lib/export';
+import { STUDIO_ROI_VOLUMES } from '../lib/roi';
 import type { RaceReport, Weights } from '../types';
+
+const ROI_CARD_VOLUMES: Array<{ label: string; value: number | null }> = [
+  { label: 'Off', value: null },
+  ...STUDIO_ROI_VOLUMES.map((v) => ({ label: `${v.label}/mo`, value: v.value })),
+];
 
 interface ShareCardModalProps {
   open: boolean;
@@ -10,6 +16,9 @@ interface ShareCardModalProps {
   report: RaceReport;
   weights: Weights;
   defaultHardwareTag: string;
+  monthlyVolume: number | null;
+  onChangeMonthlyVolume: (vol: number | null) => void;
+  onCopyShareLink: (tag: string, vol: number | null) => void;
   liveRaceId: string | null;
   onToast: (msg: string) => void;
 }
@@ -20,6 +29,9 @@ export function ShareCardModal({
   report,
   weights,
   defaultHardwareTag,
+  monthlyVolume,
+  onChangeMonthlyVolume,
+  onCopyShareLink,
   liveRaceId,
   onToast,
 }: ShareCardModalProps) {
@@ -29,9 +41,9 @@ export function ShareCardModal({
   const [serverSvg, setServerSvg] = useState<string | null>(null);
   const [copiedPng, setCopiedPng] = useState(false);
 
-  // Sync hardware tag once /api/meta resolves (unless user already edited it).
+  // Sync hardware tag when defaultHardwareTag changes (unless user manually edited it).
   useEffect(() => {
-    if (!tagEdited && defaultHardwareTag) {
+    if (!tagEdited) {
       setHardwareTag(defaultHardwareTag);
     }
   }, [defaultHardwareTag, tagEdited]);
@@ -43,15 +55,15 @@ export function ShareCardModal({
   }, [liveRaceId]);
 
   const studioSvg = useMemo(
-    () => (open ? buildStudioRaceCardSvg(report, weights, hardwareTag) : ''),
-    [open, report, weights, hardwareTag],
+    () => (open ? buildStudioRaceCardSvg(report, weights, hardwareTag, monthlyVolume) : ''),
+    [open, report, weights, hardwareTag, monthlyVolume],
   );
 
   useEffect(() => {
     if (!open || cardStyle !== 'cli' || !liveRaceId) return;
     let active = true;
     const timer = window.setTimeout(() => {
-      void fetchServerCardSvg(liveRaceId, weights, hardwareTag)
+      void fetchServerCardSvg(liveRaceId, weights, hardwareTag, monthlyVolume ?? undefined)
         .then((svg) => {
           if (active) setServerSvg(svg);
         })
@@ -63,7 +75,7 @@ export function ShareCardModal({
       active = false;
       window.clearTimeout(timer);
     };
-  }, [open, cardStyle, liveRaceId, weights, hardwareTag]);
+  }, [open, cardStyle, liveRaceId, weights, hardwareTag, monthlyVolume]);
 
   const activeSvg = cardStyle === 'cli' && liveRaceId && serverSvg ? serverSvg : studioSvg;
 
@@ -147,32 +159,52 @@ export function ShareCardModal({
             />
           </label>
 
-          {liveRaceId && (
+          <div className="flex items-center gap-2 flex-wrap">
             <div className="flex items-center gap-1 p-0.5 rounded-lg panel-elevated">
-              <button
-                type="button"
-                onClick={() => setCardStyle('studio')}
-                className={`px-2.5 py-1 rounded-md text-[11px] font-medium cursor-pointer ${
-                  cardStyle === 'studio'
-                    ? 'bg-blue-500/20 text-blue-400'
-                    : 'text-secondary hover:text-primary'
-                }`}
-              >
-                Studio Card
-              </button>
-              <button
-                type="button"
-                onClick={() => setCardStyle('cli')}
-                className={`px-2.5 py-1 rounded-md text-[11px] font-medium cursor-pointer ${
-                  cardStyle === 'cli'
-                    ? 'bg-blue-500/20 text-blue-400'
-                    : 'text-secondary hover:text-primary'
-                }`}
-              >
-                CLI --card SVG
-              </button>
+              <span className="px-1.5 text-[10px] font-mono text-muted">ROI:</span>
+              {ROI_CARD_VOLUMES.map((opt) => (
+                <button
+                  key={opt.label}
+                  type="button"
+                  onClick={() => onChangeMonthlyVolume(opt.value)}
+                  className={`px-2 py-1 rounded-md text-[11px] font-mono cursor-pointer ${
+                    monthlyVolume === opt.value
+                      ? 'bg-emerald-500/20 text-emerald-400 font-semibold'
+                      : 'text-secondary hover:text-primary'
+                  }`}
+                >
+                  {opt.label}
+                </button>
+              ))}
             </div>
-          )}
+
+            {liveRaceId && (
+              <div className="flex items-center gap-1 p-0.5 rounded-lg panel-elevated">
+                <button
+                  type="button"
+                  onClick={() => setCardStyle('studio')}
+                  className={`px-2.5 py-1 rounded-md text-[11px] font-medium cursor-pointer ${
+                    cardStyle === 'studio'
+                      ? 'bg-blue-500/20 text-blue-400'
+                      : 'text-secondary hover:text-primary'
+                  }`}
+                >
+                  Studio Card
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setCardStyle('cli')}
+                  className={`px-2.5 py-1 rounded-md text-[11px] font-medium cursor-pointer ${
+                    cardStyle === 'cli'
+                      ? 'bg-blue-500/20 text-blue-400'
+                      : 'text-secondary hover:text-primary'
+                  }`}
+                >
+                  CLI --card SVG
+                </button>
+              </div>
+            )}
+          </div>
         </div>
 
         {/* Safe Blob-URL image preview (avoids raw inline SVG injection) */}
@@ -191,7 +223,16 @@ export function ShareCardModal({
             Rendered at 2x Retina resolution for crisp previews on X, Reddit, Slack, Discord, and
             GitHub PRs.
           </span>
-          <div className="flex items-center gap-2">
+          <div className="flex items-center gap-2 flex-wrap">
+            <button
+              type="button"
+              onClick={() => onCopyShareLink(hardwareTag, monthlyVolume)}
+              className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg panel-elevated hover:border-violet-500/50 text-xs font-medium text-violet-300 cursor-pointer"
+              title="Copy zero-backend interactive Playground URL (metrics only — never prompts or responses)"
+            >
+              <Link2 className="w-3.5 h-3.5" />
+              <span>Copy Share Link</span>
+            </button>
             <button
               type="button"
               onClick={() => {

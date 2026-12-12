@@ -207,9 +207,9 @@ async fn handle_meta(ctx: &StudioContext) -> HttpResponse {
     let mut providers: Vec<serde_json::Value> = registry
         .iter()
         .map(|spec| {
-            let is_local = spec.api_key_env.is_none() && *spec.id != *"mock";
+            let is_local = crate::is_builtin_local_provider(spec);
             let local_running = if is_local {
-                endpoint_loopback_key(&spec.endpoint)
+                crate::loopback_host_port(&spec.endpoint)
                     .and_then(|key| local_status.get(&key).copied())
                     .unwrap_or(false)
             } else {
@@ -274,15 +274,7 @@ async fn handle_meta(ctx: &StudioContext) -> HttpResponse {
         })
         .collect();
 
-    let cpus = std::thread::available_parallelism()
-        .map(|n| n.get())
-        .unwrap_or(1);
-    let hardware = format!(
-        "{} {} · {} cores",
-        std::env::consts::OS,
-        std::env::consts::ARCH,
-        cpus
-    );
+    let hardware = crate::host_hardware_label();
 
     HttpResponse::json(
         200,
@@ -1104,28 +1096,12 @@ fn wire_name(wire: Wire) -> &'static str {
     }
 }
 
-/// Extracts `(host, port)` strictly for loopback endpoints (never triggers external DNS/SSRF).
-fn endpoint_loopback_key(endpoint: &str) -> Option<(String, u16)> {
-    let url = reqwest::Url::parse(endpoint).ok()?;
-    let host = url.host_str()?;
-    let port = url.port_or_known_default()?;
-    let is_loopback = host.eq_ignore_ascii_case("localhost")
-        || host
-            .trim_matches(['[', ']'])
-            .parse::<IpAddr>()
-            .is_ok_and(|ip| ip.is_loopback());
-    if !is_loopback {
-        return None;
-    }
-    Some((host.to_ascii_lowercase(), port))
-}
-
 /// Concurrently probes unique loopback `(host, port)` endpoints from `ProviderSpec::registry()`.
 async fn probe_local_daemons(registry: &[ProviderSpec]) -> HashMap<(String, u16), bool> {
     let mut unique: BTreeSet<(String, u16)> = BTreeSet::new();
     for spec in registry {
-        if spec.api_key_env.is_none() && *spec.id != *"mock" {
-            if let Some(key) = endpoint_loopback_key(&spec.endpoint) {
+        if crate::is_builtin_local_provider(spec) {
+            if let Some(key) = crate::loopback_host_port(&spec.endpoint) {
                 unique.insert(key);
             }
         }

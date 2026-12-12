@@ -22,6 +22,7 @@ import {
 } from './lib/api';
 import { buildCliCommand, buildGitHubActionYaml, downloadBlob } from './lib/export';
 import { DEFAULT_WEIGHTS, sanitizeReport } from './lib/scoring';
+import { buildShareUrl, decodeShareHash } from './lib/share';
 import {
   isScenarioId,
   runScenarioSimulation,
@@ -160,11 +161,18 @@ function readInitialHash(): { tab: ActiveTab; scenario: ShowcaseScenarioId } {
 
 export function App() {
   const isStandalone = !hasBackendSession();
-  const initialHash = isStandalone ? readInitialHash() : { tab: 'workbench' as ActiveTab, scenario: 'coding' as ShowcaseScenarioId };
+  const [initialShared] = useState(() => decodeShareHash(window.location.hash));
+  const [initialHash] = useState(() =>
+    isStandalone
+      ? readInitialHash()
+      : { tab: 'workbench' as ActiveTab, scenario: 'coding' as ShowcaseScenarioId },
+  );
   const initialScenario = SHOWCASE_SCENARIOS[initialHash.scenario];
 
   const [theme, setTheme] = useState<'dark' | 'light'>('dark');
-  const [activeTab, setActiveTab] = useState<ActiveTab>(initialHash.tab);
+  const [activeTab, setActiveTab] = useState<ActiveTab>(
+    initialShared ? 'workbench' : initialHash.tab,
+  );
   const [scenarioId, setScenarioId] = useState<ShowcaseScenarioId>(initialHash.scenario);
   const [meta, setMeta] = useState<StudioMeta | null>(isStandalone ? FALLBACK_META : null);
   const [lanes, setLanes] = useState<LaneSelection[]>([]);
@@ -178,15 +186,27 @@ export function App() {
 
   const [liveRaceId, setLiveRaceId] = useState<string | null>(null);
   const [report, setReport] = useState<RaceReport | null>(
-    isStandalone ? initialScenario.report : null,
+    initialShared ? initialShared.report : isStandalone ? initialScenario.report : null,
   );
   const [previews, setPreviews] = useState<LanePreviews[]>(
-    isStandalone ? initialScenario.previews : [],
+    initialShared ? [] : isStandalone ? initialScenario.previews : [],
   );
   const [sourceLabel, setSourceLabel] = useState<string | null>(
-    isStandalone ? `Simulated: ${initialScenario.title}` : null,
+    initialShared
+      ? 'Shared Interactive Snapshot'
+      : isStandalone
+        ? `Simulated: ${initialScenario.title}`
+        : null,
   );
-  const [weights, setWeights] = useState<Weights>(DEFAULT_WEIGHTS);
+  const [sharedHardwareTag, setSharedHardwareTag] = useState<string>(
+    initialShared?.hardwareTag ?? '',
+  );
+  const [monthlyVolume, setMonthlyVolume] = useState<number | null>(
+    initialShared ? initialShared.monthlyVolume : 1_000_000,
+  );
+  const [weights, setWeights] = useState<Weights>(
+    initialShared ? initialShared.weights : DEFAULT_WEIGHTS,
+  );
   const [error, setError] = useState<string | null>(null);
 
   const [history, setHistory] = useState<HistoryResponse | null>(
@@ -246,9 +266,10 @@ export function App() {
 
   useEffect(() => {
     if (isStandalone) {
+      const seedProviders = (initialShared?.report ?? initialScenario.report).providers;
       setLanes(
-        initialScenario.report.providers.map((p, idx) => ({
-          id: `sc-${initialScenario.id}-${p.provider}-${idx}`,
+        seedProviders.map((p, idx) => ({
+          id: `sc-${initialShared ? 'shared' : initialScenario.id}-${p.provider}-${idx}`,
           provider: p.provider,
           model: p.model,
         })),
@@ -264,7 +285,7 @@ export function App() {
       .catch((e) => {
         setError(e instanceof Error ? e.message : 'Failed loading Studio metadata');
       });
-  }, [isStandalone, seedLanesFromMeta]);
+  }, [initialScenario, initialShared, isStandalone, seedLanesFromMeta]);
 
   const loadHistory = useCallback(async () => {
     if (isStandalone) return;
@@ -313,6 +334,7 @@ export function App() {
       const targetId = requestedId ?? scenarioId;
       const scenario = SHOWCASE_SCENARIOS[targetId];
       setScenarioId(targetId);
+      setSharedHardwareTag('');
       setPreset(scenario.presetId);
       setError(null);
       setActiveTab('workbench');
@@ -344,6 +366,7 @@ export function App() {
   const handleSelectScenario = useCallback(
     (nextId: ShowcaseScenarioId) => {
       setScenarioId(nextId);
+      setSharedHardwareTag('');
       const sc = SHOWCASE_SCENARIOS[nextId];
       setPreset(sc.presetId);
       if (isStandalone) {
@@ -432,6 +455,7 @@ export function App() {
           onComplete: (env) => {
             setLivePhase('complete');
             setLiveRaceId(env.id);
+            setSharedHardwareTag('');
             setReport(env.report);
             setPreviews(env.previews || []);
             setSourceLabel(null);
@@ -474,6 +498,7 @@ export function App() {
       try {
         const parsed = await parseReportFile(file);
         setLiveRaceId(null);
+        setSharedHardwareTag('');
         setLiveLanes([]);
         setReport(parsed);
         setPreviews([]);
@@ -531,15 +556,35 @@ export function App() {
     }
   };
 
+  const defaultHardwareTag =
+    sharedHardwareTag ||
+    (isStandalone ? SHOWCASE_SCENARIOS[scenarioId].hardwareTag : (meta?.hardware ?? ''));
+
+  const handleCopyShareLink = (tagOverride?: string, volOverride?: number | null) => {
+    if (!report) return;
+    try {
+      const url = buildShareUrl(
+        report,
+        weights,
+        tagOverride ?? defaultHardwareTag,
+        volOverride !== undefined ? volOverride : monthlyVolume,
+        window.location.href,
+      );
+      void copySnippet('Interactive Share Link (metrics only, zero backend)', url);
+    } catch (e) {
+      showToast(e instanceof Error ? e.message : 'Could not build share link');
+    }
+  };
+
   return (
     <div className="min-h-screen flex flex-col">
       <Topbar
         version={meta?.version ?? '1.53.0'}
-        hardware={isStandalone ? SHOWCASE_SCENARIOS[scenarioId].hardwareTag : (meta?.hardware ?? 'local')}
+        hardware={defaultHardwareTag || 'local'}
         activeTab={activeTab}
         onSelectTab={(tab) => {
           setActiveTab(tab);
-          if (isStandalone) {
+          if (isStandalone && !window.location.hash.startsWith('#share=')) {
             window.history.replaceState(
               null,
               '',
@@ -650,6 +695,7 @@ export function App() {
                   report={report}
                   sourceLabel={sourceLabel}
                   onOpenCardModal={() => setCardModalOpen(true)}
+                  onCopyShareLink={() => handleCopyShareLink()}
                   onCopyCli={() =>
                     void copySnippet(
                       'Reproducible CLI Command',
@@ -693,7 +739,11 @@ export function App() {
                 )}
 
                 <DecisionCharts report={report} weights={weights} onChangeWeights={setWeights} />
-                <RoiSimulator report={report} />
+                <RoiSimulator
+                  report={report}
+                  volume={monthlyVolume ?? 1_000_000}
+                  onChangeVolume={(v) => setMonthlyVolume(v)}
+                />
                 <MetricsTable report={report} />
                 <PromptMatrix previews={previews} />
               </>
@@ -722,9 +772,10 @@ export function App() {
           onClose={() => setCardModalOpen(false)}
           report={report}
           weights={weights}
-          defaultHardwareTag={
-            isStandalone ? SHOWCASE_SCENARIOS[scenarioId].hardwareTag : (meta?.hardware ?? '')
-          }
+          defaultHardwareTag={defaultHardwareTag}
+          monthlyVolume={monthlyVolume}
+          onChangeMonthlyVolume={setMonthlyVolume}
+          onCopyShareLink={(tag, vol) => handleCopyShareLink(tag, vol)}
           liveRaceId={liveRaceId}
           onToast={showToast}
         />

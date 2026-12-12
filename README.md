@@ -69,7 +69,8 @@ llmrace --ui
 # 2. Or try the CLI right now with zero API keys — podium + Welch significance verdict
 llmrace mock mock --no-tui -n 3 --warmup 0 --winner
 
-# 3. Race cloud and local providers head-to-head (auto-detects configured env vars if omitted)
+# 3. Race cloud and local providers head-to-head (or `--local` to auto-discover running Ollama/MLX/llama.cpp/vLLM servers + stamp host hardware)
+llmrace --local --winner --card
 llmrace openai anthropic groq gemini ollama=llama3.2:1b --winner
 
 # 4. Run a curated benchmark pack with zero setup, rank by $/pass, stamp hardware/ROI, and export a shareable SVG card + HTML diff explorer

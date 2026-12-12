@@ -78,6 +78,13 @@ pub(crate) struct Cli {
     )]
     preset: Option<String>,
 
+    /// Auto-discover all running local LLM servers (`ollama`, `mlx`, `llamacpp`,
+    /// `vllm`, `sglang`, `lmstudio`) and auto-stamp host hardware into `--tag`
+    /// when no explicit `--tag` is given. Combine with cloud providers (e.g.
+    /// `llmrace --local openai`) for local-vs-cloud shootouts.
+    #[arg(help_heading = "Race", long, conflicts_with = "suite")]
+    local: bool,
+
     /// Measured rounds per provider.
     #[arg(help_heading = "Race", short = 'n', long, default_value_t = 3)]
     runs: usize,
@@ -246,6 +253,7 @@ pub(crate) struct Cli {
         long,
         conflicts_with_all = [
             "mcp",
+            "local",
             "watch",
             "suite",
             "ramp",
@@ -1116,12 +1124,14 @@ pub(crate) fn build_run_config(
             .map_err(|e| anyhow::anyhow!("invalid --weights '{spec}': {e}"))?,
         None => llmrace::score::Weights::default(),
     };
-    let tag = cli
-        .tag
-        .as_deref()
-        .map(llmrace::report::normalize_tag)
-        .transpose()
-        .map_err(|msg| anyhow::anyhow!("invalid --tag: {msg}"))?;
+    let tag = match cli.tag.as_deref() {
+        Some(raw) => Some(
+            llmrace::report::normalize_tag(raw)
+                .map_err(|msg| anyhow::anyhow!("invalid --tag: {msg}"))?,
+        ),
+        None if cli.local => Some(host_hardware_label()),
+        None => None,
+    };
     let ramp_rps_arrival = cli
         .ramp_rps
         .as_ref()
@@ -1254,6 +1264,88 @@ Or configure an API key / local model server:\n  \
   llmrace ollama                   # or: mlx, vllm, sglang, lmstudio, llamacpp\n  \
   llmrace --doctor                 # inspect keys, endpoints, and local daemons";
 
+const NO_LOCAL_PROVIDERS_HINT: &str = "no running local LLM servers found for --local.\n\n\
+Start at least one local inference server, then re-run `llmrace --local --winner --card`:\n  \
+  ollama serve                                  # http://localhost:11434\n  \
+  mlx_lm.server --model <repo> --port 8080      # http://localhost:8080\n  \
+  llama-server -m <model.gguf> --port 8080      # http://localhost:8080\n  \
+  vllm serve <model> --port 8000                # http://localhost:8000\n  \
+  python -m sglang.launch_server --port 30000   # http://localhost:30000\n  \
+  LM Studio local server                        # http://localhost:1234\n\n\
+Tip: when running both mlx and llama-server on different ports, register the second via `--endpoint` or `llmrace.toml`.\n\
+Run `llmrace --doctor` to inspect local daemon reachability.";
+
+/// Concise cross-platform host hardware summary shared by `--local` auto-tags
+/// and Studio `/api/meta`.
+pub(crate) fn host_hardware_label() -> String {
+    let cpus = std::thread::available_parallelism()
+        .map(|n| n.get())
+        .unwrap_or(1);
+    format!(
+        "{} {} \u{00b7} {} cores",
+        std::env::consts::OS,
+        std::env::consts::ARCH,
+        cpus
+    )
+}
+
+/// Returns `true` for built-in keyless non-mock local inference providers.
+pub(crate) fn is_builtin_local_provider(spec: &ProviderSpec) -> bool {
+    spec.api_key_env.is_none() && *spec.id != *"mock"
+}
+
+/// Extracts `(normalized_host, port)` strictly for loopback endpoints
+/// (`localhost` or `IpAddr::is_loopback()`), never triggering DNS or SSRF.
+pub(crate) fn loopback_host_port(endpoint: &str) -> Option<(String, u16)> {
+    let url = reqwest::Url::parse(endpoint).ok()?;
+    let host = url.host_str()?;
+    let port = url.port_or_known_default()?;
+    let is_loopback = host.eq_ignore_ascii_case("localhost")
+        || host
+            .trim_matches(['[', ']'])
+            .parse::<std::net::IpAddr>()
+            .is_ok_and(|ip| ip.is_loopback());
+    if !is_loopback {
+        return None;
+    }
+    Some((host.to_ascii_lowercase(), port))
+}
+
+/// Filters the built-in registry to keyless non-mock local providers whose
+/// loopback endpoint responds to `probe`, excluding opt-in wire aliases
+/// (`ollama-native`) and deduplicating shared loopback ports (such as `:8080`
+/// between `mlx` and `llamacpp`) so one daemon is never raced concurrently
+/// against itself.
+fn discover_local_providers(
+    registry: &[ProviderSpec],
+    probe: impl Fn(&str) -> bool,
+) -> Vec<ProviderSpec> {
+    let mut candidates: Vec<&ProviderSpec> = registry
+        .iter()
+        .filter(|p| is_builtin_local_provider(p) && *p.id != *"ollama-native")
+        .collect();
+    // On Apple Silicon, prefer `mlx` when a single server is listening on :8080.
+    if cfg!(all(target_os = "macos", target_arch = "aarch64")) {
+        candidates.sort_by_key(|p| usize::from(*p.id != *"mlx"));
+    }
+
+    let mut seen_ports: std::collections::BTreeSet<u16> = std::collections::BTreeSet::new();
+    let mut discovered = Vec::new();
+    for spec in candidates {
+        let Some((_, port)) = loopback_host_port(&spec.endpoint) else {
+            continue;
+        };
+        if seen_ports.contains(&port) {
+            continue;
+        }
+        if probe(&spec.endpoint) {
+            seen_ports.insert(port);
+            discovered.push(spec.clone());
+        }
+    }
+    discovered
+}
+
 fn resolve_providers(
     cli: &Cli,
     config: Option<&llmrace::config::Config>,
@@ -1263,13 +1355,30 @@ fn resolve_providers(
         let model = resolve_model(&cli.model, "custom", "default");
         out.push(build_custom_provider(&custom, &model)?);
     }
+    if cli.local {
+        let locals = discover_local_providers(&ProviderSpec::registry(), local_endpoint_listening);
+        if locals.is_empty() {
+            anyhow::bail!("{NO_LOCAL_PROVIDERS_HINT}");
+        }
+        out.extend(locals);
+    }
     if !cli.providers.is_empty() {
+        let mut explicit_specs = Vec::with_capacity(cli.providers.len());
         for arg in &cli.providers {
             // `provider=model` entries race that provider with a specific
             // model; the same provider may appear multiple times with
             // different models.
-            out.push(resolve_provider_arg(arg, config)?);
+            explicit_specs.push(resolve_provider_arg(arg, config)?);
         }
+        if cli.local {
+            // If an explicit provider overrides a discovered local engine
+            // (e.g. `llmrace --local ollama=qwen2.5:7b`), replace the
+            // auto-discovered default lane instead of double-racing it.
+            let overridden_ids: std::collections::BTreeSet<&str> =
+                explicit_specs.iter().map(|s| s.id.as_ref()).collect();
+            out.retain(|existing| !overridden_ids.contains(existing.id.as_ref()));
+        }
+        out.extend(explicit_specs);
         return Ok(out);
     }
     if out.is_empty() {
@@ -1286,29 +1395,23 @@ fn resolve_providers(
     Ok(out)
 }
 
-/// Fast non-DNS loopback TCP probe used only during bare `llmrace` auto-detect
-/// so keyless local daemons (like `ollama`) join only when actually listening.
+/// Fast non-DNS loopback TCP probe used during bare `llmrace` auto-detect and
+/// `--local` discovery so keyless local daemons join only when listening.
 fn local_endpoint_listening(endpoint: &str) -> bool {
-    let rest = endpoint
-        .strip_prefix("http://")
-        .or_else(|| endpoint.strip_prefix("https://"))
-        .unwrap_or(endpoint);
-    let authority = rest.split('/').next().unwrap_or("");
-    let Some((host, port_str)) = authority.rsplit_once(':') else {
+    let Some((host, port)) = loopback_host_port(endpoint) else {
         return false;
     };
-    let Ok(port) = port_str.parse::<u16>() else {
-        return false;
-    };
-    let host = host.trim_matches(['[', ']']);
     let timeout = std::time::Duration::from_millis(80);
-    if host.eq_ignore_ascii_case("localhost") {
+    if host == "localhost" {
         let v4 = std::net::SocketAddr::from(([127, 0, 0, 1], port));
         let v6 = std::net::SocketAddr::from(([0, 0, 0, 0, 0, 0, 0, 1], port));
         return std::net::TcpStream::connect_timeout(&v4, timeout).is_ok()
             || std::net::TcpStream::connect_timeout(&v6, timeout).is_ok();
     }
-    if let Ok(ip) = host.parse::<std::net::IpAddr>() {
+    if let Ok(ip) = host.trim_matches(['[', ']']).parse::<std::net::IpAddr>() {
+        if !ip.is_loopback() {
+            return false;
+        }
         let addr = std::net::SocketAddr::new(ip, port);
         return std::net::TcpStream::connect_timeout(&addr, timeout).is_ok();
     }
@@ -2206,9 +2309,16 @@ mod tests {
         assert!(NO_PROVIDERS_HINT.contains("llmrace mock mock --preset coding --winner --card"));
         assert!(NO_PROVIDERS_HINT.contains("llmrace --doctor"));
 
-        // Non-loopback or malformed URLs return false without performing DNS lookups.
+        // Non-loopback, link-local metadata, private RFC1918, or malformed URLs
+        // must fail closed without DNS lookups or outbound TCP connects.
         assert!(!local_endpoint_listening(
             "https://api.openai.com/v1/chat/completions"
+        ));
+        assert!(!local_endpoint_listening(
+            "http://169.254.169.254:80/latest"
+        ));
+        assert!(!local_endpoint_listening(
+            "http://10.0.0.1:8080/v1/chat/completions"
         ));
         assert!(!local_endpoint_listening("not-a-url"));
         assert!(!local_endpoint_listening(
@@ -2223,5 +2333,28 @@ mod tests {
             drop(listener);
             assert!(!local_endpoint_listening(&url));
         }
+
+        // Local discovery only returns keyless non-mock engines matching the probe,
+        // excludes `ollama-native`, deduplicates shared loopback ports (:8080, :11434),
+        // and `host_hardware_label` is always a valid `--tag`.
+        let registry = ProviderSpec::registry();
+        let found = discover_local_providers(&registry, |_| true);
+        assert!(found.iter().any(|p| *p.id == *"ollama"));
+        assert!(!found.iter().any(|p| *p.id == *"ollama-native"));
+        assert!(found.iter().all(is_builtin_local_provider));
+        let ports: Vec<u16> = found
+            .iter()
+            .filter_map(|p| loopback_host_port(&p.endpoint).map(|(_, port)| port))
+            .collect();
+        let unique_ports: std::collections::BTreeSet<u16> = ports.iter().copied().collect();
+        assert_eq!(
+            ports.len(),
+            unique_ports.len(),
+            "duplicate ports: {ports:?}"
+        );
+        let none = discover_local_providers(&registry, |_| false);
+        assert!(none.is_empty());
+        let hw = host_hardware_label();
+        assert_eq!(llmrace::report::normalize_tag(&hw), Ok(hw));
     }
 }

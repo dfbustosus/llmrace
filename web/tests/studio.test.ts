@@ -4,17 +4,28 @@ import {
   buildCliCommand,
   buildGitHubActionYaml,
   buildStudioRaceCardSvg,
+  computeStudioRoiHeadline,
 } from '../src/lib/export';
+import { computeMonthlyRoi, formatVolumeShort } from '../src/lib/roi';
 import { SHOWCASE_SCENARIO_LIST, SHOWCASE_SCENARIOS } from '../src/lib/scenarios';
 import {
   compareReports,
   computeParetoPoints,
   DEFAULT_WEIGHTS,
+  laneSuccessful,
   sanitizeReport,
   scoreGroups,
   scoreLanes,
   stripControl,
 } from '../src/lib/scoring';
+import {
+  buildShareUrl,
+  decodeShareHash,
+  encodeShareHash,
+  MAX_SHARE_HASH_CHARS,
+  PUBLIC_PLAYGROUND_URL,
+  SHARE_HASH_PREFIX,
+} from '../src/lib/share';
 import { SHOWCASE_BASELINE, SHOWCASE_REPORT } from '../src/lib/showcase';
 import type { RaceReport } from '../src/types';
 
@@ -176,7 +187,177 @@ test('all curated Playground scenarios sanitize, plot Pareto points, and render 
     const pts = computeParetoPoints(clean.providers, 'speed');
     assert.ok(pts.length >= 4, `${sc.id} must have >= 4 speed Pareto points`);
     assert.ok(pts.some((p) => p.frontier), `${sc.id} must mark at least one Pareto frontier point`);
-    const svg = buildStudioRaceCardSvg(clean, DEFAULT_WEIGHTS, sc.hardwareTag);
+    const svg = buildStudioRaceCardSvg(clean, DEFAULT_WEIGHTS, sc.hardwareTag, 1_000_000);
     assert.ok(svg.includes(sc.hardwareTag.slice(0, 12)));
   }
+});
+
+test('share permalinks round-trip metrics, strip private text/errors, rewrite local URLs, and reject hostile hashes', () => {
+  const reportWithSecrets: RaceReport = {
+    ...SHOWCASE_REPORT,
+    prompt: 'TOP_SECRET_CUSTOMER_PROMPT_DO_NOT_LEAK',
+    providers: [
+      ...SHOWCASE_REPORT.providers.map((p) => ({
+        ...p,
+        prompts: [
+          {
+            id: 'secret-1',
+            rounds: 1,
+            failed_rounds: 0,
+            mean_total_ms: 200,
+            mean_ttfb_ms: 80,
+            mean_tokens_per_sec: 120,
+          },
+        ],
+      })),
+      {
+        provider: 'corp-gw',
+        model: 'internal-llm',
+        successful: false,
+        error: 'HTTP 401: invalid key sk-secret-12345 at https://internal.corp/v1',
+      },
+    ],
+  };
+
+  const hash = encodeShareHash(reportWithSecrets, DEFAULT_WEIGHTS, 'Apple M4 Max · 64GB', 1_000_000);
+  assert.ok(hash.startsWith(SHARE_HASH_PREFIX));
+  assert.ok(hash.length < MAX_SHARE_HASH_CHARS);
+  assert.ok(!hash.includes('TOP_SECRET'));
+  assert.ok(!hash.includes('sk-secret'));
+  assert.ok(!hash.includes('internal.corp'));
+
+  const decoded = decodeShareHash(hash);
+  assert.ok(decoded !== null);
+  assert.equal(decoded.hardwareTag, 'Apple M4 Max · 64GB');
+  assert.equal(decoded.monthlyVolume, 1_000_000);
+  assert.equal(decoded.report.providers.length, SHOWCASE_REPORT.providers.length + 1);
+  assert.equal(decoded.report.prompt, undefined);
+  assert.equal(decoded.report.providers[0].prompts, undefined);
+  const failedLane = decoded.report.providers[decoded.report.providers.length - 1];
+  assert.equal(laneSuccessful(failedLane), false);
+  assert.equal(failedLane.error, undefined);
+
+  // Local/loopback URLs (including bracketed IPv6 [::1], 127.0.0.2, *.localhost)
+  // and unsafe schemes rewrite to the public Playground; valid HTTPS strips userinfo & query.
+  for (const href of [
+    'http://127.0.0.1:7878/',
+    'https://[::1]:8443/studio/',
+    'https://127.0.0.2:8443/',
+    'https://app.localhost/studio/',
+    'javascript:alert(1)',
+  ]) {
+    const url = buildShareUrl(SHOWCASE_REPORT, DEFAULT_WEIGHTS, 'macos', 1_000_000, href);
+    assert.ok(url.startsWith(`${PUBLIC_PLAYGROUND_URL}${SHARE_HASH_PREFIX}`), `href=${href} -> ${url}`);
+  }
+  const prodUrl = buildShareUrl(
+    SHOWCASE_REPORT,
+    DEFAULT_WEIGHTS,
+    'macos',
+    1_000_000,
+    'https://u:p@example.com/studio/?tok=secret#old',
+  );
+  assert.ok(prodUrl.startsWith(`https://example.com/studio/${SHARE_HASH_PREFIX}`), prodUrl);
+  assert.ok(!prodUrl.includes('tok=secret') && !prodUrl.includes('u:p@'));
+
+  // Hostile crafted `#share=v1.` payload: `__proto__`, `failures`, out-of-range
+  // metrics, and oversized verdict must be strictly sanitized/dropped on decode.
+  const hostileRaw = JSON.stringify({
+    v: 1,
+    verd: 'X'.repeat(5000),
+    lanes: [
+      {
+        provider: 'evil\ufffe\uffff',
+        model: 'm1',
+        mean_ttfb_ms: 1e308,
+        goodput_tokens_per_sec: 120,
+        failure_rate: -5,
+        task_pass_rate: 99,
+        cost_per_run_usd: -10,
+        error: 'leaked-error',
+        failures: [1, 2, 3],
+        prompts: [{ id: 'p1' }],
+      },
+    ],
+  }).replace('"provider":', '"__proto__":{"polluted":true},"provider":');
+  const hostileB64 = Buffer.from(hostileRaw, 'utf8').toString('base64url');
+  const hostileDecoded = decodeShareHash(`${SHARE_HASH_PREFIX}${hostileB64}`);
+  assert.ok(hostileDecoded !== null);
+  assert.equal(({} as Record<string, unknown>).polluted, undefined);
+  assert.equal(hostileDecoded.report.verdict?.length, 220);
+  const hl = hostileDecoded.report.providers[0] as unknown as Record<string, unknown>;
+  assert.equal(Object.prototype.hasOwnProperty.call(hl, '__proto__'), false);
+  assert.equal(hl.failures, undefined);
+  assert.equal(hl.prompts, undefined);
+  assert.equal(hl.error, undefined);
+  assert.equal(hl.mean_ttfb_ms, undefined);
+  assert.equal(hl.failure_rate, undefined);
+  assert.equal(hl.task_pass_rate, undefined);
+  assert.equal(hl.cost_per_run_usd, undefined);
+  assert.equal(hl.provider, 'evil');
+
+  // Fail-closed decoding on malformed, oversized, or wrong-version hashes.
+  assert.equal(decodeShareHash('#scenario=coding'), null);
+  assert.equal(decodeShareHash(`${SHARE_HASH_PREFIX}!!!not-b64!!!`), null);
+  assert.equal(decodeShareHash(`${SHARE_HASH_PREFIX}${'A'.repeat(MAX_SHARE_HASH_CHARS + 10)}`), null);
+  const badVer = `${SHARE_HASH_PREFIX}${btoa(JSON.stringify({ v: 2, lanes: [] })).replace(/=+$/, '')}`;
+  assert.equal(decodeShareHash(badVer), null);
+});
+
+test('Studio ROI module & SVG card banner match Rust quality, concurrency, open-loop, and rounding parity', () => {
+  assert.equal(formatVolumeShort(999_950), '1M');
+  assert.equal(formatVolumeShort(999_950_000), '1B');
+
+  const headline = computeStudioRoiHeadline(SHOWCASE_REPORT, 1_000_000);
+  assert.ok(headline && headline.includes('ROI at 1M req/mo:'), `got ${headline}`);
+  assert.ok(headline && headline.includes(' vs ') && headline.includes('/mo)'), `got ${headline}`);
+  const svg = buildStudioRaceCardSvg(SHOWCASE_REPORT, DEFAULT_WEIGHTS, 'us-east-1\ufffe', 1_000_000);
+  assert.ok(svg.includes('ROI at 1M req/mo:'), 'ROI callout must render in Studio SVG card');
+  assert.ok(!svg.includes('\ufffe'), 'XML 1.0 illegal noncharacters must be stripped');
+
+  // Positive control: two valid passing lanes emit a real savings headline.
+  const twoValid: RaceReport = {
+    providers: [
+      { provider: 'a', model: 'm1', mean_ttfb_ms: 80, goodput_tokens_per_sec: 120, cost_per_run_usd: 0.001, task_pass_rate: 1 },
+      { provider: 'b', model: 'm2', mean_ttfb_ms: 120, goodput_tokens_per_sec: 100, cost_per_run_usd: 0.01, task_pass_rate: 1 },
+    ],
+  };
+  assert.ok(computeStudioRoiHeadline(twoValid, 1_000_000)?.includes('saves '));
+
+  // All 0%-pass lanes (with valid mean_ttfb_ms so laneSuccessful is true) must suppress savings.
+  const allBroken: RaceReport = {
+    providers: [
+      { provider: 'a', model: 'm1', mean_ttfb_ms: 80, goodput_tokens_per_sec: 120, cost_per_run_usd: 0.001, task_pass_rate: 0 },
+      { provider: 'b', model: 'm2', mean_ttfb_ms: 120, goodput_tokens_per_sec: 100, cost_per_run_usd: 0.01, task_pass_rate: 0 },
+    ],
+  };
+  assert.equal(computeStudioRoiHeadline(allBroken, 1_000_000), null);
+
+  // Mixed `--sweep` variants (with valid mean_ttfb_ms) must suppress cross-variant savings.
+  const mixedVariants: RaceReport = {
+    providers: [
+      { provider: 'openai', model: 'm', variant: 'short', mean_ttfb_ms: 80, goodput_tokens_per_sec: 120, cost_per_run_usd: 0.001 },
+      { provider: 'openai', model: 'm', variant: 'long', mean_ttfb_ms: 120, goodput_tokens_per_sec: 100, cost_per_run_usd: 0.01 },
+    ],
+  };
+  assert.equal(computeStudioRoiHeadline(mixedVariants, 1_000_000), null);
+
+  // Open-loop `--rps` reports divide cost_per_run_usd by successful requests per round.
+  const openLoop: RaceReport = {
+    providers: [
+      {
+        provider: 'p',
+        model: 'm',
+        concurrency: 1,
+        measured_rounds: 2,
+        measured_requests: 20,
+        failed_requests: 0,
+        mean_ttfb_ms: 80,
+        goodput_tokens_per_sec: 100,
+        cost_per_run_usd: 0.01,
+      },
+    ],
+  };
+  const olRoi = computeMonthlyRoi(openLoop, 1_000_000);
+  assert.ok(olRoi !== null);
+  assert.ok(Math.abs(olRoi.cheapest.monthlyUsd - 1_000) < 1e-6, `got ${olRoi.cheapest.monthlyUsd}`);
 });
