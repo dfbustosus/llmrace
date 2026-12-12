@@ -63,19 +63,17 @@ pub(crate) async fn doctor(json: bool) -> Result<()> {
 }
 
 /// `llmrace --completions <shell>`
-pub(crate) fn completions(shell: &str) -> Result<()> {
+pub(crate) fn completions(shell: &str, cmd: &mut clap::Command) -> Result<()> {
     let shell: clap_complete::Shell = shell
         .parse()
         .map_err(|e| anyhow::anyhow!("unknown shell '{shell}': {e}"))?;
-    let mut cmd = <crate::Cli as clap::CommandFactory>::command();
     let name = cmd.get_name().to_string();
-    clap_complete::generate(shell, &mut cmd, name, &mut std::io::stdout());
+    clap_complete::generate(shell, cmd, name, &mut std::io::stdout());
     Ok(())
 }
 
 /// `llmrace --man`
-pub(crate) fn man() -> Result<()> {
-    let cmd = <crate::Cli as clap::CommandFactory>::command();
+pub(crate) fn man(cmd: clap::Command) -> Result<()> {
     let man = clap_mangen::Man::new(cmd);
     let mut buffer: Vec<u8> = Default::default();
     man.render(&mut buffer)?;
