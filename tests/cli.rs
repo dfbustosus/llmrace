@@ -3754,5 +3754,20 @@ fn tag_and_monthly_requests_stamp_all_reports_and_reject_invalid_inputs() {
         .expect("spawn llmrace with --monthly-requests 0");
     assert!(!bad_vol.status.success());
 
+    // 3. `--local` conflicts with `--ui` and `--suite` cleanly at parse time.
+    let local_ui = Command::new(env!("CARGO_BIN_EXE_llmrace"))
+        .current_dir(&dir)
+        .args(["--local", "--ui"])
+        .output()
+        .expect("spawn llmrace --local --ui");
+    assert!(!local_ui.status.success());
+
+    let local_suite = Command::new(env!("CARGO_BIN_EXE_llmrace"))
+        .current_dir(&dir)
+        .args(["--local", "--suite", "suite.toml"])
+        .output()
+        .expect("spawn llmrace --local --suite");
+    assert!(!local_suite.status.success());
+
     let _ = std::fs::remove_dir_all(&dir);
 }
