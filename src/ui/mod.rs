@@ -578,9 +578,9 @@ mod tests {
         );
         assert_eq!(snap_json["previews"].as_array().map(Vec::len), Some(2));
 
-        // POST /api/export/card renders sandboxed SVG attachment with custom weights.
+        // POST /api/export/card renders sandboxed SVG attachment with custom weights and tag.
         let card_body = format!(
-            r#"{{"race_id":"{race_id}","weights":{{"ttfb":20,"tps":40,"p95":20,"task":20}}}}"#
+            r#"{{"race_id":"{race_id}","weights":{{"ttfb":20,"tps":40,"p95":20,"task":20}},"tag":"Apple M4 Max · 64GB","monthly_requests":1000000}}"#
         );
         let card_raw = raw_http(
             port,
@@ -599,6 +599,31 @@ mod tests {
         );
         assert!(card_head.contains("sandbox"), "{card_head}");
         assert!(card_svg.contains("<svg"), "{card_svg}");
+        assert!(card_svg.contains("Apple M4 Max"), "{card_svg}");
+
+        // Overlong tag and zero monthly_requests are rejected cleanly with 400.
+        let bad_tag = "x".repeat(llmrace::report::MAX_TAG_CHARS + 1);
+        let bad_card_body = format!(r#"{{"race_id":"{race_id}","tag":"{bad_tag}"}}"#);
+        let bad_card_raw = raw_http(
+            port,
+            &format!(
+                "POST /api/export/card HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nX-Llmrace-Token: {token}\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{bad_card_body}",
+                bad_card_body.len()
+            ),
+        )
+        .await;
+        assert!(bad_card_raw.starts_with("HTTP/1.1 400 "), "{bad_card_raw}");
+
+        let zero_vol_body = format!(r#"{{"race_id":"{race_id}","monthly_requests":0}}"#);
+        let zero_vol_raw = raw_http(
+            port,
+            &format!(
+                "POST /api/export/card HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nX-Llmrace-Token: {token}\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{zero_vol_body}",
+                zero_vol_body.len()
+            ),
+        )
+        .await;
+        assert!(zero_vol_raw.starts_with("HTTP/1.1 400 "), "{zero_vol_raw}");
 
         // GET /api/history returns 200 JSON.
         let hist_raw = raw_http(

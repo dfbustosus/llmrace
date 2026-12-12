@@ -86,6 +86,51 @@ pub fn md_escape_cell(s: &str) -> String {
     out
 }
 
+/// Formats `s` as a CommonMark/GFM inline code span that cannot be broken out
+/// of by embedded backticks (CommonMark §6.1).
+///
+/// Replaces `\r`/`\n`/`\t` with spaces, strips all other control characters,
+/// escapes `|` as `\|` when `in_table` is `true`, and wraps the result in a
+/// backtick fence strictly longer than the longest consecutive backtick run in
+/// the sanitized text (with space padding when leading/trailing backticks or
+/// spaces would otherwise be stripped).
+#[must_use]
+pub(crate) fn md_code_span(s: &str, in_table: bool) -> String {
+    let mut inner = String::with_capacity(s.len());
+    for c in s.chars() {
+        match c {
+            '\r' | '\n' | '\t' => inner.push(' '),
+            c if c.is_control() => {}
+            '|' if in_table => inner.push_str("\\|"),
+            _ => inner.push(c),
+        }
+    }
+    if inner.is_empty() {
+        return String::new();
+    }
+    let mut max_run = 0usize;
+    let mut cur_run = 0usize;
+    for b in inner.bytes() {
+        if b == b'`' {
+            cur_run += 1;
+            if cur_run > max_run {
+                max_run = cur_run;
+            }
+        } else {
+            cur_run = 0;
+        }
+    }
+    let fence = "`".repeat(max_run + 1);
+    let needs_pad = inner.starts_with('`')
+        || inner.ends_with('`')
+        || (inner.starts_with(' ') && inner.ends_with(' ') && inner.chars().any(|c| c != ' '));
+    if needs_pad {
+        format!("{fence} {inner} {fence}")
+    } else {
+        format!("{fence}{inner}{fence}")
+    }
+}
+
 /// Sanitizes untrusted text for terminal display by replacing `\r`, `\n`, and
 /// `\t` with spaces and dropping all other control characters (such as ANSI
 /// escape sequences' `\x1b` and bell `\x07`).
@@ -558,5 +603,17 @@ mod tests {
             .is_infinite());
         assert!(toml::from_str::<Wrapper>(r#"v = "500""#).is_err());
         assert!(toml::from_str::<Wrapper>("v = false").is_err());
+    }
+
+    #[test]
+    fn md_code_span_prevents_backtick_breakout_and_escapes_table_pipes() {
+        assert_eq!(md_code_span("gpt-4o-mini", false), "`gpt-4o-mini`");
+        assert_eq!(
+            md_code_span("a` [phish](https://evil.test) `b", false),
+            "``a` [phish](https://evil.test) `b``"
+        );
+        assert_eq!(md_code_span("`edge`", false), "`` `edge` ``");
+        assert_eq!(md_code_span("a|b\nc\x1b", true), "`a\\|b c`");
+        assert_eq!(md_code_span("", false), "");
     }
 }

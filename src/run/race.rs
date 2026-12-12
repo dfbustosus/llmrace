@@ -129,6 +129,13 @@ pub(crate) async fn run_race_with_stop(
             let groups = llmrace::score::score_groups(&summaries, &weights);
             cfg.status_inline(llmrace::score::podiums(&groups, &weights));
         }
+        if let Some(headline) = cfg
+            .monthly_requests
+            .and_then(|vol| report::monthly_roi(&summaries, vol))
+            .and_then(|roi| roi.headline())
+        {
+            cfg.status(format!("\n\u{1f4b0} {headline}"));
+        }
     }
 
     let loaded = load_regression(&summaries, &cfg);

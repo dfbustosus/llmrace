@@ -59,6 +59,10 @@ pub(crate) struct RunConfig {
     pub out: String,
     /// Region tag stamped into the JSON report.
     pub region: Option<String>,
+    /// Optional hardware/environment badge stamped into SVG/HTML/PR/Markdown reports (`--tag`).
+    pub tag: Option<String>,
+    /// Optional monthly request volume for production spend & ROI projections (`--monthly-requests`).
+    pub monthly_requests: Option<u64>,
     /// Prometheus pushgateway URL.
     pub push_gateway: Option<String>,
     /// Write Prometheus text-format metrics to this file.

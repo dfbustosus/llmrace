@@ -157,6 +157,10 @@ llmrace openai groq --retries 3
 
 # Markdown straight to stdout (great for GitHub Step Summaries) + JSON alongside
 llmrace openai groq -n 5 --out - --json > "$GITHUB_STEP_SUMMARY"
+
+# Stamp hardware/environment badge + project monthly & annual migration ROI across terminal, card, HTML, Markdown, and PR comments
+llmrace mlx ollama llamacpp --winner --card --tag "Apple M4 Max · 64GB"
+llmrace openai anthropic gemini --preset coding --winner --card --html --pr-comment pr.md --monthly-requests 1m
 ```
 
 ### 4. Profiles & Configuration (`llmrace.toml`)

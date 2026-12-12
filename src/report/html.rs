@@ -36,6 +36,17 @@ pub fn html_report_grouped(
     html_report_with_sampling(summaries, prompt, runs, max_tokens, groups, None)
 }
 
+/// Optional metadata rendered into a standalone HTML report (`--html`).
+#[derive(Debug, Default)]
+pub struct HtmlReportOptions<'a> {
+    /// Optional inline sampling controls shown in the metadata header.
+    pub sampling: Option<&'a crate::provider::Sampling>,
+    /// Optional hardware/environment tag badge shown beside the title (`--tag`).
+    pub tag: Option<&'a str>,
+    /// Optional monthly request volume for the Monthly Cost & ROI section (`--monthly-requests`).
+    pub monthly_requests: Option<u64>,
+}
+
 /// Renders an interactive HTML report with grouped podiums and an optional
 /// inline sampling summary in the metadata header.
 #[must_use]
@@ -46,6 +57,31 @@ pub fn html_report_with_sampling(
     max_tokens: u64,
     groups: &[(Option<String>, Vec<crate::score::Scored>)],
     sampling: Option<&crate::provider::Sampling>,
+) -> String {
+    html_report_with_options(
+        summaries,
+        prompt,
+        runs,
+        max_tokens,
+        groups,
+        &HtmlReportOptions {
+            sampling,
+            ..HtmlReportOptions::default()
+        },
+    )
+}
+
+/// Renders an interactive HTML report with grouped podiums, optional sampling
+/// metadata, optional hardware/environment tag badge, and optional monthly ROI
+/// spend table.
+#[must_use]
+pub fn html_report_with_options(
+    summaries: &[LaneSummary],
+    prompt: &str,
+    runs: usize,
+    max_tokens: u64,
+    groups: &[(Option<String>, Vec<crate::score::Scored>)],
+    opts: &HtmlReportOptions<'_>,
 ) -> String {
     let mut body = String::new();
 
@@ -167,6 +203,13 @@ pub fn html_report_with_sampling(
         body.push_str("</section>");
     }
 
+    if let Some(roi) = opts
+        .monthly_requests
+        .and_then(|vol| super::monthly_roi(summaries, vol))
+    {
+        body.push_str(&roi.html_section());
+    }
+
     let failures: Vec<&LaneSummary> = summaries.iter().filter(|s| !s.successful()).collect();
     if !failures.is_empty() {
         body.push_str("<section><h2>Errors</h2><ul>");
@@ -181,9 +224,18 @@ pub fn html_report_with_sampling(
     }
 
     let label: String = prompt.chars().take(120).collect();
-    let sampling_segment = sampling
+    let sampling_segment = opts
+        .sampling
         .and_then(sampling_inline)
         .map(|inline| format!("{} · ", crate::util::html_escape(&inline)))
+        .unwrap_or_default();
+    let tag_badge = super::clean_tag(opts.tag)
+        .map(|t| {
+            format!(
+                " <span class='badge badge-ok' style='vertical-align:middle;font-size:.78rem'>{}</span>",
+                crate::util::html_escape(&t)
+            )
+        })
         .unwrap_or_default();
     format!(
         "<!DOCTYPE html><html lang='en'><head><meta charset='utf-8'><meta name='viewport' content='width=device-width,initial-scale=1'>\
@@ -220,7 +272,7 @@ text {{ fill: #8b949e; font-size: 10px; }} .ttfb {{ fill: #8b949e; }} .gen {{ fi
 .out-tool {{ font-size: .78rem; color: #79c0ff; word-break: break-word; }}\
 .out-judge {{ font-size: .78rem; color: #d2a8ff; border-top: 1px solid #21262d; padding-top: .4rem; word-break: break-word; }}
 </style></head><body>\
-<h1>🏁 llmrace report</h1>\
+<h1>🏁 llmrace report{tag_badge}</h1>\
 <p class='empty'>{} runs · max {} tokens · prompt: <code>{}{}</code> · {}{}</p>\
 {body}\
 <footer>generated with <a style='color:#3390ff' href='https://github.com/dfbustosus/llmrace'>llmrace</a> v{} 🦀</footer>\
@@ -697,5 +749,79 @@ mod tests {
         assert_eq!(capped.matches("class='out-round'").count(), 40);
         // Plain ungraded runs should not emit empty pass/fail filter toggles.
         assert!(!capped.contains("id='of-fail'"), "{capped}");
+    }
+
+    #[test]
+    fn html_report_with_options_escapes_tag_and_renders_monthly_roi() {
+        let mut book = crate::cost::PriceBook::new();
+        book.insert(
+            "openai/cheap-model",
+            crate::cost::TokenRates {
+                input: 0.2,
+                output: 0.6,
+                cache_read: None,
+                cache_write: None,
+                cache_write_1h: None,
+            },
+        );
+        book.insert(
+            "anthropic/pricey-model",
+            crate::cost::TokenRates {
+                input: 3.0,
+                output: 15.0,
+                cache_read: None,
+                cache_write: None,
+                cache_write_1h: None,
+            },
+        );
+        let cheap = LaneSummary {
+            name: "openai".into(),
+            model: "cheap-model".into(),
+            concurrency: 1,
+            price_book: Some(book.clone()),
+            runs: vec![RunMetrics {
+                ttfb_ms: 80.0,
+                total_ms: 250.0,
+                tokens: 200,
+                prompt_tokens: 500,
+                ..RunMetrics::default()
+            }],
+            ..LaneSummary::default()
+        };
+        let pricey = LaneSummary {
+            name: "anthropic".into(),
+            model: "pricey-model".into(),
+            concurrency: 1,
+            price_book: Some(book),
+            runs: vec![RunMetrics {
+                ttfb_ms: 150.0,
+                total_ms: 480.0,
+                tokens: 200,
+                prompt_tokens: 500,
+                ..RunMetrics::default()
+            }],
+            ..LaneSummary::default()
+        };
+        let html = html_report_with_options(
+            &[cheap, pricey],
+            "Compare",
+            1,
+            256,
+            &[],
+            &HtmlReportOptions {
+                sampling: None,
+                tag: Some("M4 Max <script>alert(1)</script>"),
+                monthly_requests: Some(1_000_000),
+            },
+        );
+        assert!(
+            html.contains("M4 Max &lt;script&gt;alert(1)&lt;/script&gt;"),
+            "{html}"
+        );
+        assert!(!html.contains("<script>alert(1)</script>"), "{html}");
+        assert!(
+            html.contains("Monthly Cost &amp; ROI (1M req/mo)"),
+            "{html}"
+        );
     }
 }

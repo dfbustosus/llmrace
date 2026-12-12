@@ -6,9 +6,13 @@ mod json;
 mod junit;
 mod markdown;
 mod pr_comment;
+mod roi;
 mod svg;
 
-pub use html::{html_report, html_report_grouped, html_report_with_sampling};
+pub use html::{
+    html_report, html_report_grouped, html_report_with_options, html_report_with_sampling,
+    HtmlReportOptions,
+};
 pub use identity::{experiment_manifest, experiment_sha256, request_sha256, SentPrompts};
 pub use json::{
     insert_experiment_json, insert_regression_json, insert_sampling_json, json_report,
@@ -19,7 +23,59 @@ pub use junit::{junit_xml, junit_xml_with_gate, junit_xml_with_slo};
 pub(crate) use markdown::variant_table;
 pub use markdown::{histogram_section, markdown, terminal_table};
 pub use pr_comment::{pr_comment_markdown, PrCommentOptions, PR_COMMENT_MARKER};
-pub use svg::{svg_card, svg_card_with_sampling};
+pub use roi::{
+    format_monthly_usd, format_volume, monthly_roi, parse_monthly_requests, MonthlyRoiRow,
+    MonthlyRoiSummary, MAX_MONTHLY_REQUESTS,
+};
+
+/// Maximum character length accepted for an environment/hardware tag (`--tag`).
+pub const MAX_TAG_CHARS: usize = 80;
+
+/// Validates and sanitizes an optional hardware/environment tag (`--tag`).
+///
+/// Strips ASCII/Unicode control characters, trims outer whitespace, rejects
+/// empty strings, and caps length at [`MAX_TAG_CHARS`] Unicode scalar values.
+pub fn normalize_tag(raw: &str) -> Result<String, String> {
+    let cleaned = crate::util::sanitize_control_chars(raw);
+    let trimmed = cleaned.trim();
+    if trimmed.is_empty() {
+        return Err("tag cannot be empty".into());
+    }
+    if trimmed.chars().count() > MAX_TAG_CHARS {
+        return Err(format!(
+            "tag exceeds maximum length of {MAX_TAG_CHARS} characters"
+        ));
+    }
+    Ok(trimmed.to_string())
+}
+
+/// Sanitizes, trims, and caps an optional tag to [`MAX_TAG_CHARS`] without
+/// allocating unbounded buffers on untrusted inputs from library callers.
+pub(crate) fn clean_tag(raw: Option<&str>) -> Option<String> {
+    let raw = raw?;
+    let mut out = String::with_capacity(raw.len().min(MAX_TAG_CHARS));
+    let mut count = 0usize;
+    let mut started = false;
+    for c in raw.chars() {
+        let mapped = match c {
+            '\r' | '\n' | '\t' => ' ',
+            c if c.is_control() => continue,
+            other => other,
+        };
+        if !started && mapped.is_whitespace() {
+            continue;
+        }
+        started = true;
+        if count >= MAX_TAG_CHARS {
+            break;
+        }
+        out.push(mapped);
+        count += 1;
+    }
+    let trimmed = out.trim_end();
+    (!trimmed.is_empty()).then(|| trimmed.to_string())
+}
+pub use svg::{svg_card, svg_card_with_options, svg_card_with_sampling, SvgCardOptions};
 
 use crate::bench::LaneSummary;
 use crate::stats::fmt_ms;
@@ -235,6 +291,20 @@ pub fn sampling_note(sampling: &crate::provider::Sampling) -> Option<String> {
     sampling_inline(sampling).map(|s| format!("- **Sampling**: {s}\n"))
 }
 
+/// Markdown metadata line for an optional hardware/environment tag (`--tag`).
+///
+/// Returns `None` when `tag` is empty after stripping control characters and
+/// trimming whitespace. Wraps the tag in a CommonMark-safe code span so
+/// embedded backticks or Markdown link syntax cannot inject links or images.
+#[must_use]
+pub fn tag_note(tag: &str) -> Option<String> {
+    let clean = clean_tag(Some(tag))?;
+    Some(format!(
+        "- **Environment**: {}\n",
+        crate::util::md_code_span(&clean, false)
+    ))
+}
+
 /// Inserts a metadata note above the Generated line, or appends it when
 /// the report has none. The shared way [`sampling_note`] and
 /// [`cache_note`] reach a report.
@@ -333,6 +403,25 @@ mod tests {
                 ..Sampling::default()
             }),
             Some("temperature 0, reasoning high, thinking_budget 4096, cache 1h".to_string())
+        );
+    }
+
+    #[test]
+    fn normalize_tag_and_clean_tag_enforce_control_stripping_and_length_cap() {
+        assert_eq!(
+            normalize_tag("  Apple M4 Max \x1b[31m· 64GB  "),
+            Ok("Apple M4 Max [31m· 64GB".into())
+        );
+        assert!(normalize_tag("   \n\t ").is_err());
+        assert!(normalize_tag(&"a".repeat(MAX_TAG_CHARS + 1)).is_err());
+
+        let huge = format!("  {}  ", "x".repeat(MAX_TAG_CHARS + 50));
+        assert_eq!(clean_tag(Some(&huge)).map(|s| s.len()), Some(MAX_TAG_CHARS));
+        assert_eq!(clean_tag(Some(" \x1b\n\t ")), None);
+        assert_eq!(tag_note("   "), None);
+        assert_eq!(
+            tag_note("m4` [x](https://evil.test) `y"),
+            Some("- **Environment**: ``m4` [x](https://evil.test) `y``\n".into())
         );
     }
 }

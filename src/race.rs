@@ -699,20 +699,42 @@ impl RaceOutcome {
     /// A standalone dark-theme SVG race card, as the CLI writes with `--card`.
     #[must_use]
     pub fn svg_card(&self) -> String {
+        self.svg_card_with_options(&crate::report::SvgCardOptions {
+            sampling: Some(&self.bench.sampling),
+            ..crate::report::SvgCardOptions::default()
+        })
+    }
+
+    /// A standalone dark-theme SVG race card stamped with optional hardware tag
+    /// (`--tag`) and monthly ROI callout (`--monthly-requests`).
+    #[must_use]
+    pub fn svg_card_with_options(&self, opts: &crate::report::SvgCardOptions<'_>) -> String {
         let groups = if self.winner {
             let applied = crate::score::applied_weights(&self.summaries, &self.weights);
             crate::score::score_groups(&self.summaries, &applied)
         } else {
             Vec::new()
         };
-        crate::report::svg_card_with_sampling(
+        let merged = crate::report::SvgCardOptions {
+            sampling: opts.sampling.or(Some(&self.bench.sampling)),
+            tag: opts.tag,
+            monthly_requests: opts.monthly_requests,
+        };
+        crate::report::svg_card_with_options(
             &self.summaries,
             &self.bench.prompt,
             self.actual_runs(),
             self.bench.max_tokens,
             &groups,
-            Some(&self.bench.sampling),
+            &merged,
         )
+    }
+
+    /// Projected monthly production cost and migration ROI at `monthly_requests`
+    /// requests/month across all priced successful lanes.
+    #[must_use]
+    pub fn monthly_roi(&self, monthly_requests: u64) -> Option<crate::report::MonthlyRoiSummary> {
+        crate::report::monthly_roi(&self.summaries, monthly_requests)
     }
 
     /// Renders a sticky GitHub PR comment in GitHub-flavored Markdown,

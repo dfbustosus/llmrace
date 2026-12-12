@@ -70,10 +70,29 @@ export async function fetchHistoryApi(): Promise<HistoryResponse> {
   return (await res.json()) as HistoryResponse;
 }
 
-export async function fetchServerCardSvg(raceId: string, weights: Weights): Promise<string> {
+export async function fetchServerCardSvg(
+  raceId: string,
+  weights: Weights,
+  tag?: string,
+  monthlyRequests?: number,
+): Promise<string> {
+  const payload: {
+    race_id: string;
+    weights: Weights;
+    tag?: string;
+    monthly_requests?: number;
+  } = { race_id: raceId, weights };
+  const cleanTag = tag?.trim();
+  if (cleanTag) payload.tag = cleanTag;
+  if (monthlyRequests !== undefined && Number.isFinite(monthlyRequests)) {
+    const rounded = Math.round(monthlyRequests);
+    if (rounded >= 1 && rounded <= 1_000_000_000_000) {
+      payload.monthly_requests = rounded;
+    }
+  }
   const res = await apiFetch('/api/export/card', {
     method: 'POST',
-    body: JSON.stringify({ race_id: raceId, weights }),
+    body: JSON.stringify(payload),
   });
   if (!res.ok) throw new Error(`HTTP ${res.status}`);
   return await res.text();
