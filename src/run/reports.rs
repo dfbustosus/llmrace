@@ -65,11 +65,20 @@ pub(super) fn write_reports_full(
         .max()
         .unwrap_or(cfg.bench.runs);
     let mut md = report::markdown(summaries, &cfg.prompt, actual_runs, cfg.bench.max_tokens);
+    if let Some(note) = cfg.tag.as_deref().and_then(report::tag_note) {
+        report::insert_note(&mut md, &note);
+    }
     if let Some(note) = report::sampling_note(&cfg.bench.sampling) {
         report::insert_note(&mut md, &note);
     }
     if let Some(note) = report::cache_note(summaries) {
         report::insert_note(&mut md, &note);
+    }
+    if let Some(roi) = cfg
+        .monthly_requests
+        .and_then(|vol| report::monthly_roi(summaries, vol))
+    {
+        md.push_str(&roi.markdown_section());
     }
     if cfg.winner {
         let weights = llmrace::score::applied_weights(summaries, &cfg.weights);
@@ -191,13 +200,17 @@ pub(super) fn write_reports_full(
         } else {
             Vec::new()
         };
-        let h = report::html_report_with_sampling(
+        let h = report::html_report_with_options(
             summaries,
             &cfg.prompt,
             actual_runs,
             cfg.bench.max_tokens,
             &groups,
-            Some(&cfg.bench.sampling),
+            &report::HtmlReportOptions {
+                sampling: Some(&cfg.bench.sampling),
+                tag: cfg.tag.as_deref(),
+                monthly_requests: cfg.monthly_requests,
+            },
         );
         let path = crate::report_sibling(&cfg.out, "html");
         write_atomic(Path::new(&path), h.as_bytes())?;
@@ -210,13 +223,17 @@ pub(super) fn write_reports_full(
         } else {
             Vec::new()
         };
-        let svg = report::svg_card_with_sampling(
+        let svg = report::svg_card_with_options(
             summaries,
             &cfg.prompt,
             actual_runs,
             cfg.bench.max_tokens,
             &groups,
-            Some(&cfg.bench.sampling),
+            &report::SvgCardOptions {
+                sampling: Some(&cfg.bench.sampling),
+                tag: cfg.tag.as_deref(),
+                monthly_requests: cfg.monthly_requests,
+            },
         );
         let path = crate::report_sibling(&cfg.out, "svg");
         write_atomic(Path::new(&path), svg.as_bytes())?;
@@ -240,6 +257,8 @@ pub(super) fn write_reports_full(
                 slo_breaches: slo_breaches.unwrap_or(&[]),
                 scored: &groups,
                 sampling: Some(&cfg.bench.sampling),
+                tag: cfg.tag.as_deref(),
+                monthly_requests: cfg.monthly_requests,
             },
         );
         if target == "-" {
