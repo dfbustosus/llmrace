@@ -26,6 +26,10 @@ pub struct PrCommentOptions<'a> {
     pub scored: &'a [(Option<String>, Vec<crate::score::Scored>)],
     /// Optional sampling parameters stamped into the collapsible details block.
     pub sampling: Option<&'a crate::provider::Sampling>,
+    /// Optional hardware/environment tag stamped into the header & details (`--tag`).
+    pub tag: Option<&'a str>,
+    /// Optional monthly request volume for projected ROI savings (`--monthly-requests`).
+    pub monthly_requests: Option<u64>,
 }
 
 /// Renders a sticky GitHub PR comment in GitHub-flavored Markdown.
@@ -57,12 +61,20 @@ pub fn pr_comment_markdown(
     let slo_failed = !opts.slo_breaches.is_empty();
     let gate_failed = all_failed || reg_failed || slo_failed;
 
+    let clean_tag = super::clean_tag(opts.tag);
+    let tag_suffix = clean_tag
+        .as_deref()
+        .map(|t| format!(" \u{00b7} {}", crate::util::md_code_span(t, false)))
+        .unwrap_or_default();
+
     if gate_failed {
-        out.push_str("### \u{274c} llmrace gate failed\n\n");
+        out.push_str(&format!("### \u{274c} llmrace gate failed{tag_suffix}\n\n"));
     } else if reg_inconclusive {
-        out.push_str("### \u{26a0}\u{fe0f} llmrace gate inconclusive\n\n");
+        out.push_str(&format!(
+            "### \u{26a0}\u{fe0f} llmrace gate inconclusive{tag_suffix}\n\n"
+        ));
     } else {
-        out.push_str("### \u{2705} llmrace race passed\n\n");
+        out.push_str(&format!("### \u{2705} llmrace race passed{tag_suffix}\n\n"));
     }
 
     let mut ordered: Vec<&LaneSummary> = rank(summaries);
@@ -187,6 +199,23 @@ pub fn pr_comment_markdown(
         out.push_str(&format!("{sig}\n\n"));
     }
 
+    if let Some(roi) = opts
+        .monthly_requests
+        .and_then(|vol| super::monthly_roi(summaries, vol))
+    {
+        if let Some(headline) = roi.headline() {
+            out.push_str(&format!(
+                "> \u{1f4b0} **{}**\n\n",
+                crate::util::md_escape_cell(&headline)
+            ));
+        }
+        let vol_label = super::format_volume(roi.monthly_requests);
+        out.push_str(&format!(
+            "<details>\n<summary><strong>Monthly cost projection ({vol_label} req/mo)</strong></summary>\n\n{}\n</details>\n\n",
+            roi.markdown_table()
+        ));
+    }
+
     if !opts.slo_breaches.is_empty() {
         out.push_str("<details open>\n");
         out.push_str(&format!(
@@ -244,6 +273,12 @@ pub fn pr_comment_markdown(
         .map(|s| format!(" · {}", crate::util::md_escape_cell(&s)))
         .unwrap_or_default();
     out.push_str("<details>\n<summary>Run details</summary>\n\n");
+    if let Some(tag) = &clean_tag {
+        out.push_str(&format!(
+            "- **Environment:** {}\n",
+            crate::util::md_code_span(tag, false)
+        ));
+    }
     out.push_str(&format!(
         "- **Config:** {runs} runs · max {max_tokens} tokens{sampling_note}\n"
     ));
@@ -375,5 +410,61 @@ mod tests {
         assert!(md.contains("<details open>"), "{md}");
         assert!(md.contains("SLO breaches (1)"), "{md}");
         assert!(md.contains("HTTP 503 \\| upstream"), "{md}");
+    }
+
+    #[test]
+    fn pr_comment_stamps_escaped_tag_and_monthly_roi() {
+        let mut book = crate::cost::PriceBook::new();
+        book.insert(
+            "openai/cheap-model",
+            crate::cost::TokenRates {
+                input: 0.2,
+                output: 0.6,
+                cache_read: None,
+                cache_write: None,
+                cache_write_1h: None,
+            },
+        );
+        book.insert(
+            "anthropic/pricey-model",
+            crate::cost::TokenRates {
+                input: 3.0,
+                output: 15.0,
+                cache_read: None,
+                cache_write: None,
+                cache_write_1h: None,
+            },
+        );
+        let mut a = lane("openai", "cheap-model", 90.0, 260.0, 200);
+        a.price_book = Some(book.clone());
+        a.runs[0].prompt_tokens = 500;
+        a.runs[1].prompt_tokens = 500;
+        let mut b = lane("anthropic", "pricey-model", 180.0, 500.0, 200);
+        b.price_book = Some(book);
+        b.runs[0].prompt_tokens = 500;
+        b.runs[1].prompt_tokens = 500;
+
+        let md = pr_comment_markdown(
+            &[a, b],
+            "Compare models",
+            2,
+            256,
+            &PrCommentOptions {
+                tag: Some("m4` ![px](https://evil.test) [x](https://evil.test) `prod"),
+                monthly_requests: Some(1_000_000),
+                ..PrCommentOptions::default()
+            },
+        );
+
+        // Multi-backtick fence wraps embedded single backticks so GFM cannot
+        // break out of the code span to render injected links/images.
+        assert!(
+            md.contains("``m4` ![px](https://evil.test) [x](https://evil.test) `prod``"),
+            "{md}"
+        );
+        assert!(md.contains("- **Environment:** ``m4`"), "{md}");
+        assert!(md.contains("ROI at 1M req/mo:"), "{md}");
+        assert!(md.contains("Monthly cost projection (1M req/mo)"), "{md}");
+        assert!(md.contains("| Cost/req |"), "{md}");
     }
 }
