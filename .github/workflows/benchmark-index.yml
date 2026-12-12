@@ -79,7 +79,7 @@ jobs:
           post-comment: "false"
 
       - name: Upload benchmark artifacts
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: llmrace-benchmark-index-${{ inputs.preset || 'coding' }}-${{ steps.detect.outputs.mode }}
           path: |
