@@ -159,7 +159,8 @@ llmrace openai groq --retries 3
 llmrace openai groq -n 5 --out - --json > "$GITHUB_STEP_SUMMARY"
 
 # Stamp hardware/environment badge + project monthly & annual migration ROI across terminal, card, HTML, Markdown, and PR comments
-llmrace mlx ollama llamacpp --winner --card --tag "Apple M4 Max · 64GB"
+llmrace --local --winner --card                                      # auto-discover running local engines + stamp host hardware
+llmrace --local openai --winner --card --tag "Apple M4 Max · 64GB"   # race local servers vs OpenAI with custom hardware label
 llmrace openai anthropic gemini --preset coding --winner --card --html --pr-comment pr.md --monthly-requests 1m
 ```
 
