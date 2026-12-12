@@ -23,7 +23,12 @@ fn completions_generate_for_every_shell() {
             .arg(shell)
             .output()
             .expect("spawn llmrace");
-        assert!(out.status.success(), "{shell} should succeed");
+        assert!(
+            out.status.success(),
+            "{shell} should succeed (status={:?}, stderr={})",
+            out.status,
+            String::from_utf8_lossy(&out.stderr)
+        );
         let stdout = String::from_utf8_lossy(&out.stdout);
         assert!(
             stdout.len() > 200,
@@ -51,7 +56,12 @@ fn man_page_is_roff() {
         .arg("--man")
         .output()
         .unwrap();
-    assert!(out.status.success());
+    assert!(
+        out.status.success(),
+        "status={:?}, stderr={}",
+        out.status,
+        String::from_utf8_lossy(&out.stderr)
+    );
     let man = String::from_utf8_lossy(&out.stdout);
     assert!(man.contains(".TH llmrace 1"));
     assert!(man.contains(".SH NAME"));
@@ -191,7 +201,12 @@ fn global_model_flag_applies_to_all_lanes() {
         .arg(&out_path)
         .output()
         .unwrap();
-    assert!(out.status.success());
+    assert!(
+        out.status.success(),
+        "status={:?}, stderr={}",
+        out.status,
+        String::from_utf8_lossy(&out.stderr)
+    );
     let json_path = out_path.with_extension("json");
     let raw = std::fs::read_to_string(&json_path).unwrap();
     let parsed: serde_json::Value = serde_json::from_str(&raw).unwrap();
@@ -240,7 +255,12 @@ fn quiet_mode_suppresses_output() {
         .arg(&out_path)
         .output()
         .unwrap();
-    assert!(out.status.success());
+    assert!(
+        out.status.success(),
+        "status={:?}, stderr={}",
+        out.status,
+        String::from_utf8_lossy(&out.stderr)
+    );
     let stdout = String::from_utf8_lossy(&out.stdout);
     assert!(
         !stdout.contains("🏁"),
@@ -385,7 +405,12 @@ fn api_keys_never_leak_into_reports() {
         .arg(&out_path)
         .output()
         .expect("spawn llmrace");
-    assert!(out.status.success());
+    assert!(
+        out.status.success(),
+        "status={:?}, stderr={}",
+        out.status,
+        String::from_utf8_lossy(&out.stderr)
+    );
     let stdout = String::from_utf8_lossy(&out.stdout);
     assert!(!stdout.contains(MARKER), "key leaked to stdout");
     let stderr = String::from_utf8_lossy(&out.stderr);
@@ -405,7 +430,12 @@ fn man_page_renders() {
         .arg("--man")
         .output()
         .expect("spawn llmrace");
-    assert!(out.status.success());
+    assert!(
+        out.status.success(),
+        "status={:?}, stderr={}",
+        out.status,
+        String::from_utf8_lossy(&out.stderr)
+    );
     let stdout = String::from_utf8_lossy(&out.stdout);
     assert!(
         stdout.contains(".TH"),
@@ -422,7 +452,12 @@ fn doctor_json_is_structured() {
         .arg("--json")
         .output()
         .expect("spawn llmrace");
-    assert!(out.status.success());
+    assert!(
+        out.status.success(),
+        "status={:?}, stderr={}",
+        out.status,
+        String::from_utf8_lossy(&out.stderr)
+    );
     let stdout = String::from_utf8_lossy(&out.stdout);
     let parsed: serde_json::Value = serde_json::from_str(&stdout).expect("valid json");
     let checks = parsed.as_array().expect("array of checks");
@@ -441,7 +476,12 @@ fn trend_with_empty_history_renders_hint() {
         .arg("--trend")
         .output()
         .expect("spawn llmrace");
-    assert!(out.status.success());
+    assert!(
+        out.status.success(),
+        "status={:?}, stderr={}",
+        out.status,
+        String::from_utf8_lossy(&out.stderr)
+    );
     let stdout = String::from_utf8_lossy(&out.stdout);
     assert!(stdout.contains("no history yet"), "{stdout}");
     let _ = std::fs::remove_dir_all(&dir);
@@ -566,7 +606,12 @@ fn schema_is_valid_json_and_matches_reports() {
         .arg("--schema")
         .output()
         .expect("spawn llmrace");
-    assert!(out.status.success());
+    assert!(
+        out.status.success(),
+        "status={:?}, stderr={}",
+        out.status,
+        String::from_utf8_lossy(&out.stderr)
+    );
     let stdout = String::from_utf8_lossy(&out.stdout);
     let schema: serde_json::Value = serde_json::from_str(&stdout).expect("schema is valid JSON");
     assert_eq!(
@@ -874,7 +919,12 @@ fn out_dash_streams_markdown_to_stdout() {
         .arg("-")
         .output()
         .unwrap();
-    assert!(out.status.success());
+    assert!(
+        out.status.success(),
+        "status={:?}, stderr={}",
+        out.status,
+        String::from_utf8_lossy(&out.stderr)
+    );
     let stdout = String::from_utf8_lossy(&out.stdout);
     assert!(stdout.contains("# 🏁 llmrace report"), "{stdout}");
     assert!(stdout.contains("| 1 | mock |"), "{stdout}");
@@ -1021,7 +1071,12 @@ fn prom_output_writes_text_format_file() {
         .arg(&path)
         .output()
         .unwrap();
-    assert!(out.status.success());
+    assert!(
+        out.status.success(),
+        "status={:?}, stderr={}",
+        out.status,
+        String::from_utf8_lossy(&out.stderr)
+    );
     let body = std::fs::read_to_string(&path).unwrap();
     assert!(body.contains("llmrace_ttfb_ms{provider=\"mock\""), "{body}");
     assert!(body.contains("llmrace_tokens_per_second{"), "{body}");
@@ -1090,7 +1145,12 @@ fn recommend_json_is_structured() {
         .arg("--json")
         .output()
         .unwrap();
-    assert!(out.status.success());
+    assert!(
+        out.status.success(),
+        "status={:?}, stderr={}",
+        out.status,
+        String::from_utf8_lossy(&out.stderr)
+    );
     let stdout = String::from_utf8_lossy(&out.stdout);
     let parsed: serde_json::Value = serde_json::from_str(&stdout).expect("valid json");
     assert_eq!(parsed["mode"], "recommend");
