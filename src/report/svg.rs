@@ -34,6 +34,19 @@ pub fn svg_card(
     svg_card_with_sampling(summaries, prompt, runs, max_tokens, &groups, None)
 }
 
+/// Optional metadata stamped onto a standalone SVG race card (`--card`).
+#[derive(Debug, Default)]
+pub struct SvgCardOptions<'a> {
+    /// Optional inline sampling controls shown in the header metadata line.
+    pub sampling: Option<&'a crate::provider::Sampling>,
+    /// Optional hardware/environment badge (e.g. `Apple M4 Max · 64GB`) stamped
+    /// into the card header (`--tag`).
+    pub tag: Option<&'a str>,
+    /// Optional monthly request volume (`--monthly-requests`) used to render a
+    /// projected migration ROI callout bar beneath the Welch verdict.
+    pub monthly_requests: Option<u64>,
+}
+
 /// Like [`svg_card`], with grouped podiums (for `--sweep`) and an optional
 /// inline sampling summary in the header.
 #[must_use]
@@ -44,6 +57,31 @@ pub fn svg_card_with_sampling(
     max_tokens: u64,
     groups: &[(Option<String>, Vec<crate::score::Scored>)],
     sampling: Option<&crate::provider::Sampling>,
+) -> String {
+    svg_card_with_options(
+        summaries,
+        prompt,
+        runs,
+        max_tokens,
+        groups,
+        &SvgCardOptions {
+            sampling,
+            ..SvgCardOptions::default()
+        },
+    )
+}
+
+/// Renders a standalone dark-theme SVG summary card with grouped podiums,
+/// optional sampling metadata, optional hardware/environment tag badge, and
+/// optional monthly ROI callout.
+#[must_use]
+pub fn svg_card_with_options(
+    summaries: &[LaneSummary],
+    prompt: &str,
+    runs: usize,
+    max_tokens: u64,
+    groups: &[(Option<String>, Vec<crate::score::Scored>)],
+    opts: &SvgCardOptions<'_>,
 ) -> String {
     let mut ordered: Vec<&LaneSummary> = rank(summaries);
     ordered.extend(summaries.iter().filter(|s| !s.successful()));
@@ -82,6 +120,14 @@ pub fn svg_card_with_sampling(
         }
     });
 
+    let roi_line = opts
+        .monthly_requests
+        .and_then(|vol| super::monthly_roi(summaries, vol))
+        .and_then(|roi| roi.headline())
+        .map(|h| truncate_chars(&h, 108));
+
+    let tag_badge = super::clean_tag(opts.tag).map(|s| truncate_chars(&s, 30));
+
     let row_h = 44.0;
     let header_h = 104.0;
     let table_head_h = 28.0;
@@ -89,11 +135,13 @@ pub fn svg_card_with_sampling(
     let lanes_h = lanes_count as f64 * row_h;
     let omitted_h = if omitted > 0 { 22.0 } else { 0.0 };
     let verdict_h = if verdict.is_some() { 44.0 } else { 8.0 };
+    let roi_h = if roi_line.is_some() { 38.0 } else { 0.0 };
     let footer_h = 34.0;
-    let total_h = header_h + table_head_h + lanes_h + omitted_h + verdict_h + footer_h;
+    let total_h = header_h + table_head_h + lanes_h + omitted_h + verdict_h + roi_h + footer_h;
 
-    let prompt_preview = truncate_chars(prompt, 78);
-    let sampling_text = sampling
+    let prompt_preview = truncate_chars(prompt, if tag_badge.is_some() { 52 } else { 78 });
+    let sampling_text = opts
+        .sampling
         .and_then(sampling_inline)
         .map(|inline| format!(" \u{00b7} {}", truncate_chars(&inline, 48)))
         .unwrap_or_default();
@@ -126,6 +174,10 @@ pub fn svg_card_with_sampling(
   .divider {{ stroke: #21262d; stroke-width: 1; }}\n\
   .verdict-box {{ fill: #0d1117; stroke: #30363d; stroke-width: 1; }}\n\
   .verdict {{ fill: #c9d1d9; font: 500 12px ui-monospace, 'SF Mono', Menlo, Consolas, monospace; }}\n\
+  .roi-box {{ fill: #0d1f17; stroke: #238636; stroke-width: 1; }}\n\
+  .roi {{ fill: #3fb950; font: 600 12px ui-monospace, 'SF Mono', Menlo, Consolas, monospace; }}\n\
+  .tag-pill {{ fill: #122136; stroke: #1f6feb; stroke-width: 1; }}\n\
+  .tag-text {{ fill: #79c0ff; font: 600 11px ui-monospace, 'SF Mono', Menlo, Consolas, monospace; }}\n\
   .footer {{ fill: #6e7681; font: 400 11px ui-monospace, 'SF Mono', Menlo, Consolas, monospace; }}\n\
 </style>\n\
 <rect class=\"bg\" width=\"{CARD_WIDTH:.0}\" height=\"{total_h:.0}\" rx=\"12\"/>\n\
@@ -135,14 +187,26 @@ pub fn svg_card_with_sampling(
     ));
 
     // Header
+    out.push_str("<text class=\"title\" x=\"34\" y=\"46\"><tspan class=\"accent\">llmrace</tspan> benchmark</text>\n");
     out.push_str(&format!(
-        "<text class=\"title\" x=\"34\" y=\"46\"><tspan class=\"accent\">llmrace</tspan> benchmark</text>\n\
-<text class=\"meta\" x=\"{:.0}\" y=\"45\" text-anchor=\"end\">{}</text>\n\
-<text class=\"prompt\" x=\"34\" y=\"72\">Prompt: {}</text>\n\
-<line class=\"divider\" x1=\"34\" y1=\"88\" x2=\"{:.0}\" y2=\"88\"/>\n",
+        "<text class=\"meta\" x=\"{:.0}\" y=\"45\" text-anchor=\"end\">{}</text>\n\
+<text class=\"prompt\" x=\"34\" y=\"72\">Prompt: {}</text>\n",
         CARD_WIDTH - 34.0,
         crate::util::xml_escape(&meta_line),
         crate::util::xml_escape(&prompt_preview),
+    ));
+    if let Some(tag) = &tag_badge {
+        let pill_w = (tag.chars().count() as f64 * 6.8 + 18.0).clamp(56.0, 248.0);
+        let pill_x = CARD_WIDTH - 34.0 - pill_w;
+        out.push_str(&format!(
+            "<rect class=\"tag-pill\" x=\"{pill_x:.0}\" y=\"57\" width=\"{pill_w:.0}\" height=\"22\" rx=\"6\"/>\n\
+<text class=\"tag-text\" x=\"{:.0}\" y=\"72\">{}</text>\n",
+            pill_x + 9.0,
+            crate::util::xml_escape(tag),
+        ));
+    }
+    out.push_str(&format!(
+        "<line class=\"divider\" x1=\"34\" y1=\"88\" x2=\"{:.0}\" y2=\"88\"/>\n",
         CARD_WIDTH - 34.0,
     ));
 
@@ -314,6 +378,18 @@ pub fn svg_card_with_sampling(
         cursor_y += verdict_h;
     } else {
         cursor_y += verdict_h;
+    }
+
+    if let Some(roi) = &roi_line {
+        let box_y = cursor_y + 2.0;
+        out.push_str(&format!(
+            "<rect class=\"roi-box\" x=\"34\" y=\"{box_y:.1}\" width=\"{:.0}\" height=\"28\" rx=\"6\"/>\n\
+<text class=\"roi\" x=\"46\" y=\"{:.1}\">{}</text>\n",
+            CARD_WIDTH - 68.0,
+            box_y + 18.0,
+            crate::util::xml_escape(roi),
+        ));
+        cursor_y += roi_h;
     }
 
     // Footer
@@ -762,5 +838,75 @@ mod tests {
         let html = pareto_section_html(&[cheap, pricey]);
         assert!(html.contains("Speed frontier:"), "{html}");
         assert!(html.contains("Value frontier:"), "{html}");
+    }
+
+    #[test]
+    fn svg_card_with_options_stamps_escaped_tag_and_monthly_roi() {
+        let mut book = crate::cost::PriceBook::new();
+        book.insert(
+            "cheap/m",
+            crate::cost::TokenRates {
+                input: 0.2,
+                output: 0.6,
+                cache_read: None,
+                cache_write: None,
+                cache_write_1h: None,
+            },
+        );
+        book.insert(
+            "pricey/m",
+            crate::cost::TokenRates {
+                input: 5.0,
+                output: 15.0,
+                cache_read: None,
+                cache_write: None,
+                cache_write_1h: None,
+            },
+        );
+        let cheap = LaneSummary {
+            name: "cheap".into(),
+            model: "m".into(),
+            concurrency: 1,
+            price_book: Some(book.clone()),
+            runs: vec![RunMetrics {
+                ttfb_ms: 90.0,
+                total_ms: 280.0,
+                tokens: 200,
+                prompt_tokens: 400,
+                ..RunMetrics::default()
+            }],
+            ..LaneSummary::default()
+        };
+        let pricey = LaneSummary {
+            name: "pricey".into(),
+            model: "m".into(),
+            concurrency: 1,
+            price_book: Some(book),
+            runs: vec![RunMetrics {
+                ttfb_ms: 140.0,
+                total_ms: 420.0,
+                tokens: 200,
+                prompt_tokens: 400,
+                ..RunMetrics::default()
+            }],
+            ..LaneSummary::default()
+        };
+        let svg = svg_card_with_options(
+            &[cheap, pricey],
+            "Benchmark prompt",
+            1,
+            256,
+            &[],
+            &SvgCardOptions {
+                sampling: None,
+                tag: Some("Apple <M4> & 64GB"),
+                monthly_requests: Some(1_000_000),
+            },
+        );
+        assert!(svg.contains("class=\"tag-pill\""), "{svg}");
+        assert!(svg.contains("Apple &lt;M4&gt; &amp; 64GB"), "{svg}");
+        assert!(!svg.contains("<M4>"), "{svg}");
+        assert!(svg.contains("class=\"roi-box\""), "{svg}");
+        assert!(svg.contains("ROI at 1M req/mo:"), "{svg}");
     }
 }
