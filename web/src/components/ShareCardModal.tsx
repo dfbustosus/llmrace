@@ -50,17 +50,20 @@ export function ShareCardModal({
   useEffect(() => {
     if (!open || cardStyle !== 'cli' || !liveRaceId) return;
     let active = true;
-    void fetchServerCardSvg(liveRaceId, weights)
-      .then((svg) => {
-        if (active) setServerSvg(svg);
-      })
-      .catch(() => {
-        if (active) setServerSvg(null);
-      });
+    const timer = window.setTimeout(() => {
+      void fetchServerCardSvg(liveRaceId, weights, hardwareTag)
+        .then((svg) => {
+          if (active) setServerSvg(svg);
+        })
+        .catch(() => {
+          if (active) setServerSvg(null);
+        });
+    }, 150);
     return () => {
       active = false;
+      window.clearTimeout(timer);
     };
-  }, [open, cardStyle, liveRaceId, weights]);
+  }, [open, cardStyle, liveRaceId, weights, hardwareTag]);
 
   const activeSvg = cardStyle === 'cli' && liveRaceId && serverSvg ? serverSvg : studioSvg;
 
@@ -138,7 +141,7 @@ export function ShareCardModal({
                 setTagEdited(true);
                 setHardwareTag(e.target.value);
               }}
-              maxLength={48}
+              maxLength={80}
               placeholder="e.g. Apple M4 Max · 64GB or us-east-1"
               className="flex-1 rounded-lg panel-elevated px-2.5 py-1.5 text-xs font-mono text-primary outline-none focus:border-blue-500/60"
             />
