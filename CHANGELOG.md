@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- **One-Command Local LLM Hardware Shootout (`--local`, `src/main.rs`, `src/ui/api.rs`)**:
+  - Added `--local` to auto-discover all listening local inference servers (`ollama`, `mlx`, `llamacpp`, `vllm`, `sglang`, `lmstudio`), auto-stamp host hardware (`os arch · N cores`) into `--tag` when no explicit `--tag` is supplied, and optionally combine with explicit cloud lanes (e.g. `llmrace --local openai --winner --card`) for local-vs-cloud shootouts
+  - Deduplicated host hardware summary detection into shared `host_hardware_label()` used by both `--local` and Studio `GET /api/meta`
+- **Zero-Backend Interactive Studio Share Links (`#share=v1.`) & ROI Card Banner Sync (`web/src/lib/share.ts`, `web/src/lib/export.ts`, `web/src/components/{ShareCardModal,VerdictHeader,RoiSimulator}.tsx`, `web/src/App.tsx`)**:
+  - Added 1-click **Share Link** buttons in Studio's Verdict Header and Share Card Modal that encode a strictly allowlisted, zero-PII metrics snapshot (no raw prompts, responses, tool args, or judge rationales; 12 KiB cap; fail-closed `sanitizeReport()` decoding) into a `#share=v1.<base64url>` Playground permalink
+  - Synced the ROI simulator volume (`Off` / `100k` / `1M` / `10M` req/mo) into both `Studio Card` 2× PNG/SVG exports (matching Rust's quality/variant honesty rules) and `CLI --card SVG` server exports (`POST /api/export/card`)
+
 ## [1.53.0] - 2026-12-12
 
 Interactive local Web Studio (`llmrace --ui`) & zero-install public Browser Playground (`https://dfbustosus.github.io/llmrace/studio/`), hardware/environment badges (`--tag`) & quality-honest monthly production ROI projections (`--monthly-requests`), interactive pure-HTML Outputs & Judge Diff explorer, production LiteLLM router YAML export (`--recommend --export litellm`), scoped `@dfbustosus/llmrace` npm wrapper, Windows 1 MiB stack-safety fix, and `serde` / `serde_json` supply-chain refresh.
