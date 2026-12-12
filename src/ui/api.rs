@@ -65,7 +65,7 @@ const LOCAL_PROBE_TIMEOUT: Duration = Duration::from_millis(200);
 const STUDIO_INDEX_HTML: &str = include_str!("assets/index.html");
 const STUDIO_APP_JS: &str = include_str!("assets/app.js");
 const STUDIO_APP_CSS: &str = include_str!("assets/app.css");
-const STUDIO_FAVICON_SVG: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32"><defs><linearGradient id="g" x1="0" y1="0" x2="1" y2="1"><stop offset="0%" stop-color="#3b82f6"/><stop offset="100%" stop-color="#10b981"/></linearGradient></defs><rect width="32" height="32" rx="8" fill="url(#g)"/><path d="M9 24V8h13l-2.8 4.5L22 17H11.5v7H9z" fill="#ffffff"/></svg>"##;
+const STUDIO_FAVICON_SVG: &str = include_str!("assets/favicon.svg");
 
 /// Shared immutable/synchronized context owned by the Studio server.
 pub(crate) struct StudioContext {
