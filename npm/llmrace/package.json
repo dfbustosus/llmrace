@@ -1,5 +1,5 @@
 {
-  "name": "llmrace",
+  "name": "@dfbustosus/llmrace",
   "version": "1.52.0",
   "description": "Race LLM providers head-to-head: latency, TTFT, tokens/s, cost, and a statistically sound CI gate that names the prompt.",
   "license": "MIT OR Apache-2.0",
@@ -35,10 +35,10 @@
     "node": ">=18"
   },
   "optionalDependencies": {
-    "@llmrace/darwin-arm64": "1.52.0",
-    "@llmrace/darwin-x64": "1.52.0",
-    "@llmrace/linux-x64": "1.52.0",
-    "@llmrace/linux-arm64": "1.52.0",
-    "@llmrace/win32-x64": "1.52.0"
+    "@dfbustosus/llmrace-darwin-arm64": "1.52.0",
+    "@dfbustosus/llmrace-darwin-x64": "1.52.0",
+    "@dfbustosus/llmrace-linux-x64": "1.52.0",
+    "@dfbustosus/llmrace-linux-arm64": "1.52.0",
+    "@dfbustosus/llmrace-win32-x64": "1.52.0"
   }
 }

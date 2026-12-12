@@ -6,7 +6,9 @@
   "scripts": {
     "dev": "vite",
     "typecheck": "tsc --noEmit",
-    "build": "tsc --noEmit && vite build"
+    "test": "node scripts/run-tests.mjs",
+    "build": "tsc --noEmit && vite build",
+    "build:pages": "vite build --base /llmrace/studio/ --outDir ../docs/book/studio --emptyOutDir"
   },
   "dependencies": {
     "lucide-react": "^0.511.0",

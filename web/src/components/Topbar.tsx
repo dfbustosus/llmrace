@@ -1,9 +1,11 @@
 import {
   Activity,
+  ExternalLink,
   GitCompareArrows,
   History,
   Moon,
   Sun,
+  Terminal,
   Upload,
 } from 'lucide-react';
 import type { ActiveTab } from '../types';
@@ -18,6 +20,7 @@ interface TopbarProps {
   theme: 'dark' | 'light';
   onToggleTheme: () => void;
   onTriggerUpload: () => void;
+  onOpenInstall?: () => void;
 }
 
 export function Topbar({
@@ -30,6 +33,7 @@ export function Topbar({
   theme,
   onToggleTheme,
   onTriggerUpload,
+  onOpenInstall,
 }: TopbarProps) {
   const navItems: Array<{ id: ActiveTab; label: string; icon: typeof Activity }> = [
     { id: 'workbench', label: 'Workbench', icon: Activity },
@@ -101,20 +105,38 @@ export function Topbar({
           <span>Open JSON</span>
         </button>
 
-        <div className="hidden lg:inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11px] font-mono panel-elevated text-secondary">
-          <span
-            className={`w-1.5 h-1.5 rounded-full ${
-              isRunning
-                ? 'bg-emerald-400 animate-pulse'
-                : isStandalone
-                  ? 'bg-violet-400'
-                  : 'bg-emerald-500/80'
-            }`}
-          />
-          <span>
-            {isRunning ? 'Streaming SSE' : isStandalone ? 'Browser Sandbox' : '127.0.0.1 Live'}
-          </span>
-        </div>
+        {isStandalone ? (
+          <>
+            {onOpenInstall && (
+              <button
+                type="button"
+                onClick={onOpenInstall}
+                className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-semibold bg-blue-600 hover:bg-blue-500 text-white shadow-xs transition-colors cursor-pointer"
+              >
+                <Terminal className="w-3.5 h-3.5" />
+                <span>Run Locally</span>
+              </button>
+            )}
+            <a
+              href="https://github.com/dfbustosus/llmrace"
+              target="_blank"
+              rel="noopener noreferrer"
+              className="hidden lg:inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-medium panel-elevated hover:border-blue-500/50 text-secondary hover:text-primary transition-colors"
+            >
+              <span>GitHub</span>
+              <ExternalLink className="w-3 h-3" />
+            </a>
+          </>
+        ) : (
+          <div className="hidden lg:inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11px] font-mono panel-elevated text-secondary">
+            <span
+              className={`w-1.5 h-1.5 rounded-full ${
+                isRunning ? 'bg-emerald-400 animate-pulse' : 'bg-emerald-500/80'
+              }`}
+            />
+            <span>{isRunning ? 'Streaming SSE' : '127.0.0.1 Live'}</span>
+          </div>
+        )}
 
         <button
           type="button"

@@ -11,6 +11,11 @@ import {
   X,
 } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
+import {
+  SHOWCASE_SCENARIO_LIST,
+  SHOWCASE_SCENARIOS,
+  type ShowcaseScenarioId,
+} from '../lib/scenarios';
 import type {
   LaneSelection,
   SloPolicyInput,
@@ -29,8 +34,10 @@ interface SidebarProps {
   isRunning: boolean;
   isStandalone: boolean;
   error: string | null;
+  scenarioId: ShowcaseScenarioId;
+  onSelectScenario: (id: ShowcaseScenarioId) => void;
   onRunLive: (payload: StartRacePayload) => void;
-  onRunShowcase: () => void;
+  onRunShowcase: (id?: ShowcaseScenarioId) => void;
   onStop: () => void;
 }
 
@@ -45,6 +52,8 @@ export function Sidebar({
   isRunning,
   isStandalone,
   error,
+  scenarioId,
+  onSelectScenario,
   onRunLive,
   onRunShowcase,
   onStop,
@@ -160,6 +169,8 @@ export function Sidebar({
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [isRunning, lanes.length, totalCalls, maxCalls]);
 
+  const activeScenario = SHOWCASE_SCENARIOS[scenarioId];
+
   return (
     <aside className="w-full lg:w-[348px] shrink-0 flex flex-col gap-3">
       {/* Showcase Callout */}
@@ -168,19 +179,38 @@ export function Sidebar({
           <div>
             <div className="text-xs font-semibold text-primary flex items-center gap-1.5">
               <Sparkles className="w-3.5 h-3.5 text-blue-400" />
-              <span>4-Model Frontier Showcase</span>
+              <span>Interactive 4-Model Showcase</span>
             </div>
             <p className="text-[11px] text-secondary mt-0.5 leading-relaxed">
-              {configuredLiveCount > 0
-                ? `${configuredLiveCount} live provider(s) ready below — or replay a curated 4-model coding race.`
-                : 'No API keys detected yet. Stream a curated 4-model coding shootout with zero keys.'}
+              {isStandalone
+                ? activeScenario.tagline
+                : configuredLiveCount > 0
+                  ? `${configuredLiveCount} live provider(s) ready below — or stream a curated shootout.`
+                  : activeScenario.tagline}
             </p>
           </div>
+        </div>
+        <div className="grid grid-cols-3 gap-1 mb-2">
+          {SHOWCASE_SCENARIO_LIST.map((sc) => (
+            <button
+              key={sc.id}
+              type="button"
+              disabled={isRunning}
+              onClick={() => onSelectScenario(sc.id)}
+              className={`px-2 py-1 rounded-md text-[10.5px] font-mono font-medium transition-colors cursor-pointer truncate ${
+                sc.id === scenarioId
+                  ? 'bg-blue-500/20 text-blue-400 border border-blue-500/40'
+                  : 'panel-elevated text-secondary hover:text-primary'
+              }`}
+            >
+              {sc.shortLabel}
+            </button>
+          ))}
         </div>
         <button
           type="button"
           disabled={isRunning}
-          onClick={onRunShowcase}
+          onClick={() => onRunShowcase(scenarioId)}
           className="w-full py-1.5 px-3 rounded-lg text-xs font-semibold bg-emerald-500/15 hover:bg-emerald-500/25 text-emerald-400 border border-emerald-500/35 transition-colors flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-45"
         >
           <Play className="w-3.5 h-3.5 fill-current" />

@@ -33,7 +33,7 @@ Submit at https://console.dev/submit/:
 - **Why developers care:**
   1. Catches silent LLM provider latency, cost, and accuracy regressions in CI with per-prompt JUnit, SARIF 2.1.0, declarative `--slo`, and a 2-second GitHub Action (`dfbustosus/llmrace-action@v1`) that posts sticky PR comments.
   2. Solves real LLM benchmarking traps: separates hidden reasoning tokens from visible output, prevents KV-cache warmup contamination (`--warmup-mode probe`), avoids coordinated omission via open-loop Poisson `--rps`, and ranks by goodput + `$/pass`.
-  3. Zero runtime dependencies (`brew`, `uvx llmrace`, `pip install llmrace`, `npx llmrace`, `cargo binstall`, Docker, Nix), works offline (`mock`) or with local engines (`ollama`, `mlx`, `vllm`, `sglang`), and exports history straight into a LiteLLM router config (`--recommend --export litellm`).
+  3. Zero runtime dependencies (`brew`, `uvx llmrace`, `pip install llmrace`, `npx @dfbustosus/llmrace`, `cargo binstall`, Docker, Nix), works offline (`mock`) or with local engines (`ollama`, `mlx`, `vllm`, `sglang`), and exports history straight into a LiteLLM router config (`--recommend --export litellm`).
 
 ---
 

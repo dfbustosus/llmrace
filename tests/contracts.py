@@ -684,8 +684,11 @@ class ConsumerContracts(unittest.TestCase):
         built_npm = npm_module.build_all(version, str(self.root), str(npm_out))
         self.assertGreaterEqual(len(built_npm), 2)
         root_pkg = json.loads((npm_out / "llmrace" / "package.json").read_text(encoding="utf-8"))
+        self.assertEqual(root_pkg["name"], "@dfbustosus/llmrace")
         self.assertEqual(root_pkg["version"], version)
         self.assertTrue(root_pkg["optionalDependencies"])
+        for dep_name in root_pkg["optionalDependencies"]:
+            self.assertTrue(dep_name.startswith("@dfbustosus/llmrace-"), dep_name)
 
         with archive.open("ab") as fh:
             fh.write(b"corruption")

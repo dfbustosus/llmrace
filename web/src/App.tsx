@@ -3,6 +3,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { CompareView } from './components/CompareView';
 import { DecisionCharts } from './components/DecisionCharts';
 import { HistoryView } from './components/HistoryView';
+import { InstallModal } from './components/InstallModal';
 import { LiveTrack } from './components/LiveTrack';
 import { MetricsTable } from './components/MetricsTable';
 import { PromptMatrix } from './components/PromptMatrix';
@@ -21,7 +22,13 @@ import {
 } from './lib/api';
 import { buildCliCommand, buildGitHubActionYaml, downloadBlob } from './lib/export';
 import { DEFAULT_WEIGHTS, sanitizeReport } from './lib/scoring';
-import { runShowcaseSimulation, SHOWCASE_PREVIEWS, SHOWCASE_REPORT } from './lib/showcase';
+import {
+  isScenarioId,
+  runScenarioSimulation,
+  SHOWCASE_HISTORY,
+  SHOWCASE_SCENARIOS,
+  type ShowcaseScenarioId,
+} from './lib/scenarios';
 import type {
   ActiveTab,
   HistoryResponse,
@@ -140,13 +147,28 @@ const FALLBACK_META: StudioMeta = {
   },
 };
 
+function readInitialHash(): { tab: ActiveTab; scenario: ShowcaseScenarioId } {
+  const raw = window.location.hash.replace(/^#/, '');
+  const params = new URLSearchParams(raw);
+  const rawScenario = params.get('scenario') ?? '';
+  const rawTab = params.get('tab') ?? (raw === 'compare' ? 'compare' : raw === 'history' ? 'history' : '');
+  const scenario: ShowcaseScenarioId = isScenarioId(rawScenario) ? rawScenario : 'coding';
+  const tab: ActiveTab =
+    rawTab === 'compare' || rawTab === 'history' ? rawTab : 'workbench';
+  return { tab, scenario };
+}
+
 export function App() {
   const isStandalone = !hasBackendSession();
+  const initialHash = isStandalone ? readInitialHash() : { tab: 'workbench' as ActiveTab, scenario: 'coding' as ShowcaseScenarioId };
+  const initialScenario = SHOWCASE_SCENARIOS[initialHash.scenario];
+
   const [theme, setTheme] = useState<'dark' | 'light'>('dark');
-  const [activeTab, setActiveTab] = useState<ActiveTab>('workbench');
+  const [activeTab, setActiveTab] = useState<ActiveTab>(initialHash.tab);
+  const [scenarioId, setScenarioId] = useState<ShowcaseScenarioId>(initialHash.scenario);
   const [meta, setMeta] = useState<StudioMeta | null>(isStandalone ? FALLBACK_META : null);
   const [lanes, setLanes] = useState<LaneSelection[]>([]);
-  const [preset, setPreset] = useState<string>('coding');
+  const [preset, setPreset] = useState<string>(initialScenario.presetId);
   const [prompt, setPrompt] = useState<string>(FALLBACK_META.default_prompt);
 
   const [isRunning, setIsRunning] = useState(false);
@@ -155,18 +177,25 @@ export function App() {
   const [isShowcaseLive, setIsShowcaseLive] = useState(false);
 
   const [liveRaceId, setLiveRaceId] = useState<string | null>(null);
-  const [report, setReport] = useState<RaceReport | null>(isStandalone ? SHOWCASE_REPORT : null);
-  const [previews, setPreviews] = useState<LanePreviews[]>(isStandalone ? SHOWCASE_PREVIEWS : []);
+  const [report, setReport] = useState<RaceReport | null>(
+    isStandalone ? initialScenario.report : null,
+  );
+  const [previews, setPreviews] = useState<LanePreviews[]>(
+    isStandalone ? initialScenario.previews : [],
+  );
   const [sourceLabel, setSourceLabel] = useState<string | null>(
-    isStandalone ? 'Simulated 4-Model Showcase' : null,
+    isStandalone ? `Simulated: ${initialScenario.title}` : null,
   );
   const [weights, setWeights] = useState<Weights>(DEFAULT_WEIGHTS);
   const [error, setError] = useState<string | null>(null);
 
-  const [history, setHistory] = useState<HistoryResponse | null>(null);
+  const [history, setHistory] = useState<HistoryResponse | null>(
+    isStandalone ? SHOWCASE_HISTORY : null,
+  );
   const [historyLoading, setHistoryLoading] = useState(false);
 
   const [cardModalOpen, setCardModalOpen] = useState(false);
+  const [installModalOpen, setInstallModalOpen] = useState(false);
   const [snippet, setSnippet] = useState<{ title: string; code: string } | null>(null);
   const [toast, setToast] = useState<string | null>(null);
   const [draggingFile, setDraggingFile] = useState(false);
@@ -217,7 +246,13 @@ export function App() {
 
   useEffect(() => {
     if (isStandalone) {
-      seedLanesFromMeta(FALLBACK_META);
+      setLanes(
+        initialScenario.report.providers.map((p, idx) => ({
+          id: `sc-${initialScenario.id}-${p.provider}-${idx}`,
+          provider: p.provider,
+          model: p.model,
+        })),
+      );
       return;
     }
     void fetchMeta()
@@ -273,27 +308,63 @@ export function App() {
     showToast('Race stopped');
   }, [showToast]);
 
-  const handleRunShowcase = useCallback(() => {
-    setError(null);
-    setActiveTab('workbench');
-    setIsRunning(true);
-    setIsShowcaseLive(true);
-    setLivePhase('running');
-    setLiveLanes([]);
-    stopSimRef.current = runShowcaseSimulation(
-      (tickLanes) => setLiveLanes(tickLanes),
-      (env) => {
-        stopSimRef.current = null;
-        setIsRunning(false);
-        setLivePhase('complete');
+  const handleRunShowcase = useCallback(
+    (requestedId?: ShowcaseScenarioId) => {
+      const targetId = requestedId ?? scenarioId;
+      const scenario = SHOWCASE_SCENARIOS[targetId];
+      setScenarioId(targetId);
+      setPreset(scenario.presetId);
+      setError(null);
+      setActiveTab('workbench');
+      setIsRunning(true);
+      setIsShowcaseLive(true);
+      setLivePhase('running');
+      setLiveLanes([]);
+      if (isStandalone) {
+        window.history.replaceState(null, '', `#scenario=${targetId}`);
+      }
+      stopSimRef.current = runScenarioSimulation(
+        targetId,
+        (tickLanes) => setLiveLanes(tickLanes),
+        (env) => {
+          stopSimRef.current = null;
+          setIsRunning(false);
+          setLivePhase('complete');
+          setLiveRaceId(null);
+          setReport(env.report);
+          setPreviews(env.previews);
+          setSourceLabel(`Simulated: ${scenario.title}`);
+          showToast('Showcase complete — drag weight sliders or open Share Card');
+        },
+      );
+    },
+    [isStandalone, scenarioId, showToast],
+  );
+
+  const handleSelectScenario = useCallback(
+    (nextId: ShowcaseScenarioId) => {
+      setScenarioId(nextId);
+      const sc = SHOWCASE_SCENARIOS[nextId];
+      setPreset(sc.presetId);
+      if (isStandalone) {
+        window.history.replaceState(null, '', `#scenario=${nextId}`);
+        setLanes(
+          sc.report.providers.map((p, idx) => ({
+            id: `sc-${sc.id}-${p.provider}-${idx}`,
+            provider: p.provider,
+            model: p.model,
+          })),
+        );
+        setLiveLanes([]);
         setLiveRaceId(null);
-        setReport(env.report);
-        setPreviews(env.previews);
-        setSourceLabel('Simulated 4-Model Showcase');
-        showToast('Showcase complete — drag weight sliders or open Share Card');
-      },
-    );
-  }, [showToast]);
+        setReport(sc.report);
+        setPreviews(sc.previews);
+        setSourceLabel(`Simulated: ${sc.title}`);
+        setActiveTab('workbench');
+      }
+    },
+    [isStandalone],
+  );
 
   const handleRunLive = useCallback(
     async (payload: StartRacePayload) => {
@@ -433,7 +504,8 @@ export function App() {
     };
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
-        if (cardModalOpen) setCardModalOpen(false);
+        if (installModalOpen) setInstallModalOpen(false);
+        else if (cardModalOpen) setCardModalOpen(false);
         else if (isRunning) void handleStop();
       }
     };
@@ -447,7 +519,7 @@ export function App() {
       window.removeEventListener('drop', onDrop);
       window.removeEventListener('keydown', onKeyDown);
     };
-  }, [cardModalOpen, handleOpenReportFile, handleStop, isRunning]);
+  }, [cardModalOpen, handleOpenReportFile, handleStop, installModalOpen, isRunning]);
 
   const copySnippet = async (title: string, code: string) => {
     setSnippet({ title, code });
@@ -463,14 +535,24 @@ export function App() {
     <div className="min-h-screen flex flex-col">
       <Topbar
         version={meta?.version ?? '1.52.0'}
-        hardware={meta?.hardware ?? 'local'}
+        hardware={isStandalone ? SHOWCASE_SCENARIOS[scenarioId].hardwareTag : (meta?.hardware ?? 'local')}
         activeTab={activeTab}
-        onSelectTab={setActiveTab}
+        onSelectTab={(tab) => {
+          setActiveTab(tab);
+          if (isStandalone) {
+            window.history.replaceState(
+              null,
+              '',
+              tab === 'workbench' ? `#scenario=${scenarioId}` : `#tab=${tab}`,
+            );
+          }
+        }}
         isRunning={isRunning}
         isStandalone={isStandalone}
         theme={theme}
         onToggleTheme={() => setTheme((t) => (t === 'dark' ? 'light' : 'dark'))}
         onTriggerUpload={() => fileInputRef.current?.click()}
+        onOpenInstall={isStandalone ? () => setInstallModalOpen(true) : undefined}
       />
 
       <input
@@ -512,6 +594,8 @@ export function App() {
             isRunning={isRunning}
             isStandalone={isStandalone}
             error={error}
+            scenarioId={scenarioId}
+            onSelectScenario={handleSelectScenario}
             onRunLive={handleRunLive}
             onRunShowcase={handleRunShowcase}
             onStop={handleStop}
@@ -542,7 +626,7 @@ export function App() {
                 <div className="flex items-center gap-2.5 flex-wrap justify-center">
                   <button
                     type="button"
-                    onClick={handleRunShowcase}
+                    onClick={() => handleRunShowcase()}
                     className="inline-flex items-center gap-2 px-4 py-2.5 rounded-lg bg-blue-600 hover:bg-blue-500 text-white text-xs font-semibold shadow-sm shadow-blue-600/25 cursor-pointer"
                   >
                     <Play className="w-3.5 h-3.5 fill-current" />
@@ -638,8 +722,18 @@ export function App() {
           onClose={() => setCardModalOpen(false)}
           report={report}
           weights={weights}
-          defaultHardwareTag={meta?.hardware ?? ''}
+          defaultHardwareTag={
+            isStandalone ? SHOWCASE_SCENARIOS[scenarioId].hardwareTag : (meta?.hardware ?? '')
+          }
           liveRaceId={liveRaceId}
+          onToast={showToast}
+        />
+      )}
+
+      {isStandalone && (
+        <InstallModal
+          open={installModalOpen}
+          onClose={() => setInstallModalOpen(false)}
           onToast={showToast}
         />
       )}

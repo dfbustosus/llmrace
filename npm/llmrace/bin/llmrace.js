@@ -6,11 +6,11 @@ const fs = require("node:fs");
 const path = require("node:path");
 
 const PLATFORM_PACKAGES = {
-  "darwin-arm64": ["@llmrace/darwin-arm64", "bin/llmrace"],
-  "darwin-x64": ["@llmrace/darwin-x64", "bin/llmrace"],
-  "linux-x64": ["@llmrace/linux-x64", "bin/llmrace"],
-  "linux-arm64": ["@llmrace/linux-arm64", "bin/llmrace"],
-  "win32-x64": ["@llmrace/win32-x64", "bin/llmrace.exe"],
+  "darwin-arm64": ["@dfbustosus/llmrace-darwin-arm64", "bin/llmrace"],
+  "darwin-x64": ["@dfbustosus/llmrace-darwin-x64", "bin/llmrace"],
+  "linux-x64": ["@dfbustosus/llmrace-linux-x64", "bin/llmrace"],
+  "linux-arm64": ["@dfbustosus/llmrace-linux-arm64", "bin/llmrace"],
+  "win32-x64": ["@dfbustosus/llmrace-win32-x64", "bin/llmrace.exe"],
 };
 
 function resolveBinary() {

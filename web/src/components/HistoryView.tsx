@@ -58,15 +58,14 @@ function TrendChart({
                 y1={y}
                 x2={W - P}
                 y2={y}
-                stroke="currentColor"
-                className="text-zinc-800"
+                stroke="var(--border-subtle)"
                 strokeDasharray="3 3"
               />
               <text
                 x={P - 6}
                 y={y + 3}
                 textAnchor="end"
-                fill="#71717a"
+                fill="var(--ink-muted)"
                 fontSize="9.5"
                 fontFamily="ui-monospace,Menlo,monospace"
               >
@@ -127,10 +126,17 @@ export function HistoryView({
       <section className="panel-surface rounded-xl p-4 flex flex-col gap-4">
         <div className="flex items-center justify-between gap-3 flex-wrap">
           <div>
-            <h1 className="text-sm font-semibold text-primary flex items-center gap-2">
-              <History className="w-4 h-4 text-blue-400" />
-              <span>Recorded History, Drift Trends &amp; LiteLLM Router Export</span>
-            </h1>
+            <div className="flex items-center gap-2">
+              <h1 className="text-sm font-semibold text-primary flex items-center gap-2">
+                <History className="w-4 h-4 text-blue-400" />
+                <span>Recorded History, Drift Trends &amp; LiteLLM Router Export</span>
+              </h1>
+              {isStandalone && (
+                <span className="px-2 py-0.5 rounded-full text-[10px] font-mono bg-violet-500/15 text-violet-300 border border-violet-500/30">
+                  Simulated Sample History
+                </span>
+              )}
+            </div>
             <p className="text-xs text-secondary mt-0.5">
               Powered by local <code className="font-mono text-primary">--record</code> history (
               {history?.storage ?? 'jsonl'}) — zero raw secrets ever emitted in LiteLLM configs.

@@ -13,6 +13,7 @@
 
 ## Where to go next
 
+- **[Live Interactive Web Playground (No Install)](https://dfbustosus.github.io/llmrace/studio/)** — test-drive 3 curated shootouts (Frontier Coding, Reasoning Thinking Split, Local Apple Silicon MLX vs Ollama vs llama.cpp), drag decision weight sliders, explore Pareto frontiers, diff baselines, export 2× PNG cards, or drop in your own `race.json` client-side.
 - [Getting Started & Installation](getting-started.md) — install via Homebrew, `uvx`/`pip`, Cargo, Docker, or GitHub Actions and run your first race in 30 seconds.
 - [Providers, Gateways & Pricing](providers.md) — 24+ built-in cloud and local providers, Azure/custom gateways, and built-in pricing overrides.
 - [Workloads, Tool Evals, Judge & Caching](workloads-and-evals.md) — JSONL workloads, tool calling, LLM-as-judge rubrics, reasoning controls, and prompt prefix caching.
