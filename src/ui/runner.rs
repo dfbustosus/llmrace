@@ -182,17 +182,28 @@ impl RaceSnapshot {
         obj
     }
 
-    /// Renders an on-demand standalone SVG card using the caller's chosen `weights`.
-    pub(crate) fn render_svg_card(&self, weights: &Weights) -> String {
+    /// Renders an on-demand standalone SVG card using the caller's chosen
+    /// `weights`, optional hardware/environment `tag`, and optional
+    /// `monthly_requests` volume.
+    pub(crate) fn render_svg_card(
+        &self,
+        weights: &Weights,
+        tag: Option<&str>,
+        monthly_requests: Option<u64>,
+    ) -> String {
         let applied = llmrace::score::applied_weights(&self.summaries, weights);
         let groups = llmrace::score::score_groups(&self.summaries, &applied);
-        llmrace::report::svg_card_with_sampling(
+        llmrace::report::svg_card_with_options(
             &self.summaries,
             &self.prompt_label,
             self.actual_runs,
             self.max_tokens,
             &groups,
-            Some(&self.sampling),
+            &llmrace::report::SvgCardOptions {
+                sampling: Some(&self.sampling),
+                tag,
+                monthly_requests,
+            },
         )
     }
 }
