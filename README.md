@@ -72,9 +72,10 @@ llmrace mock mock --no-tui -n 3 --warmup 0 --winner
 # 3. Race cloud and local providers head-to-head (auto-detects configured env vars if omitted)
 llmrace openai anthropic groq gemini ollama=llama3.2:1b --winner
 
-# 4. Run a curated benchmark pack with zero setup, rank by $/pass, and export a shareable SVG card + HTML diff explorer
+# 4. Run a curated benchmark pack with zero setup, rank by $/pass, stamp hardware/ROI, and export a shareable SVG card + HTML diff explorer
 llmrace openai anthropic gemini \
   --preset coding --winner --card --html \
+  --tag "us-east-1" --monthly-requests 1m \
   --weights ttfb=20,tps=20,task=30,cost_per_pass=30
 
 # 5. Turn recorded race history directly into a production LiteLLM router config
