@@ -943,6 +943,10 @@ struct ExportCardRequest {
     race_id: String,
     #[serde(default)]
     weights: Option<WeightsInput>,
+    #[serde(default)]
+    tag: Option<String>,
+    #[serde(default)]
+    monthly_requests: Option<u64>,
 }
 
 fn handle_export_card(body: &[u8], ctx: &StudioContext) -> HttpResponse {
@@ -952,6 +956,24 @@ fn handle_export_card(body: &[u8], ctx: &StudioContext) -> HttpResponse {
     };
     if !http::is_valid_id(&req.race_id) {
         return HttpResponse::error(400, "invalid race_id");
+    }
+    let clean_tag = match req.tag.as_deref() {
+        Some(raw) if !raw.trim().is_empty() => match llmrace::report::normalize_tag(raw) {
+            Ok(t) => Some(t),
+            Err(msg) => return HttpResponse::error(400, format!("invalid tag: {msg}")),
+        },
+        _ => None,
+    };
+    if let Some(vol) = req.monthly_requests {
+        if vol == 0 || vol > llmrace::report::MAX_MONTHLY_REQUESTS {
+            return HttpResponse::error(
+                400,
+                format!(
+                    "monthly_requests must be within 1..={}",
+                    llmrace::report::MAX_MONTHLY_REQUESTS
+                ),
+            );
+        }
     }
     let weights = match req.weights {
         Some(w) => {
@@ -977,7 +999,7 @@ fn handle_export_card(body: &[u8], ctx: &StudioContext) -> HttpResponse {
     let Some(snap) = ctx.runner.get_completed(&req.race_id) else {
         return HttpResponse::error(404, "race not found");
     };
-    let svg = snap.render_svg_card(&weights);
+    let svg = snap.render_svg_card(&weights, clean_tag.as_deref(), req.monthly_requests);
     HttpResponse::svg_attachment(svg, &format!("llmrace-{}.svg", req.race_id))
 }
 
