@@ -22,7 +22,7 @@ export interface ShowcaseScenario {
 
 const REASONING_REPORT: RaceReport = {
   tool: 'llmrace',
-  version: '1.52.0',
+  version: '1.53.0',
   prompt: 'preset:reasoning',
   runs: 4,
   max_tokens: 1024,
@@ -304,7 +304,7 @@ const REASONING_PREVIEWS: LanePreviews[] = [
 
 const LOCAL_APPLE_SILICON_REPORT: RaceReport = {
   tool: 'llmrace',
-  version: '1.52.0',
+  version: '1.53.0',
   prompt: 'preset:coding',
   runs: 5,
   max_tokens: 256,
