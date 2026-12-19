@@ -7,14 +7,36 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.54.0] - 2026-12-19
+
+One-command local LLM hardware shootouts (`llmrace --local`), one-command hardened CI gate scaffolding (`llmrace --init-ci`), RFC-4180 CSV evaluation workload importer (`--import-workload --import-format csv`), zero-backend interactive Studio `#share=v1.` permalinks, geometric vector brand identity & Product Landing Page + verified Community Open LLM Leaderboard (`https://dfbustosus.github.io/llmrace/`), redesigned Web Studio & `--card` telemetry SVGs, and `ubuntu:24.04` Docker base CVE hardening.
+
 ### Added
 
+- **Additive public library API (semver minor notice):**
+  - `import::ImportFormat::Csv` (RFC-4180 CSV workload format variant)
+  - `import::MAX_CSV_COLUMNS` (`256`-column safety bound)
 - **One-Command Local LLM Hardware Shootout (`--local`, `src/main.rs`, `src/ui/api.rs`)**:
   - Added `--local` to auto-discover all listening local inference servers (`ollama`, `mlx`, `llamacpp`, `vllm`, `sglang`, `lmstudio`), auto-stamp host hardware (`os arch · N cores`) into `--tag` when no explicit `--tag` is supplied, and optionally combine with explicit cloud lanes (e.g. `llmrace --local openai --winner --card`) for local-vs-cloud shootouts
   - Deduplicated host hardware summary detection into shared `host_hardware_label()` used by both `--local` and Studio `GET /api/meta`
+- **One-Command CI Gate Scaffolding (`--init-ci`, `src/modes.rs`, `src/main.rs`, `tests/cli.rs`, `docs/guide/ci-gates.md`)**:
+  - Added `--init-ci` (mutually exclusive with `--init` and `--ui`) generating a hardened `.github/workflows/llmrace-gate.yml` using `dfbustosus/llmrace-action@v1` (`contents: read`, `pull-requests: write`, `concurrency:` deduplication, `timeout-minutes: 15`, `persist-credentials: false`, sticky PR comments), automatically targeting detected configured cloud providers using `${{ secrets.<ENV> }}` references only (never reading or writing secret values) with offline `mock` fallback, and refusing to overwrite existing files or symlinks
+- **RFC-4180 CSV Workload Importer (`src/import.rs`, `src/modes.rs`, `src/main.rs`, `tests/cli.rs`, `docs/guide/workloads-and-evals.md`)**:
+  - Added zero-dependency bounded RFC-4180 CSV parsing (`ImportFormat::Csv`, `--import-format csv`, and `ImportFormat::Auto` detection) with `MAX_CSV_COLUMNS = 256`, `MAX_IMPORT_BYTES = 8 MiB`, and `MAX_IMPORT_PROMPTS = 4,096`, supporting UTF-8 BOM, quoted commas, `""` escapes, CRLF/LF/bare-CR line endings, multiline quoted prompts, flexible header aliases (`prompt|question|input|instruction`, `expect|expected|answer|target`, `match|mode`, `id`, `system`, `rubric`), and canonical `workload::parse` validation
 - **Zero-Backend Interactive Studio Share Links (`#share=v1.`) & ROI Card Banner Sync (`web/src/lib/share.ts`, `web/src/lib/export.ts`, `web/src/components/{ShareCardModal,VerdictHeader,RoiSimulator}.tsx`, `web/src/App.tsx`)**:
   - Added 1-click **Share Link** buttons in Studio's Verdict Header and Share Card Modal that encode a strictly allowlisted, zero-PII metrics snapshot (no raw prompts, responses, tool args, or judge rationales; 12 KiB cap; fail-closed `sanitizeReport()` decoding) into a `#share=v1.<base64url>` Playground permalink
   - Synced the ROI simulator volume (`Off` / `100k` / `1M` / `10M` req/mo) into both `Studio Card` 2× PNG/SVG exports (matching Rust's quality/variant honesty rules) and `CLI --card SVG` server exports (`POST /api/export/card`)
+- **Brand Identity, Product Landing Page, Open LLM Leaderboard & Telemetry Card Redesign (`docs/assets/`, `docs/site/`, `docs/social-preview.png`, `src/report/svg.rs`, `web/`, `.github/workflows/docs.yml`)**:
+  - Created custom dark/light geometric vector banners (`docs/assets/banner-{dark,light}.svg`), telemetry favicon, and 1280×640 `docs/social-preview.png` with full Open Graph and Twitter Card metadata
+  - Launched the Product Landing Page (`https://dfbustosus.github.io/llmrace/`) with an interactive 6-channel install switcher and replayable telemetry hero, the filterable Open LLM Leaderboard (`https://dfbustosus.github.io/llmrace/leaderboard/`) with real `#share=v1.` deep links and 1-click CLI reproduction, and mdBook documentation at `/docs/` with zero-JS legacy redirect stubs
+  - Redesigned Rust `--card` SVGs (`src/report/svg.rs`) and Studio 2× PNG/SVG exports (`web/src/lib/export.ts`) with obsidian row cards, smart aggregator labels (`claude-haiku-4.5` / `openrouter · anthropic`), `--sweep` `[variant]` parity, concise Welch significance verdicts, Pareto Optimal Zone shading, and persistent completed `LiveTrack` telemetry
+- **Verified Community Hardware Leaderboard Pipeline (`.github/ISSUE_TEMPLATE/hardware-shootout.yml`, `scripts/verify_leaderboard_submission.py`, `.github/workflows/leaderboard-verify.yml`, `tests/test_leaderboard_submission.py`, `.github/workflows/ci.yml`)**:
+  - Added a GitHub Issue hardware-shootout submission template and automated verifier workflow validating canonical `request_sha256` preset digests across all 6 presets (`max_tokens` + default sampling), exact `score.rs` harmonic-penalty podium math, safely synthesized `cli_command` and allowlisted `#share=v1.` links, CommonMark Markdown/table injection and secret/NaN/mock defenses, and sticky bot comment upserts (`<!-- llmrace-leaderboard-verify -->`), tested cross-platform in CI
+
+### Fixed
+
+- **Docker base image CVE mitigation (`docker/Dockerfile`)**:
+  - Upgraded `ubuntu:24.04` base packages (`apt-get upgrade -y`) in the runtime image stage to clear `libc-bin` CVEs flagged by Trivy scans
 
 ## [1.53.0] - 2026-12-12
 
@@ -1209,7 +1231,8 @@ First stable release. The surface is frozen: CLI flags are a contract, library c
 
 - Initial release: race OpenAI, Anthropic, Groq, OpenRouter and local Ollama with a live TUI and markdown/JSON reports.
 
-[Unreleased]: https://github.com/dfbustosus/llmrace/compare/v1.53.0...HEAD
+[Unreleased]: https://github.com/dfbustosus/llmrace/compare/v1.54.0...HEAD
+[1.54.0]: https://github.com/dfbustosus/llmrace/compare/v1.53.0...v1.54.0
 [1.53.0]: https://github.com/dfbustosus/llmrace/compare/v1.52.0...v1.53.0
 [1.52.0]: https://github.com/dfbustosus/llmrace/compare/v1.51.0...v1.52.0
 [1.51.0]: https://github.com/dfbustosus/llmrace/compare/v1.50.0...v1.51.0

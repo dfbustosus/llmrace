@@ -4,7 +4,7 @@
 
 ---
 
-## Shipped Highlights (v1.51 – v1.53+)
+## Shipped Highlights (v1.51 – v1.54)
 
 - [x] **Interactive Local Web Studio (`llmrace --ui`)** — embedded React 19 + TypeScript telemetry workbench on `127.0.0.1`, strict `'self'` CSP, live SSE track, decision sliders, Pareto frontier, 95% CI latency breakdown, migration ROI simulator, offline Regression Diff, and 2× Retina PNG cards.
 - [x] **Zero-Install Product Site, Playground & Open Leaderboard** — live at [dfbustosus.github.io/llmrace](https://dfbustosus.github.io/llmrace/), `/studio/`, `/leaderboard/`, and `/docs/` with zero-backend `#share=v1.` permalinks.
