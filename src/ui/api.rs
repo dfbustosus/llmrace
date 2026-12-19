@@ -73,6 +73,7 @@ pub(crate) struct StudioContext {
     pub(crate) storage: String,
     pub(crate) config: Option<Config>,
     pub(crate) config_warning: Option<String>,
+    pub(crate) price_book: llmrace::cost::PriceBook,
     pub(crate) runner: RaceRunner,
     pub(crate) sse_slots: Arc<Semaphore>,
     pub(crate) shutdown_rx: watch::Receiver<bool>,
@@ -639,6 +640,7 @@ fn validate_and_build_launch(
         .timeout(req.timeout_secs)
         .retries(req.retries)
         .sampling(sampling.clone())
+        .price_book(ctx.price_book.clone())
         .winner(Weights::default());
 
     let prompt_label: String;
@@ -1005,7 +1007,10 @@ async fn handle_history(ctx: &StudioContext) -> HttpResponse {
             } else {
                 &records[..]
             };
-            let profiles = llmrace::recommend::build_profiles(analysis_slice);
+            let profiles = llmrace::recommend::build_profiles_with_price_book(
+                analysis_slice,
+                Some(&ctx.price_book),
+            );
             let litellm_yaml = llmrace::recommend::render_litellm_config(&profiles);
             let response_records = if records.len() > MAX_HISTORY_RESPONSE_RECORDS {
                 &records[records.len() - MAX_HISTORY_RESPONSE_RECORDS..]
