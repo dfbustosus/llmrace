@@ -69,53 +69,56 @@ export function VerdictHeader({
   return (
     <section className="flex flex-col gap-3">
       {/* Executive Verdict Banner */}
-      <div className="panel-surface rounded-xl p-4 bg-gradient-to-r from-blue-500/[0.08] via-transparent to-emerald-500/[0.06] border-blue-500/25">
+      <div className="panel-surface rounded-xl p-4 bg-gradient-to-r from-emerald-500/[0.06] via-transparent to-sky-500/[0.05] border-emerald-500/20">
         <div className="flex items-start justify-between gap-4 flex-wrap">
           <div className="flex flex-col gap-2 min-w-0 flex-1">
             <div className="flex items-center gap-2 flex-wrap">
-              <span className="inline-flex items-center gap-1.5 text-[11px] font-mono font-semibold uppercase tracking-wider text-blue-400">
+              <span className="inline-flex items-center gap-1.5 text-[11px] font-mono font-semibold uppercase tracking-wider text-sky-400">
                 <Trophy className="w-3.5 h-3.5" /> Race Verdict
               </span>
 
               {sig && typeof sig.p_value === 'number' && (
                 <span
-                  className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-mono border ${
+                  className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[11px] font-mono border ${
                     sig.significant
-                      ? 'bg-emerald-500/12 text-emerald-400 border-emerald-500/35'
-                      : 'bg-amber-500/12 text-amber-400 border-amber-500/35'
+                      ? 'bg-emerald-500/12 text-emerald-400 border-emerald-500/30'
+                      : 'bg-amber-500/12 text-amber-400 border-amber-500/30'
                   }`}
                 >
                   <Scale className="w-3 h-3" />
                   Welch p = {sig.p_value < 0.001 ? '<0.001' : sig.p_value.toFixed(3)} ·{' '}
-                  {sig.significant ? 'Statistically Significant' : 'Noise / Inconclusive'}
+                  {sig.significant ? 'Significant' : 'Inconclusive'}
                 </span>
               )}
 
               {Array.isArray(breaches) &&
                 (breaches.length === 0 ? (
-                  <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-mono bg-emerald-500/12 text-emerald-400 border border-emerald-500/35">
-                    <ShieldCheck className="w-3 h-3" /> All SLOs Passed
+                  <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[11px] font-mono bg-emerald-500/10 text-emerald-400 border border-emerald-500/25">
+                    <ShieldCheck className="w-3 h-3" /> SLOs Pass
                   </span>
                 ) : (
-                  <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-mono bg-rose-500/12 text-rose-400 border border-rose-500/35">
+                  <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[11px] font-mono bg-rose-500/12 text-rose-400 border border-rose-500/30">
                     <ShieldAlert className="w-3 h-3" /> {breaches.length} SLO Breach(es)
                   </span>
                 ))}
 
               {sourceLabel && (
-                <span className="px-2 py-0.5 rounded-full text-[11px] font-mono bg-violet-500/12 text-violet-300 border border-violet-500/30">
+                <span className="px-2 py-0.5 rounded-md text-[11px] font-mono panel-elevated text-secondary">
                   {sourceLabel}
                 </span>
               )}
 
               {typeof report.request_sha256 === 'string' && report.request_sha256 && (
-                <span className="px-2 py-0.5 rounded-full text-[11px] font-mono panel-elevated text-muted">
-                  sha256:{report.request_sha256.slice(0, 10)}
+                <span
+                  className="hidden sm:inline-block px-2 py-0.5 rounded-md text-[11px] font-mono panel-elevated text-muted"
+                  title={`Canonical request hash: ${report.request_sha256}`}
+                >
+                  sha256:{report.request_sha256.slice(0, 8)}
                 </span>
               )}
             </div>
 
-            <p className="text-sm font-medium text-primary leading-snug">
+            <p className="text-[13.5px] font-medium text-primary leading-snug">
               {report.verdict || `Completed benchmark across ${report.providers.length} lane(s).`}
             </p>
           </div>
@@ -125,7 +128,7 @@ export function VerdictHeader({
             <button
               type="button"
               onClick={onOpenCardModal}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-500 text-white text-xs font-semibold shadow-xs cursor-pointer transition-colors"
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-sky-500 hover:bg-sky-400 text-slate-950 text-xs font-semibold shadow-xs cursor-pointer transition-colors"
             >
               <ImageIcon className="w-3.5 h-3.5" />
               <span>Share Card (2x PNG)</span>
@@ -133,7 +136,7 @@ export function VerdictHeader({
             <button
               type="button"
               onClick={onCopyShareLink}
-              className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg panel-elevated hover:border-violet-500/50 text-xs font-medium text-violet-300 hover:text-primary cursor-pointer"
+              className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg panel-elevated hover:border-sky-500/50 text-xs font-medium text-sky-400 hover:text-primary cursor-pointer"
               title="Copy zero-backend interactive Playground URL (metrics only — no prompts or responses)"
             >
               <Link2 className="w-3.5 h-3.5" />
