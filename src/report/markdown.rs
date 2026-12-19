@@ -57,7 +57,7 @@ pub fn markdown(summaries: &[LaneSummary], prompt: &str, runs: usize, max_tokens
         .collect();
     if !unpriced.is_empty() {
         out.push_str(&format!(
-            "\n*no pricing data for {} lane(s) — cost column empty; pass `--price provider/model=in:out`*\n",
+            "\n*no pricing data for {} lane(s) — cost column empty; pass `--price provider/model=in:out`, `--price-file`, or `[pricing]` in llmrace.toml*\n",
             unpriced.len()
         ));
     }
