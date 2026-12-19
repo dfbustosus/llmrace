@@ -67,7 +67,11 @@ pub(crate) struct UiServer {
 
 impl UiServer {
     /// Binds strictly on `127.0.0.1:<port>` after validating storage and loading config.
-    pub(crate) async fn bind(port: u16, storage: &str) -> Result<Self> {
+    pub(crate) async fn bind(
+        port: u16,
+        storage: &str,
+        cli_price_overrides: llmrace::cost::PriceBook,
+    ) -> Result<Self> {
         crate::run::reports::validate_storage_backend(storage)?;
         let token = SessionToken::generate()?;
         let (config, config_warning) = match llmrace::config::Config::discover() {
@@ -85,6 +89,11 @@ impl UiServer {
                 )
             }
         };
+        let mut price_book = config
+            .as_ref()
+            .and_then(|cfg| cfg.price_book().ok())
+            .unwrap_or_default();
+        price_book.merge(&cli_price_overrides);
 
         let listener = TcpListener::bind(("127.0.0.1", port))
             .await
@@ -99,6 +108,7 @@ impl UiServer {
             storage: storage.to_string(),
             config,
             config_warning,
+            price_book,
             runner: RaceRunner::new(),
             sse_slots: Arc::new(Semaphore::new(MAX_CONCURRENT_SSE)),
             shutdown_rx,
@@ -200,8 +210,13 @@ async fn handle_connection(mut stream: TcpStream, actual_port: u16, ctx: Arc<Stu
 }
 
 /// Entry point for `llmrace --ui [--ui-port PORT] [--no-open]`.
-pub(crate) async fn serve(port: u16, open_browser: bool, storage: &str) -> Result<()> {
-    let server = UiServer::bind(port, storage).await?;
+pub(crate) async fn serve(
+    port: u16,
+    open_browser: bool,
+    storage: &str,
+    cli_price_overrides: llmrace::cost::PriceBook,
+) -> Result<()> {
+    let server = UiServer::bind(port, storage, cli_price_overrides).await?;
     let url = server.url();
     let bound_port = server.port();
 
@@ -352,7 +367,7 @@ mod tests {
 
     #[tokio::test]
     async fn bind_fails_fast_on_invalid_storage() {
-        let err = UiServer::bind(0, "postgres")
+        let err = UiServer::bind(0, "postgres", llmrace::cost::PriceBook::new())
             .await
             .err()
             .expect("invalid storage must fail");
@@ -361,7 +376,9 @@ mod tests {
 
     #[tokio::test]
     async fn studio_security_headers_auth_race_sse_and_svg_export_end_to_end() {
-        let server = UiServer::bind(0, "jsonl").await.expect("bind studio");
+        let server = UiServer::bind(0, "jsonl", llmrace::cost::PriceBook::new())
+            .await
+            .expect("bind studio");
         let port = server.port();
         let token = server.token().to_string();
         let shutdown = server.shutdown_handle();
