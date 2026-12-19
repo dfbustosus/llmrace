@@ -62,9 +62,26 @@ llmrace anthropic openai gemini \
 
 ---
 
-## Automated Weekly Benchmark Workflow
+## Automated Weekly Benchmark & Pricing Audit Workflows
 
-This repository includes [`.github/workflows/benchmark-index.yml`](https://github.com/dfbustosus/llmrace/blob/main/.github/workflows/benchmark-index.yml), which runs on a weekly schedule (and via `workflow_dispatch`) against whichever provider API keys are configured in GitHub Actions secrets, emitting `benchmark.svg`, `benchmark.html`, `benchmark.json`, and `benchmark.md` directly to the workflow summary and downloadable artifacts.
+This repository includes:
+- [`.github/workflows/benchmark-index.yml`](https://github.com/dfbustosus/llmrace/blob/main/.github/workflows/benchmark-index.yml), which runs on a weekly schedule (and via `workflow_dispatch`) against whichever provider API keys are configured in GitHub Actions secrets, emitting `benchmark.svg`, `benchmark.html`, `benchmark.json`, and `benchmark.md` directly to downloadable artifacts.
+- [`.github/workflows/pricing-audit.yml`](https://github.com/dfbustosus/llmrace/blob/main/.github/workflows/pricing-audit.yml) (`scripts/audit_pricing.py`), which audits built-in rates in `src/cost.rs` against OpenRouter's public catalog every Monday and opens or updates a tracking GitHub Issue whenever rate drift or `PRICING_AS_OF` staleness is detected.
+
+### Custom Team & Self-Hosted Pricing (`--price-file` / `[pricing]`)
+
+For negotiated enterprise tiers, self-hosted GPU clusters (`vllm`, `sglang`, `mlx`), or newly launched models not yet in `src/cost.rs`, override token rates cleanly without mutating global state (`built-in` < `llmrace.toml [pricing]` < `--price-file` < `--price`):
+
+```toml
+# prices.toml (or [pricing] inside llmrace.toml; JSON also supported)
+[pricing]
+"openai/gpt-5" = { input = 1.00, output = 8.00, cache_read = 0.10 }
+"vllm/qwen3-32b" = "0.12:0.35"
+```
+
+```bash
+llmrace openai vllm --price-file prices.toml --preset coding --winner --monthly-requests 1m
+```
 
 ## Share Your Own Benchmark Card
 
