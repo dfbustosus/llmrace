@@ -1,8 +1,25 @@
 //! Per-model pricing and prompt-token estimation for cost reporting.
 
 use crate::error::{Error, Result};
-use std::collections::HashMap;
+use serde::de::{self, Deserialize, DeserializeSeed, Deserializer, MapAccess, Visitor};
+use std::collections::{BTreeMap, HashMap};
+use std::path::Path;
 use std::sync::OnceLock;
+
+/// Maximum price file size accepted by [`PriceBook::load_file`],
+/// [`PriceBook::from_toml_str`], and [`PriceBook::from_json_str`] (1 MiB).
+pub const MAX_PRICE_FILE_BYTES: usize = 1024 * 1024;
+
+/// Maximum number of custom price entries accepted in a single price file or
+/// `[pricing]` config section.
+pub const MAX_PRICE_ENTRIES: usize = 4_096;
+
+/// Maximum UTF-8 byte length of a `provider/model` pricing key.
+pub const MAX_PRICE_KEY_LEN: usize = 256;
+
+/// Maximum permitted USD per million tokens rate (prevents floating-point
+/// overflow in per-run and monthly ROI projections).
+pub const MAX_RATE_PER_MILLION_USD: f64 = 1_000_000.0;
 
 type Overrides = HashMap<String, TokenRates>;
 
@@ -16,6 +33,10 @@ fn overrides() -> &'static std::sync::RwLock<Overrides> {
 /// A cache rate is `None` when this crate has no published price for that
 /// bucket. [`usage_cost_usd`] then bills those tokens at [`Self::input`],
 /// and the report says the discount was not applied.
+///
+/// Deserializes from either shorthand `"in:out[:cached[:write[:write_1h]]]"`
+/// strings or structured TOML/JSON tables (`{ input, output, cache_read?,
+/// cache_write?, cache_write_1h? }`).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct TokenRates {
     /// Uncached input tokens.
@@ -28,6 +49,152 @@ pub struct TokenRates {
     pub cache_write: Option<f64>,
     /// Cache-write tokens at the long TTL. Anthropic's 1-hour write.
     pub cache_write_1h: Option<f64>,
+}
+
+impl TokenRates {
+    /// Validates that every configured rate is finite, non-negative, and at
+    /// most [`MAX_RATE_PER_MILLION_USD`].
+    pub fn validate(&self) -> Result<()> {
+        let _ = validate_rate(self.input, "input")?;
+        let _ = validate_rate(self.output, "output")?;
+        if let Some(v) = self.cache_read {
+            let _ = validate_rate(v, "cache_read")?;
+        }
+        if let Some(v) = self.cache_write {
+            let _ = validate_rate(v, "cache_write")?;
+        }
+        if let Some(v) = self.cache_write_1h {
+            let _ = validate_rate(v, "cache_write_1h")?;
+        }
+        Ok(())
+    }
+
+    fn normalized(self) -> Result<Self> {
+        Ok(Self {
+            input: validate_rate(self.input, "input")?,
+            output: validate_rate(self.output, "output")?,
+            cache_read: self
+                .cache_read
+                .map(|v| validate_rate(v, "cache_read"))
+                .transpose()?,
+            cache_write: self
+                .cache_write
+                .map(|v| validate_rate(v, "cache_write"))
+                .transpose()?,
+            cache_write_1h: self
+                .cache_write_1h
+                .map(|v| validate_rate(v, "cache_write_1h"))
+                .transpose()?,
+        })
+    }
+}
+
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawTokenRates {
+    #[serde(deserialize_with = "crate::util::de_f64")]
+    input: f64,
+    #[serde(deserialize_with = "crate::util::de_f64")]
+    output: f64,
+    #[serde(default, deserialize_with = "crate::util::de_opt_f64")]
+    cache_read: Option<f64>,
+    #[serde(default, deserialize_with = "crate::util::de_opt_f64")]
+    cache_write: Option<f64>,
+    #[serde(default, deserialize_with = "crate::util::de_opt_f64")]
+    cache_write_1h: Option<f64>,
+}
+
+impl<'de> Deserialize<'de> for TokenRates {
+    fn deserialize<D>(deserializer: D) -> std::result::Result<Self, D::Error>
+    where
+        D: Deserializer<'de>,
+    {
+        struct TokenRatesVisitor;
+
+        impl<'de> Visitor<'de> for TokenRatesVisitor {
+            type Value = TokenRates;
+
+            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str("a \"in:out[:cached[:write[:write_1h]]]\" string or rate table")
+            }
+
+            fn visit_str<E>(self, v: &str) -> std::result::Result<Self::Value, E>
+            where
+                E: de::Error,
+            {
+                parse_rates_shorthand(v, "pricing entry").map_err(E::custom)
+            }
+
+            fn visit_map<A>(self, map: A) -> std::result::Result<Self::Value, A::Error>
+            where
+                A: MapAccess<'de>,
+            {
+                let raw = RawTokenRates::deserialize(de::value::MapAccessDeserializer::new(map))?;
+                TokenRates {
+                    input: raw.input,
+                    output: raw.output,
+                    cache_read: raw.cache_read,
+                    cache_write: raw.cache_write,
+                    cache_write_1h: raw.cache_write_1h,
+                }
+                .normalized()
+                .map_err(de::Error::custom)
+            }
+
+            fn visit_bool<E>(self, _v: bool) -> std::result::Result<Self::Value, E>
+            where
+                E: de::Error,
+            {
+                Err(E::custom("expected a rate string or table, got boolean"))
+            }
+
+            fn visit_i64<E>(self, _v: i64) -> std::result::Result<Self::Value, E>
+            where
+                E: de::Error,
+            {
+                Err(E::custom("expected a rate string or table, got integer"))
+            }
+
+            fn visit_u64<E>(self, _v: u64) -> std::result::Result<Self::Value, E>
+            where
+                E: de::Error,
+            {
+                Err(E::custom("expected a rate string or table, got integer"))
+            }
+
+            fn visit_f64<E>(self, _v: f64) -> std::result::Result<Self::Value, E>
+            where
+                E: de::Error,
+            {
+                Err(E::custom("expected a rate string or table, got float"))
+            }
+
+            fn visit_seq<A>(self, _seq: A) -> std::result::Result<Self::Value, A::Error>
+            where
+                A: de::SeqAccess<'de>,
+            {
+                Err(de::Error::custom(
+                    "expected a rate string or table, got sequence",
+                ))
+            }
+
+            fn visit_unit<E>(self) -> std::result::Result<Self::Value, E>
+            where
+                E: de::Error,
+            {
+                Err(E::custom("expected a rate string or table, got null"))
+            }
+
+            fn visit_bytes<E>(self, _v: &[u8]) -> std::result::Result<Self::Value, E>
+            where
+                E: de::Error,
+            {
+                Err(E::custom("expected a rate string or table, got bytes"))
+            }
+        }
+
+        deserializer.deserialize_any(TokenRatesVisitor)
+    }
 }
 
 /// Token counts for one priced round.
@@ -115,6 +282,26 @@ impl PriceBook {
         self.rates.insert(key.into().to_ascii_lowercase(), rates);
     }
 
+    /// Number of custom override rows in this book (excludes built-in rows).
+    #[must_use]
+    pub fn len(&self) -> usize {
+        self.rates.len()
+    }
+
+    /// `true` when this book contains no custom override rows.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.rates.is_empty()
+    }
+
+    /// Merges all entries from `other` into `self`; keys present in `other`
+    /// replace existing entries in `self`.
+    pub fn merge(&mut self, other: &Self) {
+        for (k, v) in &other.rates {
+            self.rates.insert(k.clone(), *v);
+        }
+    }
+
     /// Builds a book from parsed overrides.
     #[must_use]
     pub fn from_overrides(pairs: Vec<(String, TokenRates)>) -> Self {
@@ -125,15 +312,100 @@ impl PriceBook {
         book
     }
 
-    /// Published rates for `provider/model`: this book first, then the
-    /// built-in table. The process-global override map is not consulted.
+    /// Parses a TOML price table into a validated [`PriceBook`].
+    ///
+    /// Accepts either a wrapped `[pricing]` section or a flat top-level
+    /// `"provider/model" = ...` table. Values may be `"in:out[:cached[:write[:write_1h]]]"`
+    /// strings or structured tables `{ input, output, cache_read?, cache_write?, cache_write_1h? }`.
+    pub fn from_toml_str(raw: &str) -> Result<Self> {
+        if raw.len() > MAX_PRICE_FILE_BYTES {
+            return Err(Error::Config(format!(
+                "price file exceeds {} byte limit",
+                MAX_PRICE_FILE_BYTES
+            )));
+        }
+        let body = raw.strip_prefix('\u{FEFF}').unwrap_or(raw);
+        let parsed: PriceFileRoot = toml::from_str(body).map_err(|e| {
+            Error::Config(format!(
+                "invalid TOML price file: {}",
+                crate::util::format_toml_error(body, &e)
+            ))
+        })?;
+        Ok(Self::from_validated_map(parsed.entries))
+    }
+
+    /// Parses a JSON price table into a validated [`PriceBook`].
+    ///
+    /// Accepts either a wrapped `{"pricing": { ... }}` object or a flat
+    /// `{"provider/model": ...}` object. Values may be shorthand strings or
+    /// rate objects.
+    pub fn from_json_str(raw: &str) -> Result<Self> {
+        if raw.len() > MAX_PRICE_FILE_BYTES {
+            return Err(Error::Config(format!(
+                "price file exceeds {} byte limit",
+                MAX_PRICE_FILE_BYTES
+            )));
+        }
+        let body = raw.strip_prefix('\u{FEFF}').unwrap_or(raw);
+        let parsed: PriceFileRoot = serde_json::from_str(body).map_err(|e| {
+            Error::Config(format!(
+                "invalid JSON price file: {}",
+                crate::util::sanitize_control_chars(&e.to_string())
+            ))
+        })?;
+        Ok(Self::from_validated_map(parsed.entries))
+    }
+
+    /// Loads and validates a TOML or JSON price file from disk.
+    ///
+    /// Enforces a regular-file check and [`MAX_PRICE_FILE_BYTES`] size cap.
+    /// Dispatches strictly by `.json` or `.toml` file extension; for other or
+    /// missing extensions, inspects the first non-whitespace byte (`'{'` for
+    /// JSON, otherwise TOML).
+    pub fn load_file(path: &Path) -> Result<Self> {
+        let raw = crate::util::read_regular_file_bounded(path, MAX_PRICE_FILE_BYTES, "price file")?;
+        let ext = path
+            .extension()
+            .and_then(|e| e.to_str())
+            .map(str::to_ascii_lowercase);
+        match ext.as_deref() {
+            Some("json") => Self::from_json_str(&raw),
+            Some("toml") => Self::from_toml_str(&raw),
+            _ => {
+                let trimmed = raw.trim_start_matches('\u{FEFF}').trim_start();
+                if trimmed.starts_with('{') {
+                    Self::from_json_str(&raw)
+                } else {
+                    Self::from_toml_str(&raw)
+                }
+            }
+        }
+    }
+
+    pub(crate) fn from_validated_map(entries: BTreeMap<String, TokenRates>) -> Self {
+        let mut book = Self::new();
+        for (key, rates) in entries {
+            book.insert(key, rates);
+        }
+        book
+    }
+
+    /// Published rates for `provider/model`: this book first (exact key, then
+    /// parent provider alias such as `openai-responses/` → `openai/` or
+    /// `vertex/` → `gemini/`), then the built-in table. The process-global
+    /// override map is not consulted.
     #[must_use]
     pub fn rates(&self, provider: &str, model: &str) -> Option<TokenRates> {
-        let key = format!("{}/{}", provider, model.to_ascii_lowercase()).to_ascii_lowercase();
-        self.rates
-            .get(&key)
-            .copied()
-            .or_else(|| builtin_rates(&key))
+        let key = format!("{provider}/{model}").to_ascii_lowercase();
+        if let Some(rates) = self.rates.get(&key) {
+            return Some(*rates);
+        }
+        if let Some(alias) = alias_key(&key) {
+            if let Some(rates) = self.rates.get(&alias) {
+                return Some(*rates);
+            }
+        }
+        builtin_rates(&key)
     }
 }
 
@@ -151,6 +423,16 @@ pub fn token_rates_for(
     }
 }
 
+/// Resolves rates via [`token_rates_for`] and discards any non-finite,
+/// negative, or out-of-range rates (e.g. from direct `PriceBook::insert`).
+pub(crate) fn validated_token_rates_for(
+    book: Option<&PriceBook>,
+    provider: &str,
+    model: &str,
+) -> Option<TokenRates> {
+    token_rates_for(book, provider, model).filter(|r| r.validate().is_ok())
+}
+
 /// Parses a two-part `--price` argument: `provider/model=1.25:5`.
 pub fn parse_override(raw: &str) -> Result<(String, f64, f64)> {
     let over = parse_price_override(raw)?;
@@ -165,47 +447,131 @@ pub fn parse_override(raw: &str) -> Result<(String, f64, f64)> {
 /// Parses `--price provider/model=in:out[:cached[:write[:write_1h]]]`.
 pub fn parse_price_override(raw: &str) -> Result<PriceOverride> {
     let (key, prices) = raw.split_once('=').ok_or_else(|| {
-        Error::Config(format!(
-            "invalid --price '{raw}': expected provider/model=in:out[:cached[:write[:write_1h]]]"
-        ))
+        Error::Config(
+            "invalid --price: expected provider/model=in:out[:cached[:write[:write_1h]]]".into(),
+        )
     })?;
+    let normalized_key = validate_price_key(key.trim())?;
+    let ctx = format!("--price '{normalized_key}'");
+    let rates = parse_rates_shorthand(prices, &ctx)?;
+    Ok(PriceOverride {
+        key: normalized_key,
+        rates,
+    })
+}
+
+fn sanitize_key_for_error(raw: &str) -> String {
+    let filtered: String = raw
+        .chars()
+        .filter(|&c| !crate::util::is_forbidden_display_char(c))
+        .collect();
+    let trimmed = crate::util::truncate_utf8_bytes(&filtered, 64);
+    if trimmed.len() < filtered.len() {
+        format!("{trimmed}...")
+    } else {
+        trimmed.to_string()
+    }
+}
+
+/// Validates and normalizes a `provider/model` pricing key.
+pub(crate) fn validate_price_key(raw: &str) -> Result<String> {
+    if raw.is_empty() {
+        return Err(Error::Config("pricing key must not be empty".into()));
+    }
+    if raw.len() > MAX_PRICE_KEY_LEN {
+        return Err(Error::Config(format!(
+            "pricing key '{}' exceeds {MAX_PRICE_KEY_LEN} byte limit",
+            sanitize_key_for_error(raw)
+        )));
+    }
+    if raw.chars().any(crate::util::is_forbidden_display_char) {
+        return Err(Error::Config(format!(
+            "pricing key '{}' must not contain control or bidirectional formatting characters",
+            sanitize_key_for_error(raw)
+        )));
+    }
+    if raw.trim() != raw {
+        return Err(Error::Config(format!(
+            "pricing key '{}' must not have leading or trailing whitespace",
+            sanitize_key_for_error(raw)
+        )));
+    }
+    let Some((provider, model)) = raw.split_once('/') else {
+        return Err(Error::Config(format!(
+            "invalid pricing key '{}': expected 'provider/model'",
+            sanitize_key_for_error(raw)
+        )));
+    };
+    let provider_lower = provider.to_ascii_lowercase();
+    if provider_lower.is_empty()
+        || provider_lower.len() > 64
+        || !provider_lower
+            .bytes()
+            .next()
+            .is_some_and(|b| b.is_ascii_lowercase() || b.is_ascii_digit())
+        || !provider_lower
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-' || b == b'_')
+    {
+        return Err(Error::Config(format!(
+            "invalid provider '{}' in pricing key '{}': expected [a-z0-9][a-z0-9_-]*",
+            sanitize_key_for_error(provider),
+            sanitize_key_for_error(raw)
+        )));
+    }
+    if model.is_empty() || model.trim() != model {
+        return Err(Error::Config(format!(
+            "invalid model in pricing key '{}': model must be non-empty without surrounding whitespace",
+            sanitize_key_for_error(raw)
+        )));
+    }
+    Ok(format!("{provider_lower}/{}", model.to_ascii_lowercase()))
+}
+
+fn validate_rate(value: f64, label: &str) -> Result<f64> {
+    if !value.is_finite() || value < 0.0 || value > MAX_RATE_PER_MILLION_USD {
+        return Err(Error::Config(format!(
+            "invalid {label} price: must be finite and within 0..={MAX_RATE_PER_MILLION_USD} USD/M"
+        )));
+    }
+    Ok(if value == 0.0 { 0.0 } else { value })
+}
+
+fn parse_rates_shorthand(prices: &str, ctx: &str) -> Result<TokenRates> {
     let mut parts = prices.split(':');
-    let input = required_rate(parts.next(), raw, "input")?;
-    let output = required_rate(parts.next(), raw, "output")?;
-    let cache_read = optional_rate(parts.next(), raw, "cached input")?;
-    let cache_write = optional_rate(parts.next(), raw, "cache write")?;
-    let cache_write_1h = optional_rate(parts.next(), raw, "1-hour cache write")?;
+    let input = required_rate(parts.next(), ctx, "input")?;
+    let output = required_rate(parts.next(), ctx, "output")?;
+    let cache_read = optional_rate(parts.next(), ctx, "cached input")?;
+    let cache_write = optional_rate(parts.next(), ctx, "cache write")?;
+    let cache_write_1h = optional_rate(parts.next(), ctx, "1-hour cache write")?;
     if parts.next().is_some() {
         return Err(Error::Config(format!(
-            "invalid --price '{raw}': at most five rates (in:out:cached:write:write_1h)"
+            "invalid {ctx}: at most five rates (in:out:cached:write:write_1h)"
         )));
     }
     if cache_write.is_some() && cache_read.is_none() {
         return Err(Error::Config(format!(
-            "invalid --price '{raw}': a cache-write rate requires a cached-input rate"
+            "invalid {ctx}: a cache-write rate requires a cached-input rate"
         )));
     }
     if cache_write_1h.is_some() && cache_write.is_none() {
         return Err(Error::Config(format!(
-            "invalid --price '{raw}': a 1-hour write rate requires a cache-write rate"
+            "invalid {ctx}: a 1-hour write rate requires a cache-write rate"
         )));
     }
-    Ok(PriceOverride {
-        key: key.trim().to_ascii_lowercase(),
-        rates: TokenRates {
-            input,
-            output,
-            cache_read,
-            cache_write,
-            cache_write_1h,
-        },
+    Ok(TokenRates {
+        input,
+        output,
+        cache_read,
+        cache_write,
+        cache_write_1h,
     })
 }
 
 fn required_rate(raw: Option<&str>, ctx: &str, label: &str) -> Result<f64> {
     let Some(raw) = raw else {
         return Err(Error::Config(format!(
-            "invalid --price '{ctx}': expected in:out prices"
+            "invalid {ctx}: expected in:out prices"
         )));
     };
     parse_rate(raw, ctx, label)
@@ -219,11 +585,245 @@ fn parse_rate(raw: &str, ctx: &str, label: &str) -> Result<f64> {
     let value: f64 = raw
         .trim()
         .parse()
-        .map_err(|_| Error::Config(format!("invalid {label} price in '{ctx}'")))?;
-    if !value.is_finite() || value < 0.0 {
-        return Err(Error::Config(format!("invalid {label} price in '{ctx}'")));
+        .map_err(|_| Error::Config(format!("invalid {label} price in {ctx}")))?;
+    validate_rate(value, label).map_err(|_| {
+        Error::Config(format!(
+            "invalid {label} price in {ctx}: must be finite and within 0..={MAX_RATE_PER_MILLION_USD} USD/M"
+        ))
+    })
+}
+
+fn drain_pricing_entries<'de, A>(
+    map: &mut A,
+    entries: &mut BTreeMap<String, TokenRates>,
+) -> std::result::Result<(), A::Error>
+where
+    A: MapAccess<'de>,
+{
+    while let Some(raw_key) = map.next_key::<String>()? {
+        if entries.len() >= MAX_PRICE_ENTRIES {
+            return Err(de::Error::custom(format!(
+                "pricing table exceeds maximum of {MAX_PRICE_ENTRIES} entries"
+            )));
+        }
+        let normalized = validate_price_key(&raw_key).map_err(de::Error::custom)?;
+        if entries.contains_key(&normalized) {
+            return Err(de::Error::custom(format!(
+                "duplicate pricing key '{normalized}'"
+            )));
+        }
+        let rates = map.next_value::<TokenRates>()?;
+        entries.insert(normalized, rates);
     }
-    Ok(value)
+    Ok(())
+}
+
+struct PricingMapVisitor;
+
+impl<'de> Visitor<'de> for PricingMapVisitor {
+    type Value = BTreeMap<String, TokenRates>;
+
+    fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("a pricing table mapping \"provider/model\" keys to rates")
+    }
+
+    fn visit_map<A>(self, mut map: A) -> std::result::Result<Self::Value, A::Error>
+    where
+        A: MapAccess<'de>,
+    {
+        let mut entries = BTreeMap::new();
+        drain_pricing_entries(&mut map, &mut entries)?;
+        Ok(entries)
+    }
+
+    fn visit_str<E>(self, _v: &str) -> std::result::Result<Self::Value, E>
+    where
+        E: de::Error,
+    {
+        Err(E::custom("expected a pricing map, got string"))
+    }
+
+    fn visit_bool<E>(self, _v: bool) -> std::result::Result<Self::Value, E>
+    where
+        E: de::Error,
+    {
+        Err(E::custom("expected a pricing map, got boolean"))
+    }
+
+    fn visit_i64<E>(self, _v: i64) -> std::result::Result<Self::Value, E>
+    where
+        E: de::Error,
+    {
+        Err(E::custom("expected a pricing map, got integer"))
+    }
+
+    fn visit_u64<E>(self, _v: u64) -> std::result::Result<Self::Value, E>
+    where
+        E: de::Error,
+    {
+        Err(E::custom("expected a pricing map, got integer"))
+    }
+
+    fn visit_f64<E>(self, _v: f64) -> std::result::Result<Self::Value, E>
+    where
+        E: de::Error,
+    {
+        Err(E::custom("expected a pricing map, got float"))
+    }
+
+    fn visit_seq<A>(self, _seq: A) -> std::result::Result<Self::Value, A::Error>
+    where
+        A: de::SeqAccess<'de>,
+    {
+        Err(de::Error::custom("expected a pricing map, got sequence"))
+    }
+
+    fn visit_unit<E>(self) -> std::result::Result<Self::Value, E>
+    where
+        E: de::Error,
+    {
+        Err(E::custom("expected a pricing map, got null"))
+    }
+
+    fn visit_bytes<E>(self, _v: &[u8]) -> std::result::Result<Self::Value, E>
+    where
+        E: de::Error,
+    {
+        Err(E::custom("expected a pricing map, got bytes"))
+    }
+}
+
+struct PricingMapSeed;
+
+impl<'de> DeserializeSeed<'de> for PricingMapSeed {
+    type Value = BTreeMap<String, TokenRates>;
+
+    fn deserialize<D>(self, deserializer: D) -> std::result::Result<Self::Value, D::Error>
+    where
+        D: Deserializer<'de>,
+    {
+        deserializer.deserialize_map(PricingMapVisitor)
+    }
+}
+
+/// Streaming deserializer for `[pricing]` tables inside `llmrace.toml`,
+/// enforcing entry caps, key format, and exact/case-insensitive uniqueness.
+pub(crate) fn deserialize_pricing_map<'de, D>(
+    deserializer: D,
+) -> std::result::Result<BTreeMap<String, TokenRates>, D::Error>
+where
+    D: Deserializer<'de>,
+{
+    deserializer.deserialize_map(PricingMapVisitor)
+}
+
+struct PriceFileRoot {
+    entries: BTreeMap<String, TokenRates>,
+}
+
+impl<'de> Deserialize<'de> for PriceFileRoot {
+    fn deserialize<D>(deserializer: D) -> std::result::Result<Self, D::Error>
+    where
+        D: Deserializer<'de>,
+    {
+        struct RootVisitor;
+
+        impl<'de> Visitor<'de> for RootVisitor {
+            type Value = PriceFileRoot;
+
+            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str("a pricing table or {\"pricing\": {...}} wrapper")
+            }
+
+            fn visit_map<A>(self, mut map: A) -> std::result::Result<Self::Value, A::Error>
+            where
+                A: MapAccess<'de>,
+            {
+                let Some(first_key) = map.next_key::<String>()? else {
+                    return Ok(PriceFileRoot {
+                        entries: BTreeMap::new(),
+                    });
+                };
+
+                if first_key == "pricing" {
+                    let entries = map.next_value_seed(PricingMapSeed)?;
+                    if let Some(extra) = map.next_key::<String>()? {
+                        return Err(de::Error::custom(format!(
+                            "unexpected top-level key '{}' alongside 'pricing' table",
+                            sanitize_key_for_error(&extra)
+                        )));
+                    }
+                    return Ok(PriceFileRoot { entries });
+                }
+
+                let mut entries = BTreeMap::new();
+                let first_norm = validate_price_key(&first_key).map_err(de::Error::custom)?;
+                let first_rates = map.next_value::<TokenRates>()?;
+                entries.insert(first_norm, first_rates);
+                drain_pricing_entries(&mut map, &mut entries)?;
+
+                Ok(PriceFileRoot { entries })
+            }
+
+            fn visit_str<E>(self, _v: &str) -> std::result::Result<Self::Value, E>
+            where
+                E: de::Error,
+            {
+                Err(E::custom("expected a pricing map, got string"))
+            }
+
+            fn visit_bool<E>(self, _v: bool) -> std::result::Result<Self::Value, E>
+            where
+                E: de::Error,
+            {
+                Err(E::custom("expected a pricing map, got boolean"))
+            }
+
+            fn visit_i64<E>(self, _v: i64) -> std::result::Result<Self::Value, E>
+            where
+                E: de::Error,
+            {
+                Err(E::custom("expected a pricing map, got integer"))
+            }
+
+            fn visit_u64<E>(self, _v: u64) -> std::result::Result<Self::Value, E>
+            where
+                E: de::Error,
+            {
+                Err(E::custom("expected a pricing map, got integer"))
+            }
+
+            fn visit_f64<E>(self, _v: f64) -> std::result::Result<Self::Value, E>
+            where
+                E: de::Error,
+            {
+                Err(E::custom("expected a pricing map, got float"))
+            }
+
+            fn visit_seq<A>(self, _seq: A) -> std::result::Result<Self::Value, A::Error>
+            where
+                A: de::SeqAccess<'de>,
+            {
+                Err(de::Error::custom("expected a pricing map, got sequence"))
+            }
+
+            fn visit_unit<E>(self) -> std::result::Result<Self::Value, E>
+            where
+                E: de::Error,
+            {
+                Err(E::custom("expected a pricing map, got null"))
+            }
+
+            fn visit_bytes<E>(self, _v: &[u8]) -> std::result::Result<Self::Value, E>
+            where
+                E: de::Error,
+            {
+                Err(E::custom("expected a pricing map, got bytes"))
+            }
+        }
+
+        deserializer.deserialize_map(RootVisitor)
+    }
 }
 
 /// How a listed model bills a reused prompt prefix.
@@ -301,13 +901,28 @@ pub fn pricing(provider: &str, model: &str) -> Option<(f64, f64)> {
 /// ```
 #[must_use]
 pub fn token_rates(provider: &str, model: &str) -> Option<TokenRates> {
-    let key = format!("{}/{}", provider, model.to_ascii_lowercase());
+    let key = format!("{provider}/{model}").to_ascii_lowercase();
     let map = overrides().read().unwrap_or_else(|e| e.into_inner());
     if let Some(rates) = map.get(&key) {
         return Some(*rates);
     }
+    if let Some(alias) = alias_key(&key) {
+        if let Some(rates) = map.get(&alias) {
+            return Some(*rates);
+        }
+    }
     drop(map);
     builtin_rates(&key)
+}
+
+fn alias_key(lower_key: &str) -> Option<String> {
+    if let Some(model) = lower_key.strip_prefix("openai-responses/") {
+        return Some(format!("openai/{model}"));
+    }
+    if let Some(model) = lower_key.strip_prefix("vertex/") {
+        return Some(format!("gemini/{model}"));
+    }
+    None
 }
 
 fn builtin_rates(key: &str) -> Option<TokenRates> {
@@ -315,11 +930,8 @@ fn builtin_rates(key: &str) -> Option<TokenRates> {
         return Some(rates);
     }
     let lower = key.to_ascii_lowercase();
-    if let Some(model) = lower.strip_prefix("openai-responses/") {
-        return lookup_builtin(&format!("openai/{model}"));
-    }
-    if let Some(model) = lower.strip_prefix("vertex/") {
-        return lookup_builtin(&format!("gemini/{model}"));
+    if let Some(alias) = alias_key(&lower) {
+        return lookup_builtin(&alias);
     }
     None
 }
@@ -757,10 +1369,14 @@ pub fn estimate_prompt_tokens(prompt: &str) -> f64 {
 /// ```
 #[must_use]
 pub fn format_usd(v: f64) -> String {
-    if v == 0.0 {
+    if !v.is_finite() || v < 0.0 {
+        "\u{2014}".to_string()
+    } else if v == 0.0 {
         "0".to_string()
     } else if v < 0.01 {
         format!("${:.6}", v)
+    } else if v >= 1e12 {
+        format!("${:.2e}", v)
     } else {
         format!("${:.3}", v)
     }
@@ -966,5 +1582,183 @@ mod tests {
         assert_eq!(format_signed_usd(-0.0), "$0.000");
         assert_eq!(format_signed_usd(f64::NAN), "$0.000");
         assert_eq!(format_signed_usd(f64::INFINITY), "$0.000");
+    }
+
+    #[test]
+    fn price_book_loads_toml_and_json_wrapped_and_flat_with_alias_fallback() {
+        let toml_wrapped = r#"
+            [pricing]
+            "OpenAI/gpt-5" = { input = 1, output = 8, cache_read = 0.1 }
+            "openrouter/openai/gpt-4o-mini" = "0.10:0.40:0.05"
+            "ollama/llama3.2:1b" = { input = 0, output = 0 }
+            "gemini/gemini-2.5-flash" = { input = 0.2, output = 1.5, cache_read = 0.02 }
+        "#;
+        let book = PriceBook::from_toml_str(toml_wrapped).expect("valid wrapped toml");
+        assert_eq!(book.len(), 4);
+        assert!(!book.is_empty());
+        assert_eq!(
+            book.rates("openai", "gpt-5"),
+            Some(TokenRates {
+                input: 1.0,
+                output: 8.0,
+                cache_read: Some(0.1),
+                cache_write: None,
+                cache_write_1h: None,
+            })
+        );
+        // Parent alias fallback consults user overrides before built-ins.
+        assert_eq!(
+            book.rates("openai-responses", "gpt-5"),
+            book.rates("openai", "gpt-5")
+        );
+        assert_eq!(
+            book.rates("vertex", "gemini-2.5-flash"),
+            book.rates("gemini", "gemini-2.5-flash")
+        );
+        assert_eq!(
+            book.rates("openrouter", "openai/gpt-4o-mini").map(|r| (
+                r.input,
+                r.output,
+                r.cache_read
+            )),
+            Some((0.10, 0.40, Some(0.05)))
+        );
+
+        // Explicit vertex/ override beats gemini/ alias override.
+        let json_flat = r#"{
+            "vertex/gemini-2.5-flash": { "input": 0.25, "output": 1.8, "cache_write": 0.3 },
+            "vllm/qwen3-32b": "0.12:0.35"
+        }"#;
+        let mut merged = book.clone();
+        let overlay = PriceBook::from_json_str(json_flat).expect("valid flat json");
+        merged.merge(&overlay);
+        assert_eq!(
+            merged.rates("vertex", "gemini-2.5-flash").map(|r| r.input),
+            Some(0.25)
+        );
+        assert_eq!(
+            merged.rates("gemini", "gemini-2.5-flash").map(|r| r.input),
+            Some(0.2)
+        );
+        assert_eq!(
+            merged
+                .rates("vllm", "qwen3-32b")
+                .map(|r| (r.input, r.output)),
+            Some((0.12, 0.35))
+        );
+
+        // Wrapped JSON and extensionless file sniffing (with BOM).
+        let wrapped_json = "\u{FEFF}{\"pricing\": {\"custom/model\": \"2:6\"}}";
+        let dir =
+            std::env::temp_dir().join(format!("llmrace-price-book-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("create temp price dir");
+        let extless = dir.join("prices");
+        std::fs::write(&extless, wrapped_json).expect("write extensionless price file");
+        let loaded = PriceBook::load_file(&extless).expect("sniff extensionless JSON");
+        assert_eq!(loaded.rates("custom", "model").map(|r| r.input), Some(2.0));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn price_book_rejects_duplicates_bounds_hostile_keys_and_redacts_secrets() {
+        let secret = "sk-test-SECRET-VALUE-99999";
+
+        // Exact JSON duplicate key.
+        assert!(
+            PriceBook::from_json_str(r#"{"openai/gpt-5": "1:2", "openai/gpt-5": "3:4"}"#).is_err()
+        );
+        // Case-insensitive duplicate in JSON and TOML.
+        assert!(
+            PriceBook::from_json_str(r#"{"OpenAI/gpt-5": "1:2", "openai/GPT-5": "3:4"}"#).is_err()
+        );
+        assert!(PriceBook::from_toml_str(
+            "\"OpenAI/gpt-5\" = \"1:2\"\n\"openai/gpt-5\" = \"3:4\"\n"
+        )
+        .is_err());
+        // Sibling key alongside [pricing] wrapper.
+        assert!(PriceBook::from_json_str(
+            r#"{"pricing": {"openai/gpt-5": "1:2"}, "other/model": "1:2"}"#
+        )
+        .is_err());
+        // Non-object root.
+        assert!(PriceBook::from_json_str(r#"["openai/gpt-5"]"#).is_err());
+
+        // Unknown fields, negative/NaN/Inf/overflow rates, missing slash, BiDi/control chars.
+        for bad_json in [
+            r#"{"openai/gpt-5": {"input": 1, "output": 2, "extra": 3}}"#,
+            r#"{"openai/gpt-5": {"input": -1, "output": 2}}"#,
+            r#"{"openai/gpt-5": {"input": 1000000.01, "output": 2}}"#,
+            r#"{"no-slash": "1:2"}"#,
+            r#"{"openai/bad\u202emodel": "1:2"}"#,
+            r#"{"openai/bad\u001bmodel": "1:2"}"#,
+            r#"{" openai/gpt-5": "1:2"}"#,
+            r#"{"openai/gpt-5 ": "1:2"}"#,
+            r#"{"-bad/model": "1:2"}"#,
+        ] {
+            assert!(
+                PriceBook::from_json_str(bad_json).is_err(),
+                "must reject {bad_json}"
+            );
+        }
+
+        // Rate boundary: exact MAX_RATE_PER_MILLION_USD is valid and -0.0 normalizes to +0.0.
+        let boundary =
+            PriceBook::from_toml_str("\"mock/max\" = { input = 1000000.0, output = -0.0 }\n")
+                .expect("boundary rate should parse");
+        let r = boundary.rates("mock", "max").expect("boundary rate");
+        assert_eq!(r.input, MAX_RATE_PER_MILLION_USD);
+        assert_eq!(r.output, 0.0);
+        assert!(r.output.is_sign_positive());
+        assert!(usage_cost_usd(
+            r,
+            UsageTokens {
+                prompt: u64::MAX as f64,
+                cache_read: 0.0,
+                cache_write: 0.0,
+                cache_write_1h: 0.0,
+                output: u64::MAX as f64,
+            }
+        )
+        .is_finite());
+
+        // Entry cap enforced (MAX_PRICE_ENTRIES + 1 rejected).
+        let mut many = String::from("{");
+        for i in 0..=MAX_PRICE_ENTRIES {
+            if i > 0 {
+                many.push(',');
+            }
+            many.push_str(&format!("\"m/k{i}\":\"0:0\""));
+        }
+        many.push('}');
+        let cap_err = PriceBook::from_json_str(&many).expect_err("entry cap must fail");
+        assert!(cap_err.to_string().contains("maximum"), "{cap_err}");
+
+        // Secret redaction: malformed TOML or wrong-type value must NEVER echo raw secret strings.
+        let bad_toml_with_secret = format!("OPENAI_API_KEY={secret}\n[broken\n");
+        let toml_err =
+            PriceBook::from_toml_str(&bad_toml_with_secret).expect_err("malformed toml must fail");
+        assert!(!toml_err.to_string().contains(secret), "{toml_err}");
+
+        let wrong_type_json =
+            format!(r#"{{"openai/gpt-5": {{"input": "{secret}", "output": 2}}}}"#);
+        let json_err =
+            PriceBook::from_json_str(&wrong_type_json).expect_err("wrong-type json rate must fail");
+        assert!(!json_err.to_string().contains(secret), "{json_err}");
+
+        let wrong_shorthand = format!(r#"{{"openai/gpt-5": "{secret}"}}"#);
+        let shorthand_err =
+            PriceBook::from_json_str(&wrong_shorthand).expect_err("malformed shorthand must fail");
+        assert!(
+            !shorthand_err.to_string().contains(secret),
+            "{shorthand_err}"
+        );
+
+        // format_usd guards non-finite, negative, and extreme values cleanly.
+        assert_eq!(format_usd(f64::NAN), "\u{2014}");
+        assert_eq!(format_usd(f64::INFINITY), "\u{2014}");
+        assert_eq!(format_usd(-1.0), "\u{2014}");
+        assert_eq!(format_usd(0.0), "0");
+        assert_eq!(format_usd(1e20), "$1.00e20");
     }
 }
