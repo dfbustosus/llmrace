@@ -341,6 +341,7 @@ struct JudgeJob {
 async fn judge_one(
     client: &reqwest::Client,
     judge: &JudgeConfig,
+    price_book: Option<&crate::cost::PriceBook>,
     prompt: &str,
     rubric: &str,
     answer: &str,
@@ -461,8 +462,8 @@ async fn judge_one(
         }
 
         let verdict = parse_judge_verdict(&raw)?;
-        let cost =
-            crate::cost::token_rates_for(None, &judge.spec.id, &judge.model).and_then(|rates| {
+        let cost = crate::cost::validated_token_rates_for(price_book, &judge.spec.id, &judge.model)
+            .and_then(|rates| {
                 let prompt_est = prompt_tokens
                     .map(|n| n as f64)
                     .unwrap_or_else(|| crate::cost::estimate_prompt_tokens(&user_prompt));
@@ -664,6 +665,10 @@ pub async fn grade_summaries(
     let sem = Arc::new(tokio::sync::Semaphore::new(
         judge.concurrency.clamp(1, MAX_JUDGE_CONCURRENCY),
     ));
+    let price_book: Option<Arc<crate::cost::PriceBook>> = summaries
+        .iter()
+        .find_map(|s| s.price_book.clone())
+        .map(Arc::new);
     let mut set = tokio::task::JoinSet::new();
     let mut task_meta: std::collections::HashMap<
         tokio::task::Id,
@@ -685,10 +690,19 @@ pub async fn grade_summaries(
         }
         let client = client.clone();
         let judge_cfg = judge.clone();
+        let pb = price_book.clone();
         let meta = (order, job.lane_idx, job.run_idx, job.req_idx);
         let handle = set.spawn(async move {
             let _permit = permit;
-            let res = judge_one(&client, &judge_cfg, &job.prompt, &job.rubric, &job.answer).await;
+            let res = judge_one(
+                &client,
+                &judge_cfg,
+                pb.as_deref(),
+                &job.prompt,
+                &job.rubric,
+                &job.answer,
+            )
+            .await;
             (order, job.lane_idx, job.run_idx, job.req_idx, res)
         });
         task_meta.insert(handle.id(), meta);
