@@ -185,6 +185,22 @@ fuzz_target!(|data: &[u8]| {
                 .expect("provider key from cfg.providers must exist");
             assert_redacted_debug(&spec);
         }
+        let book = cfg
+            .price_book()
+            .expect("validated cfg.pricing must build a PriceBook");
+        assert!(book.len() <= llmrace::cost::MAX_PRICE_ENTRIES);
+    }
+
+    if let Ok(book) = llmrace::cost::PriceBook::from_toml_str(text) {
+        assert!(book.len() <= llmrace::cost::MAX_PRICE_ENTRIES);
+    }
+    if let Ok(book) = llmrace::cost::PriceBook::from_json_str(text) {
+        assert!(book.len() <= llmrace::cost::MAX_PRICE_ENTRIES);
+    }
+    if let Ok(over) = llmrace::cost::parse_price_override(text) {
+        over.rates
+            .validate()
+            .expect("parsed price override must pass TokenRates::validate");
     }
 
     let _ = llmrace::suite::parse(text);
