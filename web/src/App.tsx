@@ -24,6 +24,7 @@ import { buildCliCommand, buildGitHubActionYaml, downloadBlob } from './lib/expo
 import { DEFAULT_WEIGHTS, sanitizeReport } from './lib/scoring';
 import { buildShareUrl, decodeShareHash } from './lib/share';
 import {
+  buildCompletedLiveLanes,
   isScenarioId,
   runScenarioSimulation,
   SHOWCASE_HISTORY,
@@ -179,23 +180,31 @@ export function App() {
   const [preset, setPreset] = useState<string>(initialScenario.presetId);
   const [prompt, setPrompt] = useState<string>(FALLBACK_META.default_prompt);
 
+  const initialReport = initialShared
+    ? initialShared.report
+    : isStandalone
+      ? initialScenario.report
+      : null;
+
   const [isRunning, setIsRunning] = useState(false);
-  const [livePhase, setLivePhase] = useState('running');
-  const [liveLanes, setLiveLanes] = useState<LaneLiveState[]>([]);
-  const [isShowcaseLive, setIsShowcaseLive] = useState(false);
+  const [livePhase, setLivePhase] = useState(initialReport ? 'complete' : 'running');
+  const [liveLanes, setLiveLanes] = useState<LaneLiveState[]>(() =>
+    initialReport
+      ? buildCompletedLiveLanes(initialReport, { includeSparklines: !initialShared })
+      : [],
+  );
+  const [isShowcaseLive, setIsShowcaseLive] = useState(Boolean(isStandalone && !initialShared));
 
   const [liveRaceId, setLiveRaceId] = useState<string | null>(null);
-  const [report, setReport] = useState<RaceReport | null>(
-    initialShared ? initialShared.report : isStandalone ? initialScenario.report : null,
-  );
+  const [report, setReport] = useState<RaceReport | null>(initialReport);
   const [previews, setPreviews] = useState<LanePreviews[]>(
     initialShared ? [] : isStandalone ? initialScenario.previews : [],
   );
   const [sourceLabel, setSourceLabel] = useState<string | null>(
     initialShared
-      ? 'Shared Interactive Snapshot'
+      ? 'Shared Snapshot'
       : isStandalone
-        ? `Simulated: ${initialScenario.title}`
+        ? `Reference Preset · ${initialScenario.title}`
         : null,
   );
   const [sharedHardwareTag, setSharedHardwareTag] = useState<string>(
@@ -331,11 +340,22 @@ export function App() {
 
   const handleRunShowcase = useCallback(
     (requestedId?: ShowcaseScenarioId) => {
+      if (stopSimRef.current) {
+        stopSimRef.current();
+        stopSimRef.current = null;
+      }
       const targetId = requestedId ?? scenarioId;
       const scenario = SHOWCASE_SCENARIOS[targetId];
       setScenarioId(targetId);
       setSharedHardwareTag('');
       setPreset(scenario.presetId);
+      setLanes(
+        scenario.report.providers.map((p, idx) => ({
+          id: `sc-${scenario.id}-${p.provider}-${idx}`,
+          provider: p.provider,
+          model: p.model,
+        })),
+      );
       setError(null);
       setActiveTab('workbench');
       setIsRunning(true);
@@ -352,11 +372,12 @@ export function App() {
           stopSimRef.current = null;
           setIsRunning(false);
           setLivePhase('complete');
+          setLiveLanes(buildCompletedLiveLanes(env.report));
           setLiveRaceId(null);
           setReport(env.report);
           setPreviews(env.previews);
-          setSourceLabel(`Simulated: ${scenario.title}`);
-          showToast('Showcase complete — drag weight sliders or open Share Card');
+          setSourceLabel(`Reference Preset · ${scenario.title}`);
+          showToast('Telemetry complete — drag weight sliders or open Share Card');
         },
       );
     },
@@ -378,11 +399,13 @@ export function App() {
             model: p.model,
           })),
         );
-        setLiveLanes([]);
+        setIsShowcaseLive(true);
+        setLivePhase('complete');
+        setLiveLanes(buildCompletedLiveLanes(sc.report));
         setLiveRaceId(null);
         setReport(sc.report);
         setPreviews(sc.previews);
-        setSourceLabel(`Simulated: ${sc.title}`);
+        setSourceLabel(`Reference Preset · ${sc.title}`);
         setActiveTab('workbench');
       }
     },
@@ -497,6 +520,12 @@ export function App() {
     async (file: File) => {
       try {
         const parsed = await parseReportFile(file);
+        if (stopSimRef.current) {
+          stopSimRef.current();
+          stopSimRef.current = null;
+        }
+        setIsRunning(false);
+        setIsShowcaseLive(false);
         setLiveRaceId(null);
         setSharedHardwareTag('');
         setLiveLanes([]);
@@ -648,7 +677,12 @@ export function App() {
 
           <div className="flex-1 min-w-0 flex flex-col gap-4">
             {liveLanes.length > 0 && (
-              <LiveTrack lanes={liveLanes} phase={livePhase} isShowcase={isShowcaseLive} />
+              <LiveTrack
+                lanes={liveLanes}
+                phase={livePhase}
+                isShowcase={isShowcaseLive}
+                statusLabel={sourceLabel === 'Shared Snapshot' ? 'Snapshot Summary' : undefined}
+              />
             )}
 
             {!report && liveLanes.length === 0 && (
