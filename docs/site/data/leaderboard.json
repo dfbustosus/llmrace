@@ -1,0 +1,254 @@
+{
+  "schema_version": 1,
+  "updated": "2026-12-19",
+  "benchmarks": [
+    {
+      "id": "measured-openrouter-short-answer",
+      "title": "Frontier Cloud Models — OpenRouter vs Direct OpenAI",
+      "category": "cloud",
+      "category_label": "Measured Live Run",
+      "provenance": "measured",
+      "date": "2026-11-24",
+      "hardware_tag": "Direct API + OpenRouter",
+      "preset": "demo-local.jsonl",
+      "runs": 3,
+      "welch_p": 0.003,
+      "significant": true,
+      "verdict": "Welch t-test: Δ +302 ms, statistically significant (p = 0.003) — cost spans 11× while every lane passes 3/3.",
+      "cli_command": "llmrace openai=gpt-4o-mini openrouter=anthropic/claude-haiku-4.5 openrouter=deepseek/deepseek-chat-v3.1 openrouter=meta-llama/llama-3.3-70b-instruct --workload examples/workloads/demo-local.jsonl -n 3 --warmup 1 --winner --card",
+      "studio_href": "/llmrace/studio/#share=v1.eyJ2IjoxLCJyIjozLCJtdCI6MTI4LCJ0YWciOiJEaXJlY3QgQVBJICsgT3BlblJvdXRlciIsInZvbCI6MTAwMDAwMCwidyI6eyJ0dGZiIjozMCwidHBzIjo0MCwicDk1IjozMCwidGFzayI6NDAsImNvc3QiOjAsImNvc3RfcGVyX3Bhc3MiOjB9LCJ2ZXJkIjoiTWVhc3VyZWQgMjAyNi0xMS0yNCBvbiBkZW1vLWxvY2FsLmpzb25sOiBjbGF1ZGUtaGFpa3UtNC41IGxlYWRzIGdvb2RwdXQ7IFdlbGNoIHQtdGVzdCDOlCArMzAyIG1zIChwID0gMC4wMDMpOyBhbGwgbGFuZXMgMy8zIHBhc3NlZC4iLCJzaWciOnsiYSI6Im9wZW5yb3V0ZXIvYW50aHJvcGljL2NsYXVkZS1oYWlrdS00LjUiLCJiIjoib3BlbnJvdXRlci9tZXRhLWxsYW1hL2xsYW1hLTMuMy03MGItaW5zdHJ1Y3QiLCJkZWx0YV9tcyI6MzAyLCJwX3ZhbHVlIjowLjAwMywic2lnbmlmaWNhbnQiOnRydWV9LCJsYW5lcyI6W3sicHJvdmlkZXIiOiJvcGVucm91dGVyIiwibW9kZWwiOiJhbnRocm9waWMvY2xhdWRlLWhhaWt1LTQuNSIsInN1Y2Nlc3NmdWwiOnRydWUsImNvbmN1cnJlbmN5IjoxLCJtZWFuX3RvdGFsX21zIjo3NDUsInA1MF90b3RhbF9tcyI6NzQwLCJwOTVfdG90YWxfbXMiOjc4NCwibWVhbl90dGZiX21zIjo3MTksIm1lYW5fdG9rZW5zX3Blcl9zZWMiOjExMDMsImdvb2RwdXRfdG9rZW5zX3Blcl9zZWMiOjExMDMsImNvc3RfcGVyX3J1bl91c2QiOjAuMDAwMDY3LCJjb3N0X3Blcl9wYXNzX3VzZCI6MC4wMDAwNjcsInRhc2tfcGFzc19yYXRlIjoxLCJmYWlsdXJlX3JhdGUiOjAsInRhc2tfcGFzcyI6WzMsM119LHsicHJvdmlkZXIiOiJvcGVucm91dGVyIiwibW9kZWwiOiJtZXRhLWxsYW1hL2xsYW1hLTMuMy03MGItaW5zdHJ1Y3QiLCJzdWNjZXNzZnVsIjp0cnVlLCJjb25jdXJyZW5jeSI6MSwibWVhbl90b3RhbF9tcyI6NDQzLCJwNTBfdG90YWxfbXMiOjQzOCwicDk1X3RvdGFsX21zIjo0NjUsIm1lYW5fdHRmYl9tcyI6MzUxLCJtZWFuX3Rva2Vuc19wZXJfc2VjIjo4NS40LCJnb29kcHV0X3Rva2Vuc19wZXJfc2VjIjo4NS40LCJjb3N0X3Blcl9ydW5fdXNkIjowLjAwMDAyMSwiY29zdF9wZXJfcGFzc191c2QiOjAuMDAwMDIxLCJ0YXNrX3Bhc3NfcmF0ZSI6MSwiZmFpbHVyZV9yYXRlIjowLCJ0YXNrX3Bhc3MiOlszLDNdfSx7InByb3ZpZGVyIjoib3BlbnJvdXRlciIsIm1vZGVsIjoiZGVlcHNlZWsvZGVlcHNlZWstY2hhdC12My4xIiwic3VjY2Vzc2Z1bCI6dHJ1ZSwiY29uY3VycmVuY3kiOjEsIm1lYW5fdG90YWxfbXMiOjU2MCwicDUwX3RvdGFsX21zIjo1NDUsInA5NV90b3RhbF9tcyI6NjI4LCJtZWFuX3R0ZmJfbXMiOjQ0MywibWVhbl90b2tlbnNfcGVyX3NlYyI6ODIuNiwiZ29vZHB1dF90b2tlbnNfcGVyX3NlYyI6ODIuNiwiY29zdF9wZXJfcnVuX3VzZCI6MC4wMDAwMSwiY29zdF9wZXJfcGFzc191c2QiOjAuMDAwMDEsInRhc2tfcGFzc19yYXRlIjoxLCJmYWlsdXJlX3JhdGUiOjAsInRhc2tfcGFzcyI6WzMsM119LHsicHJvdmlkZXIiOiJvcGVuYWkiLCJtb2RlbCI6ImdwdC00by1taW5pIiwic3VjY2Vzc2Z1bCI6dHJ1ZSwiY29uY3VycmVuY3kiOjEsIm1lYW5fdG90YWxfbXMiOjczNSwicDUwX3RvdGFsX21zIjo3MjAsInA5NV90b3RhbF9tcyI6Nzk2LCJtZWFuX3R0ZmJfbXMiOjU3NywibWVhbl90b2tlbnNfcGVyX3NlYyI6MTkuNywiZ29vZHB1dF90b2tlbnNfcGVyX3NlYyI6MTkuNywiY29zdF9wZXJfcnVuX3VzZCI6MC4wMDAwMDYsImNvc3RfcGVyX3Bhc3NfdXNkIjowLjAwMDAwNiwidGFza19wYXNzX3JhdGUiOjEsImZhaWx1cmVfcmF0ZSI6MCwidGFza19wYXNzIjpbMywzXX1dfQ",
+      "lanes": [
+        {
+          "provider": "openrouter",
+          "model": "anthropic/claude-haiku-4.5",
+          "goodput_tps": 1103.0,
+          "ttfb_ms": 719,
+          "p95_ms": 784,
+          "pass_text": "3/3",
+          "pass_rate": 1.0,
+          "cost_per_pass_usd": 0.000067,
+          "podium": 72.9
+        },
+        {
+          "provider": "openrouter",
+          "model": "meta-llama/llama-3.3-70b-instruct",
+          "goodput_tps": 85.4,
+          "ttfb_ms": 351,
+          "p95_ms": 465,
+          "pass_text": "3/3",
+          "pass_rate": 1.0,
+          "cost_per_pass_usd": 0.000021,
+          "podium": 22.7
+        },
+        {
+          "provider": "openrouter",
+          "model": "deepseek/deepseek-chat-v3.1",
+          "goodput_tps": 82.6,
+          "ttfb_ms": 443,
+          "p95_ms": 628,
+          "pass_text": "3/3",
+          "pass_rate": 1.0,
+          "cost_per_pass_usd": 0.000010,
+          "podium": 21.4
+        },
+        {
+          "provider": "openai",
+          "model": "gpt-4o-mini",
+          "goodput_tps": 19.7,
+          "ttfb_ms": 577,
+          "p95_ms": 796,
+          "pass_text": "3/3",
+          "pass_rate": 1.0,
+          "cost_per_pass_usd": 0.000006,
+          "podium": 5.9
+        }
+      ]
+    },
+    {
+      "id": "reference-cloud-coding",
+      "title": "Cloud Frontier Coding — Goodput, TTFT & $/pass",
+      "category": "cloud",
+      "category_label": "Cloud Coding",
+      "provenance": "reference",
+      "date": "2026-12-12",
+      "hardware_tag": "us-east-1 · preset:coding",
+      "preset": "coding",
+      "runs": 4,
+      "welch_p": 0.002,
+      "significant": true,
+      "verdict": "groq leads on goodput — 274.6 tok/s, 138 ms TTFT, 4/4 passed — 2.1× faster than anthropic in mean latency (p = 0.002).",
+      "cli_command": "llmrace groq=llama-3.3-70b-versatile anthropic=claude-haiku-4-5 openai=gpt-4.1-mini deepseek=deepseek-reasoner --preset coding -n 4 --warmup 1 --winner --card --monthly-requests 1m",
+      "studio_href": "/llmrace/studio/#scenario=coding",
+      "lanes": [
+        {
+          "provider": "groq",
+          "model": "llama-3.3-70b-versatile",
+          "goodput_tps": 274.6,
+          "ttfb_ms": 138,
+          "p95_ms": 368,
+          "pass_text": "4/4",
+          "pass_rate": 1.0,
+          "cost_per_pass_usd": 0.000084,
+          "podium": 100.0
+        },
+        {
+          "provider": "anthropic",
+          "model": "claude-haiku-4-5",
+          "goodput_tps": 148.2,
+          "ttfb_ms": 342,
+          "p95_ms": 742,
+          "pass_text": "4/4",
+          "pass_rate": 1.0,
+          "cost_per_pass_usd": 0.000245,
+          "podium": 56.2
+        },
+        {
+          "provider": "openai",
+          "model": "gpt-4.1-mini",
+          "goodput_tps": 109.4,
+          "ttfb_ms": 288,
+          "p95_ms": 882,
+          "pass_text": "4/4",
+          "pass_rate": 1.0,
+          "cost_per_pass_usd": 0.000112,
+          "podium": 50.9
+        },
+        {
+          "provider": "deepseek",
+          "model": "deepseek-reasoner",
+          "goodput_tps": 76.4,
+          "ttfb_ms": 486,
+          "p95_ms": 1740,
+          "pass_text": "3/4",
+          "pass_rate": 0.75,
+          "cost_per_pass_usd": 0.000056,
+          "podium": 31.5
+        }
+      ]
+    },
+    {
+      "id": "reference-reasoning-split",
+      "title": "Reasoning Models — Hidden Thinking Tokens vs Visible Decode",
+      "category": "reasoning",
+      "category_label": "Reasoning Split",
+      "provenance": "reference",
+      "date": "2026-12-12",
+      "hardware_tag": "us-east-1 · preset:reasoning",
+      "preset": "reasoning",
+      "runs": 4,
+      "welch_p": 0.004,
+      "significant": true,
+      "verdict": "gemini leads on goodput — 146.8 tok/s, 642 ms thinking est., 4/4 passed — 2.1× faster than anthropic (p = 0.004).",
+      "cli_command": "llmrace gemini=gemini-2.5-flash openai=o3-mini anthropic=claude-sonnet-4 deepseek=deepseek-reasoner --preset reasoning -n 4 --warmup 1 --winner --card",
+      "studio_href": "/llmrace/studio/#scenario=reasoning",
+      "lanes": [
+        {
+          "provider": "gemini",
+          "model": "gemini-2.5-flash",
+          "goodput_tps": 146.8,
+          "ttfb_ms": 294,
+          "p95_ms": 1340,
+          "pass_text": "4/4",
+          "pass_rate": 1.0,
+          "cost_per_pass_usd": 0.000180,
+          "podium": 100.0
+        },
+        {
+          "provider": "openai",
+          "model": "o3-mini",
+          "goodput_tps": 112.4,
+          "ttfb_ms": 412,
+          "p95_ms": 2210,
+          "pass_text": "4/4",
+          "pass_rate": 1.0,
+          "cost_per_pass_usd": 0.001420,
+          "podium": 76.2
+        },
+        {
+          "provider": "anthropic",
+          "model": "claude-sonnet-4",
+          "goodput_tps": 84.6,
+          "ttfb_ms": 520,
+          "p95_ms": 2790,
+          "pass_text": "4/4",
+          "pass_rate": 1.0,
+          "cost_per_pass_usd": 0.003850,
+          "podium": 62.2
+        },
+        {
+          "provider": "deepseek",
+          "model": "deepseek-reasoner",
+          "goodput_tps": 61.2,
+          "ttfb_ms": 684,
+          "p95_ms": 3780,
+          "pass_text": "3/4",
+          "pass_rate": 0.75,
+          "cost_per_pass_usd": 0.000693,
+          "podium": 46.1
+        }
+      ]
+    },
+    {
+      "id": "reference-local-apple-silicon",
+      "title": "Local Apple Silicon Shootout — MLX vs llama.cpp vs Ollama vs LM Studio",
+      "category": "local",
+      "category_label": "Local Hardware",
+      "provenance": "reference",
+      "date": "2026-12-12",
+      "hardware_tag": "Apple M4 Max · 64GB Unified",
+      "preset": "coding",
+      "runs": 5,
+      "welch_p": 0.001,
+      "significant": true,
+      "verdict": "mlx leads local inference — 68.4 tok/s, 84 ms TTFT, 4/4 passed ($0.00 local) — 1.37× faster than ollama (p = 0.001).",
+      "cli_command": "llmrace --local --preset coding -n 5 --warmup 1 --winner --card",
+      "studio_href": "/llmrace/studio/#scenario=local-apple-silicon",
+      "lanes": [
+        {
+          "provider": "mlx",
+          "model": "Qwen2.5-Coder-32B-Instruct-4bit",
+          "goodput_tps": 68.4,
+          "ttfb_ms": 84,
+          "p95_ms": 658,
+          "pass_text": "4/4",
+          "pass_rate": 1.0,
+          "cost_per_pass_usd": 0.0,
+          "podium": 100.0
+        },
+        {
+          "provider": "llamacpp",
+          "model": "Qwen2.5-Coder-32B-Q4_K_M",
+          "goodput_tps": 54.2,
+          "ttfb_ms": 118,
+          "p95_ms": 824,
+          "pass_text": "4/4",
+          "pass_rate": 1.0,
+          "cost_per_pass_usd": 0.0,
+          "podium": 82.3
+        },
+        {
+          "provider": "ollama",
+          "model": "qwen2.5-coder:32b",
+          "goodput_tps": 49.8,
+          "ttfb_ms": 146,
+          "p95_ms": 912,
+          "pass_text": "4/4",
+          "pass_rate": 1.0,
+          "cost_per_pass_usd": 0.0,
+          "podium": 74.2
+        },
+        {
+          "provider": "lmstudio",
+          "model": "qwen2.5-coder-32b-instruct",
+          "goodput_tps": 46.1,
+          "ttfb_ms": 168,
+          "p95_ms": 992,
+          "pass_text": "4/4",
+          "pass_rate": 1.0,
+          "cost_per_pass_usd": 0.0,
+          "podium": 68.4
+        }
+      ]
+    }
+  ]
+}
