@@ -268,6 +268,7 @@ pub(crate) struct Cli {
             "list",
             "list_presets",
             "init",
+            "init_ci",
             "man",
             "version_json",
             "alert_test",
@@ -562,13 +563,13 @@ pub(crate) struct Cli {
     #[arg(help_heading = "Modes", long)]
     list_presets: bool,
 
-    /// Import a Promptfoo (YAML/JSON), OpenAI Evals (JSONL), or HuggingFace
-    /// (JSONL) dataset into an `llmrace` JSONL workload (`--out -` for stdout).
+    /// Import a Promptfoo (YAML/JSON), OpenAI Evals (JSONL), HuggingFace
+    /// (JSONL), or CSV dataset into an `llmrace` JSONL workload (`--out -` for stdout).
     #[arg(help_heading = "Modes", long, value_name = "FILE")]
     import_workload: Option<String>,
 
     /// Source format for `--import-workload`: `auto` (default), `promptfoo`,
-    /// `openai-evals`, or `huggingface`.
+    /// `openai-evals`, `huggingface`, or `csv`.
     #[arg(
         help_heading = "Modes",
         long,
@@ -593,6 +594,12 @@ pub(crate) struct Cli {
     /// Create a starter llmrace.toml with example profiles and exit.
     #[arg(help_heading = "Modes", long)]
     init: bool,
+
+    /// Create a ready-to-commit `.github/workflows/llmrace-gate.yml` CI gate
+    /// workflow tailored to detected provider env vars (or offline `mock`
+    /// fallback) and exit.
+    #[arg(help_heading = "Modes", long, conflicts_with = "init")]
+    init_ci: bool,
 
     /// Override pricing: provider/model=input:output[:cached[:write[:write_1h]]] (USD per million tokens). Repeatable.
     #[arg(help_heading = "Prompt shaping", long = "price")]
@@ -811,6 +818,9 @@ async fn dispatch(
 
     if cli.init {
         return modes::init().map(|_| 0);
+    }
+    if cli.init_ci {
+        return modes::init_ci().map(|_| 0);
     }
     if cli.mcp {
         return mcp::serve().await.map(|_| 0);

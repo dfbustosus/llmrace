@@ -1,0 +1,46 @@
+name: Verify Leaderboard Submission
+
+on:
+  issues:
+    types: [opened, edited, labeled]
+
+permissions:
+  contents: read
+  issues: write
+
+concurrency:
+  group: leaderboard-verify-${{ github.event.issue.number }}
+  cancel-in-progress: true
+
+jobs:
+  verify:
+    if: contains(github.event.issue.labels.*.name, 'leaderboard-submission')
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.13"
+      - name: Validate report and render sticky verification comment
+        run: |
+          set +e
+          python3 scripts/verify_leaderboard_submission.py --from-github-event --markdown > comment.md
+          set -e
+          test -s comment.md
+      - name: Upsert sticky verification comment
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          ISSUE_NUMBER: ${{ github.event.issue.number }}
+          REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          existing_id="$(gh api "repos/${REPO}/issues/${ISSUE_NUMBER}/comments" --paginate \
+            --jq '.[] | select(.body | contains("<!-- llmrace-leaderboard-verify -->")) | .id' | head -n1)"
+          if [ -n "$existing_id" ]; then
+            gh api --method PATCH "repos/${REPO}/issues/comments/${existing_id}" -F "body=@comment.md" > /dev/null
+          else
+            gh issue comment "$ISSUE_NUMBER" --body-file comment.md
+          fi

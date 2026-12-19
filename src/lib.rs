@@ -13,7 +13,7 @@
 //! - [`error`]: typed error surface of the `llmrace` library
 //! - [`gates`]: TTFB quality gates over race results
 //! - [`history`]: persistent run history and trend analysis
-//! - [`import`]: importers converting Promptfoo, OpenAI Evals, and HuggingFace datasets to workloads
+//! - [`import`]: importers converting Promptfoo, OpenAI Evals, HuggingFace, and CSV datasets to workloads
 //! - [`judge`]: LLM-as-judge rubric grading engine
 //! - [`merge`]: cross-region merging of distributed probe reports
 //! - [`notify`]: alert webhooks and desktop notifications

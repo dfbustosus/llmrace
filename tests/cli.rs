@@ -245,6 +245,107 @@ fn init_creates_config_and_fails_on_existing() {
 }
 
 #[test]
+fn init_ci_creates_github_workflow_and_fails_on_existing() {
+    let dir = unique_temp_dir("init-ci");
+
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_llmrace"));
+    cmd.arg("--init-ci").current_dir(&dir);
+    for spec in llmrace::provider::ProviderSpec::registry() {
+        if let Some(env_name) = &spec.api_key_env {
+            cmd.env_remove(env_name.as_ref());
+        }
+    }
+    let out = cmd.output().unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let wf_path = dir.join(".github/workflows/llmrace-gate.yml");
+    assert!(wf_path.exists());
+    let yaml = std::fs::read_to_string(&wf_path).unwrap();
+    assert!(yaml.contains("dfbustosus/llmrace-action@v1"), "{yaml}");
+    assert!(
+        yaml.contains("providers: \"mock=mock-fast mock=mock-steady\""),
+        "{yaml}"
+    );
+    assert!(yaml.contains("pull-requests: write"), "{yaml}");
+
+    // Second call refuses to overwrite existing workflow.
+    let dup = Command::new(env!("CARGO_BIN_EXE_llmrace"))
+        .arg("--init-ci")
+        .current_dir(&dir)
+        .output()
+        .unwrap();
+    assert!(!dup.status.success());
+    assert!(String::from_utf8_lossy(&dup.stderr).contains("already exists"));
+
+    // With a cloud API key set, emits secret reference (never raw key value).
+    let dir_key = unique_temp_dir("init-ci-key");
+    let mut cmd_key = Command::new(env!("CARGO_BIN_EXE_llmrace"));
+    cmd_key.arg("--init-ci").current_dir(&dir_key);
+    for spec in llmrace::provider::ProviderSpec::registry() {
+        if let Some(env_name) = &spec.api_key_env {
+            cmd_key.env_remove(env_name.as_ref());
+        }
+    }
+    cmd_key.env("OPENAI_API_KEY", "sk-test-never-write-this");
+    let out_key = cmd_key.output().unwrap();
+    assert!(
+        out_key.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out_key.stderr)
+    );
+    let yaml_key =
+        std::fs::read_to_string(dir_key.join(".github/workflows/llmrace-gate.yml")).unwrap();
+    assert!(yaml_key.contains("providers: \"openai\""), "{yaml_key}");
+    assert!(
+        yaml_key.contains("OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}"),
+        "{yaml_key}"
+    );
+    assert!(!yaml_key.contains("sk-test-never-write-this"), "{yaml_key}");
+
+    let _ = std::fs::remove_dir_all(&dir);
+    let _ = std::fs::remove_dir_all(&dir_key);
+}
+
+#[test]
+fn import_workload_csv_cli_converts_to_valid_jsonl() {
+    let dir = unique_temp_dir("import-csv");
+    let csv_path = dir.join("evals.csv");
+    let out_path = dir.join("workload.jsonl");
+    std::fs::write(
+        &csv_path,
+        "id,prompt,expect,match\nmath,What is 2+2?,4,exact\ncode,\"Say, hello\",hello,contains\n",
+    )
+    .unwrap();
+
+    let out = Command::new(env!("CARGO_BIN_EXE_llmrace"))
+        .args(["--import-workload"])
+        .arg(&csv_path)
+        .args(["--out"])
+        .arg(&out_path)
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "stderr={}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let jsonl = std::fs::read_to_string(&out_path).unwrap();
+    let parsed = llmrace::workload::parse(&jsonl).unwrap();
+    assert_eq!(parsed.len(), 2);
+    assert_eq!(parsed[0].id, "math");
+    assert_eq!(parsed[1].prompt, "Say, hello");
+    assert_eq!(
+        parsed[1].expect_match,
+        llmrace::workload::ExpectMatch::Contains
+    );
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn quiet_mode_suppresses_output() {
     let dir = unique_temp_dir("quiet");
     let out_path = dir.join("quiet.md");

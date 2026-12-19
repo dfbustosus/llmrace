@@ -1,5 +1,5 @@
-//! Standalone informational modes: `--init`, `--doctor`, `--list`,
-//! `--models`, `--version-json`, `--alert-test`, `--recommend`,
+//! Standalone informational modes: `--init`, `--init-ci`, `--doctor`,
+//! `--list`, `--models`, `--version-json`, `--alert-test`, `--recommend`,
 //! `--dashboard`, `--trend`, `--compare`, `--merge`, `--completions`,
 //! `--man`, `--suite`. Each handler declares only the inputs it needs,
 //! so mode logic stays decoupled from the full CLI surface.
@@ -9,13 +9,125 @@ use anyhow::{Context, Result};
 /// `llmrace --init`
 pub(crate) fn init() -> Result<()> {
     let path = std::path::Path::new("llmrace.toml");
-    if path.exists() {
+    if path.symlink_metadata().is_ok() {
         anyhow::bail!("llmrace.toml already exists — edit it or remove it first");
     }
     crate::run::reports::write_atomic(path, include_str!("../examples/llmrace.toml").as_bytes())
         .with_context(|| "writing llmrace.toml")?;
     println!("Created llmrace.toml with example profiles (fast, overnight, saturation, repro, ci)");
     println!("Edit it, then run: llmrace --profile fast");
+    Ok(())
+}
+
+/// Renders a ready-to-commit GitHub Actions CI workflow wired to
+/// `dfbustosus/llmrace-action@v1` with least-privilege permissions,
+/// concurrency deduplication, timeout bounds, and sticky PR comments.
+/// Uses only `${{ secrets.<ENV> }}` references — never reads or embeds
+/// secret values.
+pub(crate) fn render_ci_workflow(detected_providers: &[(&str, &str)]) -> String {
+    let mut out = String::from(
+        "name: LLM Quality & Latency Gate\n\
+\n\
+on:\n\
+  pull_request:\n\
+  workflow_dispatch:\n\
+\n\
+permissions:\n\
+  contents: read\n\
+  pull-requests: write\n\
+\n\
+concurrency:\n\
+  group: llmrace-${{ github.workflow }}-${{ github.ref }}\n\
+  cancel-in-progress: true\n\
+\n\
+jobs:\n\
+  llmrace:\n\
+    runs-on: ubuntu-latest\n\
+    timeout-minutes: 15\n\
+    steps:\n\
+      - uses: actions/checkout@v4\n\
+        with:\n\
+          persist-credentials: false\n\
+      - uses: dfbustosus/llmrace-action@v1\n",
+    );
+
+    if detected_providers.is_empty() {
+        out.push_str(
+            "        # Add repository secrets and replace `mock` below when ready:\n\
+        # env:\n\
+        #   OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}\n\
+        #   GROQ_API_KEY: ${{ secrets.GROQ_API_KEY }}\n\
+        with:\n\
+          providers: \"mock=mock-fast mock=mock-steady\"\n\
+          args: \"--preset coding -n 3 --warmup 0 --slo max_ttfb_p95_ms=1500,max_error_rate=0.05 --winner --card\"\n\
+          post-comment: \"true\"\n",
+        );
+    } else {
+        out.push_str("        env:\n");
+        let mut seen_envs = std::collections::BTreeSet::new();
+        for (_, env_var) in detected_providers {
+            if seen_envs.insert(*env_var) {
+                out.push_str(&format!(
+                    "          {env_var}: ${{{{ secrets.{env_var} }}}}\n"
+                ));
+            }
+        }
+        let prov_list = detected_providers
+            .iter()
+            .map(|(id, _)| *id)
+            .collect::<Vec<_>>()
+            .join(" ");
+        out.push_str(&format!(
+            "        with:\n\
+          providers: \"{prov_list}\"\n\
+          args: \"--preset coding -n 5 --warmup 1 --slo max_ttfb_p95_ms=1500,max_error_rate=0.05 --winner --card\"\n\
+          post-comment: \"true\"\n"
+        ));
+    }
+    out
+}
+
+/// `llmrace --init-ci`
+pub(crate) fn init_ci() -> Result<()> {
+    let path = std::path::Path::new(".github/workflows/llmrace-gate.yml");
+    if path.symlink_metadata().is_ok() {
+        anyhow::bail!(
+            ".github/workflows/llmrace-gate.yml already exists — edit it or remove it first"
+        );
+    }
+    let registry = llmrace::provider::ProviderSpec::registry();
+    let detected: Vec<(&str, &str)> = registry
+        .iter()
+        .filter(|spec| !spec.opt_in && !spec.experimental)
+        .filter_map(|spec| {
+            let env = spec.api_key_env.as_deref()?;
+            std::env::var_os(env)
+                .filter(|v| !v.is_empty())
+                .map(|_| (spec.id.as_ref(), env))
+        })
+        .take(4)
+        .collect();
+
+    let yaml = render_ci_workflow(&detected);
+    crate::run::reports::write_atomic(path, yaml.as_bytes())
+        .with_context(|| "writing .github/workflows/llmrace-gate.yml")?;
+
+    if detected.is_empty() {
+        println!(
+            "Created .github/workflows/llmrace-gate.yml (using offline mock lanes — add API key secrets when ready)"
+        );
+    } else {
+        let names = detected
+            .iter()
+            .map(|(id, _)| *id)
+            .collect::<Vec<_>>()
+            .join(", ");
+        let unique_secrets: std::collections::BTreeSet<&str> =
+            detected.iter().map(|(_, env)| *env).collect();
+        let secrets = unique_secrets.into_iter().collect::<Vec<_>>().join(", ");
+        println!("Created .github/workflows/llmrace-gate.yml for detected providers: {names}");
+        println!("Configure GitHub Actions secret(s) before opening a PR: {secrets}");
+    }
     Ok(())
 }
 
@@ -148,11 +260,11 @@ pub(crate) fn list_presets(json: bool) -> Result<()> {
     Ok(())
 }
 
-/// `llmrace --import-workload <file> [--import-format auto|promptfoo|openai-evals|huggingface] [--out file.jsonl|-]`
+/// `llmrace --import-workload <file> [--import-format auto|promptfoo|openai-evals|huggingface|csv] [--out file.jsonl|-]`
 pub(crate) fn import_workload(path: &str, format: &str, out: &str) -> Result<()> {
     let fmt = llmrace::import::ImportFormat::parse(format).ok_or_else(|| {
         anyhow::anyhow!(
-            "invalid --import-format '{format}' (expected auto, promptfoo, openai-evals, or huggingface)"
+            "invalid --import-format '{format}' (expected auto, promptfoo, openai-evals, huggingface, or csv)"
         )
     })?;
     let prompts = llmrace::import::import_file(std::path::Path::new(path), fmt)
@@ -979,5 +1091,28 @@ mod tests {
         assert_eq!(code_pass, 0);
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn render_ci_workflow_dedups_secrets_and_includes_hardening() {
+        let mock_yaml = super::render_ci_workflow(&[]);
+        assert!(mock_yaml.contains("timeout-minutes: 15"));
+        assert!(mock_yaml.contains("persist-credentials: false"));
+        assert!(mock_yaml.contains("cancel-in-progress: true"));
+        assert!(mock_yaml.contains("providers: \"mock=mock-fast mock=mock-steady\""));
+
+        let cloud_yaml = super::render_ci_workflow(&[
+            ("openai", "OPENAI_API_KEY"),
+            ("openai-responses", "OPENAI_API_KEY"),
+            ("groq", "GROQ_API_KEY"),
+        ]);
+        assert_eq!(
+            cloud_yaml
+                .matches("OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}")
+                .count(),
+            1
+        );
+        assert!(cloud_yaml.contains("GROQ_API_KEY: ${{ secrets.GROQ_API_KEY }}"));
+        assert!(cloud_yaml.contains("providers: \"openai openai-responses groq\""));
     }
 }
