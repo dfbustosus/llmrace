@@ -1,9 +1,10 @@
 //! External evaluation workload importers (`--import-workload`).
 //!
 //! Converts common evaluation formats — **Promptfoo** (JSON or YAML),
-//! **OpenAI Evals** (JSONL), and **HuggingFace Datasets** (JSONL) — into
-//! validated `llmrace` [`WorkloadPrompt`] lists and JSONL strings with zero
-//! extra crate dependencies.
+//! **OpenAI Evals** (JSONL), **HuggingFace Datasets** (JSONL), and
+//! **RFC-4180 CSV** spreadsheets — into validated `llmrace`
+//! [`WorkloadPrompt`] lists and JSONL strings with zero extra crate
+//! dependencies.
 
 use crate::error::{Error, Result};
 use crate::workload::{self, ExpectMatch, MessageRole, WorkloadMessage, WorkloadPrompt};
@@ -17,6 +18,9 @@ pub const MAX_IMPORT_BYTES: usize = 8 * 1024 * 1024;
 /// Maximum number of prompts produced by a single import.
 pub const MAX_IMPORT_PROMPTS: usize = 4_096;
 
+/// Maximum number of columns accepted in a single CSV row.
+pub const MAX_CSV_COLUMNS: usize = 256;
+
 /// Supported external evaluation dataset formats.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum ImportFormat {
@@ -29,6 +33,8 @@ pub enum ImportFormat {
     HuggingFace,
     /// Promptfoo configuration (JSON or YAML with `prompts` + `tests`).
     Promptfoo,
+    /// RFC-4180 CSV spreadsheet with header row (`prompt`/`question`/`input`/`instruction`, optional `expect`, `match`, `id`, `system`, `rubric`).
+    Csv,
 }
 
 impl ImportFormat {
@@ -40,6 +46,7 @@ impl ImportFormat {
             "openai-evals" | "openai" => Some(Self::OpenAiEvals),
             "huggingface" | "hf" => Some(Self::HuggingFace),
             "promptfoo" => Some(Self::Promptfoo),
+            "csv" => Some(Self::Csv),
             _ => None,
         }
     }
@@ -52,6 +59,7 @@ impl ImportFormat {
             Self::OpenAiEvals => "openai-evals",
             Self::HuggingFace => "huggingface",
             Self::Promptfoo => "promptfoo",
+            Self::Csv => "csv",
         }
     }
 }
@@ -84,6 +92,7 @@ pub fn import_str(raw: &str, format: ImportFormat) -> Result<Vec<WorkloadPrompt>
         ImportFormat::OpenAiEvals => import_openai_evals(raw)?,
         ImportFormat::HuggingFace => import_huggingface(raw)?,
         ImportFormat::Promptfoo => import_promptfoo(raw)?,
+        ImportFormat::Csv => import_csv(raw)?,
         ImportFormat::Auto => unreachable!("resolved format is never Auto"),
     };
     if prompts.is_empty() {
@@ -153,6 +162,14 @@ fn detect_format(raw: &str) -> Result<ImportFormat> {
             return Ok(ImportFormat::HuggingFace);
         }
     }
+    if let Some(first) = first_nonempty {
+        if first.starts_with("prompts:") || first.starts_with("tests:") {
+            return Ok(ImportFormat::Promptfoo);
+        }
+    }
+    if looks_like_csv(trimmed) {
+        return Ok(ImportFormat::Csv);
+    }
     if trimmed.lines().any(|line| {
         let t = line.trim_start();
         t.starts_with("tests:") || t.starts_with("prompts:")
@@ -160,9 +177,276 @@ fn detect_format(raw: &str) -> Result<ImportFormat> {
         return Ok(ImportFormat::Promptfoo);
     }
     Err(Error::Config(
-        "could not auto-detect import format; pass --import-format (promptfoo|openai-evals|huggingface)"
+        "could not auto-detect import format; pass --import-format (promptfoo|openai-evals|huggingface|csv)"
             .into(),
     ))
+}
+
+fn looks_like_csv(trimmed: &str) -> bool {
+    let stripped = trimmed.strip_prefix('\u{feff}').unwrap_or(trimmed);
+    let first_non_ws = stripped.trim_start();
+    if first_non_ws.is_empty() || first_non_ws.starts_with('#') {
+        return false;
+    }
+    let Ok(rows) = parse_csv_records_prefix(stripped, 2) else {
+        return false;
+    };
+    if rows.len() < 2 {
+        return false;
+    }
+    let Some(header) = rows.first() else {
+        return false;
+    };
+    if header.len() < 2 || header.iter().any(|col| col.contains(": ")) {
+        return false;
+    }
+    header.iter().any(|col| {
+        matches!(
+            col.trim().to_ascii_lowercase().as_str(),
+            "prompt" | "question" | "input" | "instruction"
+        )
+    })
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum CsvState {
+    Field,
+    Quoted,
+    AfterQuote,
+}
+
+fn push_csv_field(row: &mut Vec<String>, field: &mut String, row_no: usize) -> Result<()> {
+    if row.len() >= MAX_CSV_COLUMNS {
+        return Err(Error::Config(format!(
+            "csv row {row_no}: exceeds maximum {MAX_CSV_COLUMNS} columns"
+        )));
+    }
+    row.push(std::mem::take(field));
+    Ok(())
+}
+
+fn flush_csv_row(
+    rows: &mut Vec<Vec<String>>,
+    row: &mut Vec<String>,
+    max_rows: usize,
+    stop_at_limit: bool,
+) -> Result<bool> {
+    if row.iter().any(|c| !c.trim().is_empty()) {
+        rows.push(std::mem::take(row));
+        if rows.len() >= max_rows && stop_at_limit {
+            return Ok(true);
+        }
+        if rows.len() > max_rows {
+            return Err(Error::Config(format!(
+                "csv input exceeds maximum {max_rows} rows"
+            )));
+        }
+    } else {
+        row.clear();
+    }
+    Ok(false)
+}
+
+fn parse_csv_records_prefix(raw: &str, stop_after_rows: usize) -> Result<Vec<Vec<String>>> {
+    parse_csv_records_inner(raw, stop_after_rows, true)
+}
+
+fn parse_csv_records(raw: &str, max_rows: usize) -> Result<Vec<Vec<String>>> {
+    parse_csv_records_inner(raw, max_rows, false)
+}
+
+fn parse_csv_records_inner(
+    raw: &str,
+    max_rows: usize,
+    stop_at_limit: bool,
+) -> Result<Vec<Vec<String>>> {
+    let input = raw.strip_prefix('\u{feff}').unwrap_or(raw);
+    let mut rows: Vec<Vec<String>> = Vec::new();
+    let mut row: Vec<String> = Vec::new();
+    let mut field = String::new();
+    let mut chars = input.chars().peekable();
+    let mut state = CsvState::Field;
+
+    while let Some(ch) = chars.next() {
+        let row_no = rows.len() + 1;
+        match state {
+            CsvState::Quoted => {
+                if ch == '"' {
+                    if chars.peek() == Some(&'"') {
+                        let _ = chars.next();
+                        field.push('"');
+                    } else {
+                        state = CsvState::AfterQuote;
+                    }
+                } else {
+                    field.push(ch);
+                }
+            }
+            CsvState::AfterQuote => match ch {
+                ',' => {
+                    push_csv_field(&mut row, &mut field, row_no)?;
+                    state = CsvState::Field;
+                }
+                '\r' | '\n' => {
+                    if ch == '\r' && chars.peek() == Some(&'\n') {
+                        let _ = chars.next();
+                    }
+                    push_csv_field(&mut row, &mut field, row_no)?;
+                    if flush_csv_row(&mut rows, &mut row, max_rows, stop_at_limit)? {
+                        return Ok(rows);
+                    }
+                    state = CsvState::Field;
+                }
+                ' ' | '\t' => {}
+                other => {
+                    return Err(Error::Config(format!(
+                        "csv row {row_no}: unexpected character '{other}' after closing quote"
+                    )));
+                }
+            },
+            CsvState::Field => match ch {
+                '"' if field.chars().all(|c| c == ' ' || c == '\t') => {
+                    field.clear();
+                    state = CsvState::Quoted;
+                }
+                '"' => {
+                    return Err(Error::Config(format!(
+                        "csv row {row_no}: unescaped quote inside unquoted field"
+                    )));
+                }
+                ',' => {
+                    push_csv_field(&mut row, &mut field, row_no)?;
+                }
+                '\r' | '\n' => {
+                    if ch == '\r' && chars.peek() == Some(&'\n') {
+                        let _ = chars.next();
+                    }
+                    push_csv_field(&mut row, &mut field, row_no)?;
+                    if flush_csv_row(&mut rows, &mut row, max_rows, stop_at_limit)? {
+                        return Ok(rows);
+                    }
+                }
+                other => field.push(other),
+            },
+        }
+    }
+
+    if state == CsvState::Quoted {
+        return Err(Error::Config(format!(
+            "csv row {}: unclosed quoted field",
+            rows.len() + 1
+        )));
+    }
+
+    if !field.is_empty() || !row.is_empty() || state == CsvState::AfterQuote {
+        push_csv_field(&mut row, &mut field, rows.len() + 1)?;
+        let _ = flush_csv_row(&mut rows, &mut row, max_rows, stop_at_limit)?;
+    }
+
+    Ok(rows)
+}
+
+fn import_csv(raw: &str) -> Result<Vec<WorkloadPrompt>> {
+    let rows = parse_csv_records(raw, MAX_IMPORT_PROMPTS + 1)?;
+    let Some((header_row, data_rows)) = rows.split_first() else {
+        return Err(Error::Config("csv input is empty".into()));
+    };
+
+    let headers: Vec<String> = header_row
+        .iter()
+        .map(|h| h.trim().to_ascii_lowercase())
+        .collect();
+
+    let col = |names: &[&str]| -> Option<usize> {
+        names
+            .iter()
+            .find_map(|name| headers.iter().position(|h| h == name))
+    };
+
+    let prompt_col = col(&["prompt", "question"]);
+    let instruction_col = col(&["instruction"]);
+    let input_col = col(&["input"]);
+    if prompt_col.is_none() && instruction_col.is_none() && input_col.is_none() {
+        return Err(Error::Config(
+            "csv header must contain a 'prompt', 'question', 'instruction', or 'input' column"
+                .into(),
+        ));
+    }
+
+    let id_col = col(&["id", "name", "task_id", "question_id"]);
+    let expect_col = col(&["expect", "expected", "answer", "ideal", "output", "target"]);
+    let match_col = col(&["match", "match_mode"]);
+    let system_col = col(&["system", "system_prompt"]);
+    let rubric_col = col(&["rubric"]);
+
+    let cell = |record: &[String], idx: Option<usize>| -> Option<String> {
+        idx.and_then(|i| record.get(i))
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+    };
+
+    let mut prompts = Vec::with_capacity(data_rows.len());
+    let mut seen_ids = BTreeSet::new();
+
+    for (idx, record) in data_rows.iter().enumerate() {
+        let row_no = idx + 2;
+        let prompt_text = if let Some(p) = cell(record, prompt_col) {
+            p
+        } else {
+            match (cell(record, instruction_col), cell(record, input_col)) {
+                (Some(instr), Some(inp)) => format!("{instr}\n\n{inp}"),
+                (Some(instr), None) => instr,
+                (None, Some(inp)) => inp,
+                (None, None) => {
+                    return Err(Error::Config(format!(
+                        "csv row {row_no}: prompt cell is empty"
+                    )));
+                }
+            }
+        };
+
+        let base_id = cell(record, id_col)
+            .map(|raw_id| slugify(&raw_id))
+            .unwrap_or_else(|| format!("csv-{}", idx + 1));
+        let id = unique_id(&base_id, &mut seen_ids);
+
+        let mut expect = cell(record, expect_col);
+        let expect_match = match cell(record, match_col)
+            .map(|m| m.to_ascii_lowercase())
+            .as_deref()
+        {
+            None | Some("exact") => ExpectMatch::Exact,
+            Some("contains") => ExpectMatch::Contains,
+            Some("icontains") => {
+                if let Some(val) = expect.take() {
+                    expect = Some(format!("(?i){}", regex::escape(&val)));
+                }
+                ExpectMatch::Regex
+            }
+            Some("regex") => ExpectMatch::Regex,
+            Some("json_schema") => ExpectMatch::JsonSchema,
+            Some(other) => {
+                return Err(Error::Config(format!(
+                    "csv row {row_no}: unsupported match mode '{other}' (expected exact, contains, icontains, regex, or json_schema)"
+                )));
+            }
+        };
+
+        prompts.push(WorkloadPrompt {
+            id,
+            prompt: prompt_text,
+            system: cell(record, system_col),
+            messages: Vec::new(),
+            expect,
+            expect_match,
+            tool: None,
+            tools: Vec::new(),
+            expect_tool: None,
+            rubric: cell(record, rubric_col),
+        });
+    }
+
+    Ok(prompts)
 }
 
 fn import_openai_evals(raw: &str) -> Result<Vec<WorkloadPrompt>> {
@@ -915,5 +1199,71 @@ tests:
         assert_eq!(prompts[0].prompt, "What is TCP?");
         assert_eq!(prompts[0].expect_match, ExpectMatch::Contains);
         assert!(import_str("   ", ImportFormat::Auto).is_err());
+    }
+
+    #[test]
+    fn imports_rfc4180_csv_with_quotes_commas_newlines_and_match_modes() {
+        let csv = concat!(
+            "\u{feff}id,prompt,expect,match,system,rubric\r\n",
+            "\"sql-1\",\"Write a CTE, with \"\"quotes\"\" and\nnewline\",\"WITH\",\"icontains\",\"Code only\",\"Valid SQL\"\r\n",
+            "http-429,Status code for rate limit?,429,exact,,\r\n",
+        );
+        let prompts = import_str(csv, ImportFormat::Auto).expect("auto csv");
+        assert_eq!(prompts.len(), 2);
+        assert_eq!(prompts[0].id, "sql-1");
+        assert_eq!(
+            prompts[0].prompt,
+            "Write a CTE, with \"quotes\" and\nnewline"
+        );
+        assert_eq!(prompts[0].expect_match, ExpectMatch::Regex);
+        assert_eq!(prompts[0].expect.as_deref(), Some("(?i)WITH"));
+        assert_eq!(prompts[0].system.as_deref(), Some("Code only"));
+        assert_eq!(prompts[0].rubric.as_deref(), Some("Valid SQL"));
+
+        assert_eq!(prompts[1].id, "http-429");
+        assert_eq!(prompts[1].expect.as_deref(), Some("429"));
+        assert_eq!(prompts[1].expect_match, ExpectMatch::Exact);
+
+        let jsonl = to_jsonl(&prompts).expect("roundtrip csv jsonl");
+        let reparsed = workload::parse(&jsonl).expect("reparse csv jsonl");
+        assert_eq!(reparsed.len(), 2);
+    }
+
+    #[test]
+    fn csv_importer_rejects_malformed_quotes_and_unknown_match_mode() {
+        let unclosed = "prompt,expect\n\"unterminated,42\n";
+        assert!(import_str(unclosed, ImportFormat::Csv).is_err());
+
+        let bad_match = "prompt,expect,match\nhello,world,fuzzy\n";
+        assert!(import_str(bad_match, ImportFormat::Csv).is_err());
+
+        let missing_col = "id,answer\n1,42\n";
+        assert!(import_str(missing_col, ImportFormat::Csv).is_err());
+
+        // Column cap prevents memory amplification from pathological comma-filled rows.
+        let wide = format!("prompt,{}\nhi,ok\n", ",".repeat(MAX_CSV_COLUMNS + 4));
+        let err = import_str(&wide, ImportFormat::Csv)
+            .expect_err("excessive columns must fail")
+            .to_string();
+        assert!(err.contains("columns"), "{err}");
+    }
+
+    #[test]
+    fn csv_auto_detect_handles_bare_cr_multiline_tests_and_rejects_yaml_prose() {
+        // Bare CR line endings and leading spaces before quotes
+        let cr_csv = "id, prompt, expect\r1, \"hello, world\", ok\r";
+        let prompts = import_str(cr_csv, ImportFormat::Auto).expect("bare CR csv");
+        assert_eq!(prompts.len(), 1);
+        assert_eq!(prompts[0].prompt, "hello, world");
+
+        // Multiline quoted CSV prompt containing a line starting with `tests:` must not trip Promptfoo detection
+        let tricky_csv = "id,prompt,expect\nc1,\"Review this YAML:\ntests: [1, 2]\",ok\n";
+        let tricky = import_str(tricky_csv, ImportFormat::Auto).expect("csv with tests: line");
+        assert_eq!(tricky.len(), 1);
+        assert!(tricky[0].prompt.contains("tests: [1, 2]"));
+
+        // Prose / YAML-like lines must not be misclassified as CSV
+        assert!(import_str("title: user, input\nsecond: line\n", ImportFormat::Auto).is_err());
+        assert!(import_str("# notes, prompt\nbody\n", ImportFormat::Auto).is_err());
     }
 }
