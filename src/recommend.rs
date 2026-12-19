@@ -66,9 +66,20 @@ impl ProviderProfile {
     }
 }
 
-/// Builds provider profiles from history records.
+/// Builds provider profiles from history records using built-in pricing.
 #[must_use]
 pub fn build_profiles(records: &[HistoryRecord]) -> Vec<ProviderProfile> {
+    build_profiles_with_price_book(records, None)
+}
+
+/// Builds provider profiles from history records, consulting `book` (when
+/// provided) before built-in pricing for older entries that lack a stored
+/// `cost_per_run_usd`.
+#[must_use]
+pub fn build_profiles_with_price_book(
+    records: &[HistoryRecord],
+    book: Option<&crate::cost::PriceBook>,
+) -> Vec<ProviderProfile> {
     // group by provider (using the most recent model per provider)
     let mut providers: Vec<String> = Vec::new();
     for r in records {
@@ -125,13 +136,14 @@ pub fn build_profiles(records: &[HistoryRecord]) -> Vec<ProviderProfile> {
                 races.iter().filter_map(|r| r.cost_per_run_usd).collect();
             let sample = Sample::from_values(latencies.clone());
             let estimated = (!tps.is_empty() && !latencies.is_empty())
-                .then(|| crate::cost::pricing(&name, &latest.model))
+                .then(|| crate::cost::validated_token_rates_for(book, &name, &latest.model))
                 .flatten()
-                .map(|(_pin, pout)| {
+                .map(|rates| {
                     let avg_tokens = tps.iter().sum::<f64>() / tps.len() as f64
                         * (latencies.iter().sum::<f64>() / latencies.len() as f64 / 1000.0);
-                    avg_tokens * pout / 1_000_000.0
-                });
+                    avg_tokens * rates.output / 1_000_000.0
+                })
+                .filter(|v| v.is_finite() && *v >= 0.0);
             // A recorded bill beats the token estimate. History written
             // before cost was stored still uses the estimate.
             let cost = if recorded_costs.is_empty() {
@@ -320,7 +332,9 @@ pub fn render_recommendation(profiles: &[ProviderProfile]) -> String {
             }
             out.push_str(&format!("{} ({})", p.name, p.current_model));
         }
-        out.push_str("\n    pass `--price provider/model=in:out` to add cost data\n");
+        out.push_str(
+            "\n    pass `--price provider/model=in:out`, `--price-file`, or `[pricing]` in llmrace.toml to add cost data\n",
+        );
     }
 
     out.push_str(
@@ -596,5 +610,46 @@ mod tests {
 
         let empty = render_litellm_config(&[]);
         assert!(empty.contains("no recorded history"), "{empty}");
+    }
+
+    #[test]
+    fn build_profiles_with_price_book_prices_legacy_records_without_stored_cost() {
+        let mut legacy = crate::history::record_from_summary(
+            &LaneSummary {
+                name: "vllm".into(),
+                model: "qwen3-32b".into(),
+                concurrency: 1,
+                runs: vec![RunMetrics {
+                    total_ms: 1000.0,
+                    ttfb_ms: 100.0,
+                    tokens: 100,
+                    ..RunMetrics::default()
+                }],
+                ..LaneSummary::default()
+            },
+            10,
+        );
+        legacy.cost_per_run_usd = None;
+        legacy.failure_rate = Some(0.0);
+        assert!(build_profiles(&[legacy.clone()])[0]
+            .cost_per_run_usd
+            .is_none());
+
+        let mut book = crate::cost::PriceBook::new();
+        book.insert(
+            "vllm/qwen3-32b",
+            crate::cost::TokenRates {
+                input: 1.0,
+                output: 10.0,
+                cache_read: None,
+                cache_write: None,
+                cache_write_1h: None,
+            },
+        );
+        let priced = build_profiles_with_price_book(&[legacy], Some(&book));
+        let est = priced[0]
+            .cost_per_run_usd
+            .expect("scoped PriceBook must price legacy record");
+        assert!(est > 0.0 && est.is_finite(), "got {est}");
     }
 }
