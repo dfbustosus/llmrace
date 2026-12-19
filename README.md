@@ -78,8 +78,8 @@ llmrace openai anthropic gemini groq \
   --tag "us-east-1" --monthly-requests 1m \
   --weights ttfb=20,tps=20,task=30,cost_per_pass=30
 
-# 4. Try offline right now with zero API keys
-llmrace mock mock --no-tui -n 3 --warmup 0 --winner
+# 4. Migrate existing eval suites in one command (Promptfoo YAML, OpenAI Evals, HuggingFace, or CSV)
+llmrace --import-workload promptfooconfig.yaml --out workload.jsonl
 
 # 5. Export recorded benchmark history straight into a LiteLLM router config
 llmrace --recommend --export litellm --out litellm_config.yaml
@@ -117,7 +117,12 @@ See the [Open LLM Benchmark Leaderboard](https://dfbustosus.github.io/llmrace/le
 
 ## CI quality gate
 
-Record a baseline once and gate every PR on per-prompt accuracy, latency, and cost — or enforce declarative thresholds with `--slo`:
+Scaffold a ready-to-commit GitHub Actions workflow in one command (`llmrace --init-ci`), or wire `dfbustosus/llmrace-action@v1` directly to gate every PR on per-prompt accuracy, latency, and cost:
+
+```bash
+# Generates .github/workflows/llmrace-gate.yml tailored to detected provider env vars
+llmrace --init-ci
+```
 
 ```yaml
 - uses: dfbustosus/llmrace-action@v1
