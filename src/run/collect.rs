@@ -129,7 +129,13 @@ pub(super) async fn race_collect(
                 }
                 Err(e) => {
                     eprintln!("lane failed: {e}");
-                    all.push(failed_lane_summary(name, model, variant, e));
+                    all.push(failed_lane_summary(
+                        name,
+                        model,
+                        variant,
+                        bench.price_book.clone(),
+                        e,
+                    ));
                 }
             }
         }
@@ -148,7 +154,16 @@ pub(super) async fn race_collect(
         } else {
             base_rounds
         };
-        collect_with_tui(lanes, handles, receivers, &cfg.prompt, &rounds_label, stop).await
+        collect_with_tui(
+            lanes,
+            handles,
+            receivers,
+            &cfg.prompt,
+            &rounds_label,
+            bench.price_book.as_ref(),
+            stop,
+        )
+        .await
     }
 }
 
@@ -156,12 +171,14 @@ fn failed_lane_summary(
     name: String,
     model: String,
     variant: Option<String>,
+    price_book: Option<llmrace::cost::PriceBook>,
     err: anyhow::Error,
 ) -> LaneSummary {
     LaneSummary {
         name,
         model,
         variant,
+        price_book,
         error: Some(format!("lane task failed: {err}")),
         ..LaneSummary::default()
     }
@@ -179,6 +196,7 @@ pub(super) async fn collect_with_tui(
     receivers: Vec<std::sync::mpsc::Receiver<llmrace::bench::LaneUpdate>>,
     prompt: &str,
     rounds_label: &str,
+    price_book: Option<&llmrace::cost::PriceBook>,
     stop: Arc<AtomicBool>,
 ) -> Result<Vec<LaneSummary>> {
     let merged = std::sync::mpsc::channel::<llmrace::bench::LaneUpdate>();
@@ -193,7 +211,8 @@ pub(super) async fn collect_with_tui(
         });
     }
     drop(merged.0);
-    let tui = tui::Tui::with_rounds_label(lanes, prompt.to_string(), rounds_label.to_string());
+    let tui = tui::Tui::with_rounds_label(lanes, prompt.to_string(), rounds_label.to_string())
+        .with_price_book(price_book);
     let rx_final = merged.1;
     let tui_stop = Arc::clone(&stop);
     let tui_handle = tokio::task::spawn_blocking(move || match tui.run(rx_final) {
@@ -215,7 +234,13 @@ pub(super) async fn collect_with_tui(
             Ok(s) => all.push(s),
             Err(e) => {
                 eprintln!("lane failed: {e}");
-                all.push(failed_lane_summary(name, model, variant, e));
+                all.push(failed_lane_summary(
+                    name,
+                    model,
+                    variant,
+                    price_book.cloned(),
+                    e,
+                ));
             }
         }
     }
