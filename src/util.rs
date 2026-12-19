@@ -147,8 +147,118 @@ pub fn sanitize_control_chars(s: &str) -> String {
     out
 }
 
+/// Returns `true` for control characters, Unicode BiDi formatting controls,
+/// line/paragraph separators, BOM, and non-characters that should never appear
+/// inside identifiers or keys.
+pub(crate) fn is_forbidden_display_char(c: char) -> bool {
+    c.is_control()
+        || matches!(
+            c,
+            '\u{061C}'
+                | '\u{200E}'
+                | '\u{200F}'
+                | '\u{2028}'
+                | '\u{2029}'
+                | '\u{202A}'..='\u{202E}'
+                | '\u{2066}'..='\u{2069}'
+                | '\u{FEFF}'
+                | '\u{FFFE}'
+                | '\u{FFFF}'
+        )
+}
+
+/// Formats a TOML parse error using only the parser message and optional
+/// `(line, col)` position — never echoing raw source-line snippets that might
+/// sit adjacent to static credentials or secrets in the input file.
+pub(crate) fn format_toml_error(raw: &str, err: &toml::de::Error) -> String {
+    let msg = sanitize_control_chars(err.message());
+    if let Some(span) = err.span() {
+        let mut end = span.start.min(raw.len());
+        while end > 0 && !raw.is_char_boundary(end) {
+            end -= 1;
+        }
+        let prefix = &raw[..end];
+        let line = prefix.bytes().filter(|&b| b == b'\n').count() + 1;
+        let col = prefix
+            .rsplit_once('\n')
+            .map_or(prefix.chars().count(), |(_, tail)| tail.chars().count())
+            + 1;
+        format!("{msg} (line {line}, col {col})")
+    } else {
+        msg
+    }
+}
+
+struct F64Visitor;
+
+impl<'de> serde::de::Visitor<'de> for F64Visitor {
+    type Value = f64;
+
+    fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("a finite number")
+    }
+
+    fn visit_f64<E>(self, v: f64) -> std::result::Result<Self::Value, E> {
+        Ok(v)
+    }
+
+    fn visit_i64<E>(self, v: i64) -> std::result::Result<Self::Value, E> {
+        Ok(v as f64)
+    }
+
+    fn visit_u64<E>(self, v: u64) -> std::result::Result<Self::Value, E> {
+        Ok(v as f64)
+    }
+
+    fn visit_str<E>(self, _v: &str) -> std::result::Result<Self::Value, E>
+    where
+        E: serde::de::Error,
+    {
+        Err(E::custom("expected a number, got string"))
+    }
+
+    fn visit_bool<E>(self, _v: bool) -> std::result::Result<Self::Value, E>
+    where
+        E: serde::de::Error,
+    {
+        Err(E::custom("expected a number, got boolean"))
+    }
+
+    fn visit_seq<A>(self, _seq: A) -> std::result::Result<Self::Value, A::Error>
+    where
+        A: serde::de::SeqAccess<'de>,
+    {
+        Err(serde::de::Error::custom("expected a number, got sequence"))
+    }
+
+    fn visit_map<A>(self, _map: A) -> std::result::Result<Self::Value, A::Error>
+    where
+        A: serde::de::MapAccess<'de>,
+    {
+        Err(serde::de::Error::custom("expected a number, got map"))
+    }
+
+    fn visit_bytes<E>(self, _v: &[u8]) -> std::result::Result<Self::Value, E>
+    where
+        E: serde::de::Error,
+    {
+        Err(E::custom("expected a number, got bytes"))
+    }
+}
+
+/// Deserializes a required `f64` from floating-point or integer tokens,
+/// rejecting strings, booleans, and composite values without echoing their
+/// raw payloads in error messages.
+pub(crate) fn de_f64<'de, D>(deserializer: D) -> std::result::Result<f64, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    deserializer.deserialize_any(F64Visitor)
+}
+
 /// Deserializes an optional `f64` from floating-point or integer tokens (and
-/// `null` in formats such as JSON), rejecting strings and booleans.
+/// `null` in formats such as JSON), rejecting strings and booleans without
+/// echoing raw string payloads in error messages.
 ///
 /// Accepts integer literals (e.g. `500` -> `500.0`) in both TOML and JSON so
 /// config files and CLI/MCP JSON inputs do not require trailing `.0`.
@@ -191,7 +301,46 @@ where
         where
             D: serde::Deserializer<'de>,
         {
-            deserializer.deserialize_any(self)
+            deserializer.deserialize_any(F64Visitor).map(Some)
+        }
+
+        fn visit_str<E>(self, _v: &str) -> std::result::Result<Self::Value, E>
+        where
+            E: serde::de::Error,
+        {
+            Err(E::custom("expected a number or null, got string"))
+        }
+
+        fn visit_bool<E>(self, _v: bool) -> std::result::Result<Self::Value, E>
+        where
+            E: serde::de::Error,
+        {
+            Err(E::custom("expected a number or null, got boolean"))
+        }
+
+        fn visit_seq<A>(self, _seq: A) -> std::result::Result<Self::Value, A::Error>
+        where
+            A: serde::de::SeqAccess<'de>,
+        {
+            Err(serde::de::Error::custom(
+                "expected a number or null, got sequence",
+            ))
+        }
+
+        fn visit_map<A>(self, _map: A) -> std::result::Result<Self::Value, A::Error>
+        where
+            A: serde::de::MapAccess<'de>,
+        {
+            Err(serde::de::Error::custom(
+                "expected a number or null, got map",
+            ))
+        }
+
+        fn visit_bytes<E>(self, _v: &[u8]) -> std::result::Result<Self::Value, E>
+        where
+            E: serde::de::Error,
+        {
+            Err(E::custom("expected a number or null, got bytes"))
         }
     }
 
