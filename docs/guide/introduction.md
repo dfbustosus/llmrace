@@ -2,7 +2,7 @@
 
 **The same request, every provider, one verdict.**
 
-`llmrace` is a single static Rust binary and embeddable library that races LLM providers head-to-head on streaming latency, TTFT, throughput, goodput, cost, and task accuracy — then turns the same workload into a statistically sound CI quality gate that names the exact prompt that regressed.
+`llmrace` is a single static safe-Rust binary and embeddable library that races LLM providers head-to-head on streaming latency, TTFT, throughput, goodput, cost, and task accuracy — then turns the same workload into a statistically sound CI quality gate that names the exact prompt that regressed.
 
 ## Why llmrace exists
 
@@ -13,9 +13,10 @@
 
 ## Where to go next
 
-- **[Live Interactive Web Playground (No Install)](https://dfbustosus.github.io/llmrace/studio/)** — test-drive 3 curated shootouts (Frontier Coding, Reasoning Thinking Split, Local Apple Silicon MLX vs Ollama vs llama.cpp), drag decision weight sliders, explore Pareto frontiers, diff baselines, export 2× PNG cards, or drop in your own `race.json` client-side.
-- [Getting Started & Installation](getting-started.md) — install via Homebrew, `uvx`/`pip`, Cargo, Docker, or GitHub Actions and run your first race in 30 seconds.
-- [Providers, Gateways & Pricing](providers.md) — 24+ built-in cloud and local providers, Azure/custom gateways, and built-in pricing overrides.
+- **[Live Interactive Studio Playground (No Install)](https://dfbustosus.github.io/llmrace/studio/)** — explore cloud coding, reasoning split, and local Apple Silicon shootouts, drag decision sliders, export 2× PNG cards, share `#share=v1.` permalinks, or drop in any `race.json` client-side.
+- **[Open LLM Benchmark Leaderboard](https://dfbustosus.github.io/llmrace/leaderboard/)** — filterable cloud and local hardware shootouts with Welch `p`-values and 1-click CLI reproduction commands.
+- [Getting Started & Installation](getting-started.md) — install via Homebrew, `uvx`/`pip`, Cargo, Docker, or GitHub Actions and run `llmrace --ui` or `llmrace --local` in 30 seconds.
+- [Providers, Gateways & Pricing](providers.md) — 26+ built-in cloud and local providers, Azure/custom gateways, and built-in pricing overrides.
 - [Workloads, Tool Evals, Judge & Caching](workloads-and-evals.md) — JSONL workloads, tool calling, LLM-as-judge rubrics, reasoning controls, and prompt prefix caching.
 - [CI Quality Gates, SLOs & Distributed Probes](ci-gates.md) — baseline regression gates, declarative SLOs, split-job `--compare --gate`, pre-commit hooks, and multi-region probes.
 - [Methodology, Statistics & Reports](methodology.md) — exact metric definitions, open-loop arrival-rate load testing, and JSON/HTML/JUnit/SARIF report contracts.
