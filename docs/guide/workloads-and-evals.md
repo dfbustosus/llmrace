@@ -29,18 +29,21 @@ Every preset embeds its version in prompt IDs (e.g. `coding-v1-sql-cte`), so `re
 
 ## Importing Existing Eval Suites (`--import-workload`)
 
-Convert existing **Promptfoo** (`promptfooconfig.yaml` / `.json`), **OpenAI Evals** (JSONL), or **HuggingFace Datasets** (JSONL) directly into validated `llmrace` workloads:
+Convert existing **Promptfoo** (`promptfooconfig.yaml` / `.json`), **OpenAI Evals** (JSONL), **HuggingFace Datasets** (JSONL), or **CSV** spreadsheets directly into validated `llmrace` workloads:
 
 ```bash
-# Auto-detect format and write workload.jsonl
+# Auto-detect format (Promptfoo, OpenAI Evals, HuggingFace, or CSV) and write workload.jsonl
 llmrace --import-workload promptfooconfig.yaml --out workload.jsonl
+llmrace --import-workload evals.csv --out workload.jsonl
 
-# Or specify format explicitly (`auto`, `promptfoo`, `openai-evals`, `huggingface`)
+# Or specify format explicitly (`auto`, `promptfoo`, `openai-evals`, `huggingface`, `csv`)
 llmrace --import-workload eval.jsonl --import-format openai-evals --out workload.jsonl
 
 # Race the imported workload immediately
 llmrace openai anthropic --workload workload.jsonl --winner --card
 ```
+
+Recognized CSV header columns (case-insensitive): `prompt` / `question` / `instruction` / `input` (required), plus optional `id` / `name`, `expect` / `expected` / `answer` / `ideal` / `output` / `target`, `match` / `match_mode` (`exact`, `contains`, `icontains`, `regex`, `json_schema`), `system`, and `rubric`.
 
 ---
 
