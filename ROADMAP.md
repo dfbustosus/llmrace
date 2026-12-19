@@ -8,7 +8,8 @@
 
 - [x] **Interactive Local Web Studio (`llmrace --ui`)** — embedded React 19 + TypeScript telemetry workbench on `127.0.0.1`, strict `'self'` CSP, live SSE track, decision sliders, Pareto frontier, 95% CI latency breakdown, migration ROI simulator, offline Regression Diff, and 2× Retina PNG cards.
 - [x] **Zero-Install Product Site, Playground & Open Leaderboard** — live at [dfbustosus.github.io/llmrace](https://dfbustosus.github.io/llmrace/), `/studio/`, `/leaderboard/`, and `/docs/` with zero-backend `#share=v1.` permalinks.
-- [x] **Zero-Config Local Hardware Shootouts (`llmrace --local`)** — auto-discovers running Ollama, MLX, llama.cpp, vLLM, SGLang, and LM Studio servers and auto-stamps host hardware badges (`--tag`).
+- [x] **Zero-Config Local Hardware Shootouts (`llmrace --local`) & Community Leaderboard Verifier** — auto-discovers Ollama, MLX, llama.cpp, vLLM, SGLang, and LM Studio, auto-stamps host hardware badges (`--tag`), and verifies canonical `request_sha256` preset digests and podium math on community leaderboard submissions.
+- [x] **One-Command CI & Eval Migration (`--init-ci`, `--import-workload`)** — scaffolds `.github/workflows/llmrace-gate.yml` tailored to detected providers and imports Promptfoo YAML/JSON, OpenAI Evals, HuggingFace JSONL, and RFC-4180 CSV suites.
 - [x] **Quality-Honest Migration ROI (`--monthly-requests`)** — projects monthly spend deltas across passing lanes without recommending cheaper broken models.
 - [x] **Shareable SVG Cards (`--card`) & Sticky PR Comments (`--pr-comment`)** — plus one-line GitHub Action (`dfbustosus/llmrace-action@v1`) and LiteLLM router YAML export (`--recommend --export litellm`).
 - [x] **Built-in Benchmark Packs (`--preset`)** — versioned `coding`, `reasoning`, `tool-use`, `json-strict`, and `rag-cache` suites plus `--context-tokens` prefill sweeps.
@@ -19,7 +20,6 @@
 ## Active Milestones
 
 - [ ] **npm `@dfbustosus/llmrace` Automated Release** — enable 2FA-bypass publish token so `npx @dfbustosus/llmrace` publishes on every tag.
-- [ ] **Workload Importers (#154)** *(good first issue)* — import Promptfoo YAML, OpenAI Evals, and HuggingFace JSONL datasets directly.
 - [ ] **Automated Weekly Pricing Freshness Audit (#155)** — automated PR checks against upstream provider pricing pages alongside `--price-file` overrides.
 - [ ] **Multimodal Vision Inputs & Optional OTLP Export (#156)** — image/document token accounting and OpenTelemetry metric push.
 - [ ] **Amazon Bedrock & Google Vertex AI GA Graduation (#126, #127)** — live cross-region verification for SigV4 EventStream and GCP OAuth2 streaming.
