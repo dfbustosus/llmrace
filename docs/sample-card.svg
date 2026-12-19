@@ -99,6 +99,6 @@
 <text class="verdict" x="40" y="371.0">Welch t-test: claude-haiku-4.5 vs llama-3.3-70b-instruct — Δ +302 ms, statistically significant (p = 0.003)</text>
 <rect class="roi-box" x="26" y="390.0" width="868" height="30" rx="8"/>
 <text class="roi" x="40" y="409.0">ROI at 1M req/mo: openai saves $61/mo vs claude-haiku-4.5 ($6 vs $67/mo) · all lanes 3/3 passed</text>
-<text class="footer" x="32" y="444.0">generated with llmrace v1.53.0</text>
+<text class="footer" x="32" y="444.0">generated with llmrace v1.54.0</text>
 <text class="footer" x="888" y="444.0" text-anchor="end">github.com/dfbustosus/llmrace</text>
 </svg>
