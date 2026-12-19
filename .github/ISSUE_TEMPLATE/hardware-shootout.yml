@@ -1,0 +1,56 @@
+name: Submit Hardware / Cloud Benchmark to Open Leaderboard
+description: Share a verified llmrace shootout (Apple Silicon, RTX/H100, or cloud APIs) to appear on the Open LLM Benchmark Leaderboard
+title: "[Leaderboard] "
+labels: ["leaderboard-submission"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Run `llmrace` on a built-in preset (`coding` or `reasoning`) with at least 3 measured rounds and paste your `llmrace-report.json` below.
+        An automated verifier checks schema integrity, `request_sha256` preset consistency, Welch significance, and podium math before maintainers merge your run into the live leaderboard.
+
+        ```bash
+        # Local hardware shootout (auto-discovers Ollama, MLX, llama.cpp, vLLM, SGLang, LM Studio)
+        llmrace --local --preset coding -n 5 --warmup 1 --winner --json --card
+
+        # Or cloud shootout with region/hardware tag
+        llmrace openai anthropic groq gemini --preset coding -n 5 --warmup 1 --winner --json --tag "us-east-1"
+        ```
+
+  - type: input
+    id: hardware_tag
+    attributes:
+      label: Hardware / Environment Tag
+      description: Concise rig or region badge shown on the leaderboard card (max 80 chars).
+      placeholder: "Apple M4 Max · 64GB Unified  or  NVIDIA RTX 5090 · 32GB"
+    validations:
+      required: true
+
+  - type: dropdown
+    id: category
+    attributes:
+      label: Leaderboard Category
+      options:
+        - local
+        - cloud
+        - reasoning
+    validations:
+      required: true
+
+  - type: input
+    id: cli_command
+    attributes:
+      label: Exact CLI Command
+      description: Command others can run to reproduce your benchmark (never include API keys).
+      placeholder: "llmrace --local --preset coding -n 5 --warmup 1 --winner --card"
+    validations:
+      required: true
+
+  - type: textarea
+    id: race_json
+    attributes:
+      label: llmrace-report.json Output
+      description: Paste the contents of your generated JSON report (max 1 MiB, >= 3 runs, >= 2 successful non-mock lanes).
+      render: json
+    validations:
+      required: true
