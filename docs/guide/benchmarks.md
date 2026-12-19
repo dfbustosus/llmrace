@@ -2,6 +2,8 @@
 
 Reproducible, statistically verified head-to-head races across frontier cloud models and local inference engines — every table includes **TTFT**, **p95**, **goodput**, **pass rate**, **`$/pass`**, and **Welch's t-test** significance.
 
+> **Interactive view:** Filter, sort, copy CLI reproduction commands, or open any run directly inside Studio on the **[Live Open LLM Leaderboard](https://dfbustosus.github.io/llmrace/leaderboard/)**.
+
 ---
 
 ## Frontier Models — Short-Answer & Exact-Match Suite
