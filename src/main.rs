@@ -602,8 +602,22 @@ pub(crate) struct Cli {
     init_ci: bool,
 
     /// Override pricing: provider/model=input:output[:cached[:write[:write_1h]]] (USD per million tokens). Repeatable.
-    #[arg(help_heading = "Prompt shaping", long = "price")]
+    #[arg(
+        help_heading = "Prompt shaping",
+        long = "price",
+        conflicts_with = "mcp"
+    )]
     prices: Vec<String>,
+
+    /// Load custom per-model pricing overrides from a TOML or JSON file
+    /// (layered above `[pricing]` in `llmrace.toml` and below `--price`).
+    #[arg(
+        help_heading = "Prompt shaping",
+        long = "price-file",
+        value_name = "PATH",
+        conflicts_with = "mcp"
+    )]
+    price_file: Option<String>,
 
     /// Print shell completions for the given shell and exit.
     #[arg(help_heading = "Modes", long)]
@@ -767,15 +781,44 @@ fn resolve_slo_from_cli(cli: &Cli) -> Result<Option<llmrace::gates::SloPolicy>> 
     Ok(policy)
 }
 
+fn build_cli_price_overrides(
+    price_file: Option<&str>,
+    cli_prices: &[String],
+) -> Result<llmrace::cost::PriceBook> {
+    let mut book = match price_file {
+        Some(path) => llmrace::cost::PriceBook::load_file(std::path::Path::new(path))
+            .with_context(|| format!("loading --price-file '{path}'"))?,
+        None => llmrace::cost::PriceBook::new(),
+    };
+    for raw in cli_prices {
+        let over = llmrace::cost::parse_price_override(raw)?;
+        book.insert(over.key, over.rates);
+    }
+    Ok(book)
+}
+
+fn merge_config_pricing(
+    config: Option<&llmrace::config::Config>,
+    cli_overrides: &llmrace::cost::PriceBook,
+) -> Result<llmrace::cost::PriceBook> {
+    let mut book = match config {
+        Some(cfg) => cfg.price_book().map_err(|e| anyhow::anyhow!("{e}"))?,
+        None => llmrace::cost::PriceBook::new(),
+    };
+    book.merge(cli_overrides);
+    Ok(book)
+}
+
 async fn dispatch(
     cli: Cli,
     config: Option<llmrace::config::Config>,
     mut cmd: clap::Command,
 ) -> Result<i32> {
-    // Reject impossible sampling, arrival, gate, and SLO settings before any mode, including --suite.
+    // Reject impossible sampling, arrival, gate, pricing, and SLO settings before any mode, including --suite.
     let _ = sampling_from_cli(&cli)?;
     let _ = resolve_arrival_from_cli(&cli)?;
     let slo = resolve_slo_from_cli(&cli)?;
+    let cli_prices = build_cli_price_overrides(cli.price_file.as_deref(), &cli.prices)?;
     if cli.gate && cli.compare.is_empty() {
         anyhow::bail!("--gate requires --compare <baseline.json,current.json>");
     }
@@ -813,7 +856,7 @@ async fn dispatch(
     if let Some(suite_path) = &cli.suite {
         let suite = llmrace::suite::load(std::path::Path::new(suite_path))
             .map_err(|e| anyhow::anyhow!("{e}"))?;
-        return modes::run_suite(suite, &cli, config.as_ref()).await;
+        return modes::run_suite(suite, &cli, config.as_ref(), Some(&cli_prices)).await;
     }
 
     if cli.init {
@@ -826,7 +869,7 @@ async fn dispatch(
         return mcp::serve().await.map(|_| 0);
     }
     if cli.ui {
-        return ui::serve(cli.ui_port, !cli.no_open, &cli.storage)
+        return ui::serve(cli.ui_port, !cli.no_open, &cli.storage, cli_prices)
             .await
             .map(|_| 0);
     }
@@ -896,23 +939,23 @@ async fn dispatch(
             .map(|_| 0);
     }
     if cli.recommend {
-        return modes::recommend(cli.json, cli.export.as_deref(), &cli.out, &cli.storage)
-            .map(|_| 0);
+        let discovered = discover_config_if_missing(config.as_ref())?;
+        let effective_config = config.as_ref().or(discovered.as_ref());
+        let price_book = merge_config_pricing(effective_config, &cli_prices)?;
+        return modes::recommend(
+            cli.json,
+            cli.export.as_deref(),
+            &cli.out,
+            &cli.storage,
+            Some(&price_book),
+        )
+        .map(|_| 0);
     }
     if cli.trend {
         return modes::trend(cli.days, &cli.providers, &cli.storage).map(|_| 0);
     }
 
-    if !cli.prices.is_empty() {
-        let mut parsed = Vec::new();
-        for raw in &cli.prices {
-            let over = llmrace::cost::parse_price_override(raw)?;
-            parsed.push((over.key, over.rates));
-        }
-        llmrace::cost::set_rate_overrides(parsed);
-    }
-
-    let cfg = build_run_config(cli, config.as_ref())?;
+    let cfg = build_run_config_with_prices(cli, config.as_ref(), Some(&cli_prices))?;
     if let Some(spec) = &cfg.ramp {
         let levels = run::parse_ramp_levels(spec)?;
         run::ramp_race(cfg, &levels).await
@@ -983,19 +1026,42 @@ pub(crate) fn check_provider_credentials(selected: &[ProviderSpec]) -> Result<()
     Ok(())
 }
 
+pub(crate) fn discover_config_if_missing(
+    config: Option<&llmrace::config::Config>,
+) -> Result<Option<llmrace::config::Config>> {
+    match config {
+        Some(_) => Ok(None),
+        None => Ok(Some(
+            llmrace::config::Config::discover().with_context(|| "loading llmrace.toml")?,
+        )),
+    }
+}
+
 /// Resolves the CLI into the plain data the race path needs.
+#[cfg(test)]
 pub(crate) fn build_run_config(
     cli: Cli,
     config: Option<&llmrace::config::Config>,
 ) -> Result<RunConfig> {
-    let discovered = match config {
-        Some(_) => None,
-        None if !cli.providers.is_empty() || cli.sweep.is_some() || cli.judge.is_some() => {
-            Some(llmrace::config::Config::discover().with_context(|| "loading llmrace.toml")?)
-        }
-        None => None,
-    };
+    build_run_config_with_prices(cli, config, None)
+}
+
+pub(crate) fn build_run_config_with_prices(
+    cli: Cli,
+    config: Option<&llmrace::config::Config>,
+    preloaded_cli_prices: Option<&llmrace::cost::PriceBook>,
+) -> Result<RunConfig> {
+    let discovered = discover_config_if_missing(config)?;
     let effective_config = config.or(discovered.as_ref());
+    let owned_cli_prices;
+    let cli_prices = match preloaded_cli_prices {
+        Some(book) => book,
+        None => {
+            owned_cli_prices = build_cli_price_overrides(cli.price_file.as_deref(), &cli.prices)?;
+            &owned_cli_prices
+        }
+    };
+    let price_book = merge_config_pricing(effective_config, cli_prices)?;
     let selected = resolve_providers(&cli, effective_config)?;
     let mut custom_variants = effective_config
         .map(|c| c.variants.clone())
@@ -1108,7 +1174,7 @@ pub(crate) fn build_run_config(
         duration_secs: cli.duration,
         retries: cli.retries,
         sampling,
-        price_book: None,
+        price_book: Some(price_book),
         warmup_mode: cli.warmup_mode(),
         arrival_mode,
         max_in_flight,
