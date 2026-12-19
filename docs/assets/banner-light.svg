@@ -1,0 +1,77 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 920 196" width="920" height="196" role="img" aria-label="llmrace — The same request, every provider, one verdict">
+  <defs>
+    <linearGradient id="card-bg-l" x1="0" y1="0" x2="920" y2="196" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#ffffff"/>
+      <stop offset="60%" stop-color="#f8fafc"/>
+      <stop offset="100%" stop-color="#f1f5f9"/>
+    </linearGradient>
+    <linearGradient id="bar-1-l" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0%" stop-color="#059669"/>
+      <stop offset="100%" stop-color="#10b981"/>
+    </linearGradient>
+    <linearGradient id="bar-2-l" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0%" stop-color="#1d4ed8"/>
+      <stop offset="100%" stop-color="#0ea5e9"/>
+    </linearGradient>
+    <linearGradient id="bar-3-l" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0%" stop-color="#4338ca"/>
+      <stop offset="100%" stop-color="#6366f1"/>
+    </linearGradient>
+    <pattern id="grid-l" width="28" height="28" patternUnits="userSpaceOnUse">
+      <path d="M 28 0 L 0 0 0 28" fill="none" stroke="#0f172a" stroke-opacity="0.04" stroke-width="1"/>
+    </pattern>
+  </defs>
+
+  <rect width="920" height="196" rx="16" fill="url(#card-bg-l)"/>
+  <rect width="920" height="196" rx="16" fill="url(#grid-l)"/>
+  <rect x="0.75" y="0.75" width="918.5" height="194.5" rx="15.25" fill="none" stroke="#cbd5e1" stroke-width="1.5"/>
+
+  <!-- Geometric Brand Mark -->
+  <g transform="translate(42, 50)">
+    <rect width="60" height="60" rx="14" fill="#0f172a"/>
+    <rect x="12" y="16" width="30" height="6.5" rx="3.25" fill="url(#bar-1-l)"/>
+    <circle cx="46.5" cy="19.25" r="3.25" fill="#6ee7b7"/>
+    <rect x="12" y="27" width="25" height="6.5" rx="3.25" fill="url(#bar-2-l)"/>
+    <rect x="12" y="38" width="16" height="6.5" rx="3.25" fill="#64748b"/>
+  </g>
+
+  <!-- Wordmark + Tagline -->
+  <text x="122" y="88" fill="#0f172a" font-family="-apple-system, BlinkMacSystemFont, 'Inter', 'Segoe UI', Roboto, sans-serif" font-size="44" font-weight="800" letter-spacing="-0.04em">llmrace</text>
+  <rect x="274" y="61" width="76" height="24" rx="6" fill="#059669" fill-opacity="0.1" stroke="#059669" stroke-opacity="0.35"/>
+  <text x="312" y="77" text-anchor="middle" fill="#047857" font-family="ui-monospace, 'SF Mono', Menlo, Consolas, monospace" font-size="11" font-weight="700" letter-spacing="0.06em">SAFE RUST</text>
+
+  <text x="122" y="118" fill="#475569" font-family="-apple-system, BlinkMacSystemFont, 'Inter', 'Segoe UI', Roboto, sans-serif" font-size="16" font-weight="500">The same request. Every provider. One statistical verdict.</text>
+
+  <!-- Micro Telemetry Spec Row -->
+  <text x="42" y="158" fill="#64748b" font-family="ui-monospace, 'SF Mono', Menlo, Consolas, monospace" font-size="11" font-weight="600" letter-spacing="0.03em">SINGLE BINARY  ·  LOCAL STUDIO (--ui)  ·  WELCH CI GATE  ·  26+ PROVIDERS</text>
+
+  <!-- Right-side Architectural Telemetry Tower -->
+  <g transform="translate(578, 30)">
+    <rect width="302" height="136" rx="12" fill="#ffffff" stroke="#cbd5e1" stroke-width="1"/>
+    <text x="16" y="23" fill="#64748b" font-family="ui-monospace, 'SF Mono', Menlo, Consolas, monospace" font-size="10" font-weight="700" letter-spacing="0.08em">LIVE TELEMETRY</text>
+    <circle cx="242" cy="19.5" r="3" fill="#059669"/>
+    <text x="250" y="23" fill="#047857" font-family="ui-monospace, 'SF Mono', Menlo, Consolas, monospace" font-size="10" font-weight="700">p=0.002</text>
+    <line x1="16" y1="33" x2="286" y2="33" stroke="#e2e8f0"/>
+
+    <!-- Lane 1 -->
+    <text x="16" y="54" fill="#047857" font-family="ui-monospace, 'SF Mono', Menlo, Consolas, monospace" font-size="11" font-weight="700">#1 groq</text>
+    <rect x="104" y="45" width="120" height="8" rx="4" fill="#e2e8f0"/>
+    <rect x="104" y="45" width="120" height="8" rx="4" fill="url(#bar-1-l)"/>
+    <text x="286" y="53" text-anchor="end" fill="#0f172a" font-family="ui-monospace, 'SF Mono', Menlo, Consolas, monospace" font-size="11" font-weight="700">275 t/s</text>
+
+    <!-- Lane 2 -->
+    <text x="16" y="80" fill="#334155" font-family="ui-monospace, 'SF Mono', Menlo, Consolas, monospace" font-size="11" font-weight="600">#2 claude</text>
+    <rect x="104" y="71" width="120" height="8" rx="4" fill="#e2e8f0"/>
+    <rect x="104" y="71" width="66" height="8" rx="4" fill="url(#bar-2-l)"/>
+    <text x="286" y="79" text-anchor="end" fill="#334155" font-family="ui-monospace, 'SF Mono', Menlo, Consolas, monospace" font-size="11">148 t/s</text>
+
+    <!-- Lane 3 -->
+    <text x="16" y="106" fill="#64748b" font-family="ui-monospace, 'SF Mono', Menlo, Consolas, monospace" font-size="11" font-weight="600">#3 openai</text>
+    <rect x="104" y="97" width="120" height="8" rx="4" fill="#e2e8f0"/>
+    <rect x="104" y="97" width="48" height="8" rx="4" fill="url(#bar-3-l)"/>
+    <text x="286" y="105" text-anchor="end" fill="#64748b" font-family="ui-monospace, 'SF Mono', Menlo, Consolas, monospace" font-size="11">109 t/s</text>
+
+    <!-- Footer Pill -->
+    <text x="16" y="126" fill="#64748b" font-family="ui-monospace, 'SF Mono', Menlo, Consolas, monospace" font-size="10">TTFT 138ms · 4/4 pass · $0.00008/pass</text>
+  </g>
+</svg>
