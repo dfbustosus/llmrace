@@ -436,9 +436,13 @@ impl LaneSummary {
     /// not part of the per-request usage and is not included.
     #[must_use]
     pub fn cost_per_run_usd(&self) -> Option<f64> {
-        let rates =
-            crate::cost::token_rates_for(self.price_book.as_ref(), &self.name, &self.model)?;
-        Some(crate::cost::usage_cost_usd(rates, self.priced_usage()))
+        let rates = crate::cost::validated_token_rates_for(
+            self.price_book.as_ref(),
+            &self.name,
+            &self.model,
+        )?;
+        let usd = crate::cost::usage_cost_usd(rates, self.priced_usage());
+        (usd.is_finite() && usd >= 0.0).then_some(usd)
     }
 
     /// Cost per single successful request in USD, when the model has known pricing.
@@ -471,8 +475,11 @@ impl LaneSummary {
     /// unpriced, no requests were task-checked, or zero checked requests passed.
     #[must_use]
     pub fn cost_per_pass_usd(&self) -> Option<f64> {
-        let rates =
-            crate::cost::token_rates_for(self.price_book.as_ref(), &self.name, &self.model)?;
+        let rates = crate::cost::validated_token_rates_for(
+            self.price_book.as_ref(),
+            &self.name,
+            &self.model,
+        )?;
         let mut total_cost = 0.0_f64;
         let mut passed: usize = 0;
 
@@ -625,7 +632,11 @@ impl LaneSummary {
     /// no rate for that bucket, so those tokens were billed at the input rate.
     #[must_use]
     pub fn cache_discount_applied(&self) -> bool {
-        match crate::cost::token_rates_for(self.price_book.as_ref(), &self.name, &self.model) {
+        match crate::cost::validated_token_rates_for(
+            self.price_book.as_ref(),
+            &self.name,
+            &self.model,
+        ) {
             Some(rates) => crate::cost::cache_rates_cover(rates, self.priced_usage()),
             None => true,
         }
@@ -1137,8 +1148,11 @@ impl LaneSummary {
         if !self.prompt_tokens_measured() {
             return None;
         }
-        let rates =
-            crate::cost::token_rates_for(self.price_book.as_ref(), &self.name, &self.model)?;
+        let rates = crate::cost::validated_token_rates_for(
+            self.price_book.as_ref(),
+            &self.name,
+            &self.model,
+        )?;
         crate::cost::cache_savings_usd(rates, self.priced_usage())
     }
 
