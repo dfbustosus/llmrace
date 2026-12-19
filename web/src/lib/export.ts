@@ -28,6 +28,24 @@ function escapeXml(value: string): string {
     .replace(/'/g, '&apos;');
 }
 
+function truncateChars(value: string, maxChars: number): string {
+  const chars = Array.from(value);
+  return chars.length > maxChars ? `${chars.slice(0, maxChars).join('')}…` : value;
+}
+
+function shortVerdictName(raw: string): string {
+  const clean = stripControl(raw);
+  const slashIdx = clean.lastIndexOf('/');
+  if (slashIdx > 0 && slashIdx < clean.length - 1) {
+    const prefix = clean.slice(0, slashIdx);
+    const leaf = clean.slice(slashIdx + 1);
+    if (prefix.includes('/') && prefix.split('/').every((seg) => seg.length > 0)) {
+      return truncateChars(leaf, 24);
+    }
+  }
+  return truncateChars(clean, 24);
+}
+
 export function shellQuote(raw: string): string {
   const clean = stripControl(raw);
   return /^[a-zA-Z0-9._:=/-]+$/.test(clean) && !clean.startsWith('-')
@@ -151,8 +169,8 @@ export function buildStudioRaceCardSvg(
       : null;
   const verdictLine = sig
     ? sig.significant
-      ? `Welch t-test: ${stripControl(sig.a)} vs ${stripControl(sig.b)}  |  delta ${sig.delta_ms >= 0 ? '+' : ''}${Math.round(sig.delta_ms)} ms  |  statistically significant (p = ${sig.p_value < 0.001 ? '<0.001' : sig.p_value.toFixed(3)})`
-      : `Welch t-test: ${stripControl(sig.a)} vs ${stripControl(sig.b)}  |  delta ${sig.delta_ms >= 0 ? '+' : ''}${Math.round(sig.delta_ms)} ms  |  not significant (p = ${sig.p_value.toFixed(2)})`
+      ? `Welch t-test: ${shortVerdictName(sig.a)} vs ${shortVerdictName(sig.b)} · delta ${sig.delta_ms >= 0 ? '+' : ''}${Math.round(sig.delta_ms)} ms · statistically significant (p = ${sig.p_value < 0.001 ? '<0.001' : sig.p_value.toFixed(3)})`
+      : `Welch t-test: ${shortVerdictName(sig.a)} vs ${shortVerdictName(sig.b)} · delta ${sig.delta_ms >= 0 ? '+' : ''}${Math.round(sig.delta_ms)} ms · not significant (p = ${sig.p_value.toFixed(2)})`
     : stripControl(report.verdict || 'Head-to-head streaming LLM telemetry');
 
   const reqSha = typeof report.request_sha256 === 'string' ? stripControl(report.request_sha256) : '';
@@ -168,29 +186,48 @@ export function buildStudioRaceCardSvg(
   const lines: string[] = [
     `<svg xmlns="http://www.w3.org/2000/svg" width="${W}" height="${H}" viewBox="0 0 ${W} ${H}">`,
     `<defs>`,
-    `  <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1"><stop offset="0%" stop-color="#09090b"/><stop offset="100%" stop-color="#11131a"/></linearGradient>`,
-    `  <linearGradient id="winbar" x1="0" y1="0" x2="1" y2="0"><stop offset="0%" stop-color="#059669"/><stop offset="100%" stop-color="#10b981"/></linearGradient>`,
+    `  <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1"><stop offset="0%" stop-color="#090a0f"/><stop offset="100%" stop-color="#101420"/></linearGradient>`,
+    `  <linearGradient id="winbar" x1="0" y1="0" x2="1" y2="0"><stop offset="0%" stop-color="#059669"/><stop offset="100%" stop-color="#34d399"/></linearGradient>`,
     `  <linearGradient id="bar" x1="0" y1="0" x2="1" y2="0"><stop offset="0%" stop-color="#2563eb"/><stop offset="100%" stop-color="#38bdf8"/></linearGradient>`,
     `</defs>`,
     `<rect width="${W}" height="${H}" rx="16" fill="url(#bg)"/>`,
-    `<rect x="1" y="1" width="${W - 2}" height="${H - 2}" rx="15" fill="none" stroke="#27272a" stroke-width="1.5"/>`,
-    `<text x="32" y="42" fill="#f4f4f5" font-family="-apple-system,BlinkMacSystemFont,Inter,sans-serif" font-size="22" font-weight="800" letter-spacing="-0.02em">llmrace</text>`,
-    `<rect x="120" y="23" width="66" height="22" rx="6" fill="#1d4ed8" fill-opacity="0.24" stroke="#3b82f6" stroke-opacity="0.5"/>`,
-    `<text x="153" y="38" text-anchor="middle" fill="#60a5fa" font-family="ui-monospace,SFMono-Regular,Menlo,monospace" font-size="11" font-weight="700">STUDIO</text>`,
-    `<text x="${W - 32}" y="40" text-anchor="end" fill="#71717a" font-family="ui-monospace,SFMono-Regular,Menlo,monospace" font-size="12">${escapeXml(subtitle)}</text>`,
-    `<line x1="32" y1="62" x2="${W - 32}" y2="62" stroke="#27272a"/>`,
-    `<text x="32" y="86" fill="#71717a" font-family="ui-monospace,SFMono-Regular,Menlo,monospace" font-size="11" font-weight="700">LANE</text>`,
-    `<text x="310" y="86" fill="#71717a" font-family="ui-monospace,SFMono-Regular,Menlo,monospace" font-size="11" font-weight="700">GOODPUT (TOK/S)</text>`,
-    `<text x="645" y="86" text-anchor="end" fill="#71717a" font-family="ui-monospace,SFMono-Regular,Menlo,monospace" font-size="11" font-weight="700">TTFT</text>`,
-    `<text x="725" y="86" text-anchor="end" fill="#71717a" font-family="ui-monospace,SFMono-Regular,Menlo,monospace" font-size="11" font-weight="700">P95</text>`,
-    `<text x="795" y="86" text-anchor="end" fill="#71717a" font-family="ui-monospace,SFMono-Regular,Menlo,monospace" font-size="11" font-weight="700">PASS</text>`,
-    `<text x="875" y="86" text-anchor="end" fill="#71717a" font-family="ui-monospace,SFMono-Regular,Menlo,monospace" font-size="11" font-weight="700">$/PASS</text>`,
-    `<text x="${W - 32}" y="86" text-anchor="end" fill="#71717a" font-family="ui-monospace,SFMono-Regular,Menlo,monospace" font-size="11" font-weight="700">SCORE</text>`,
+    `<rect x="1" y="1" width="${W - 2}" height="${H - 2}" rx="15" fill="none" stroke="#232838" stroke-width="1.5"/>`,
+    `<g transform="translate(32, 22)">`,
+    `  <rect width="26" height="26" rx="7" fill="#151924" stroke="#ffffff" stroke-opacity="0.14"/>`,
+    `  <rect x="5" y="6.5" width="12" height="3" rx="1.5" fill="url(#winbar)"/>`,
+    `  <circle cx="19.5" cy="8" r="1.5" fill="#6ee7b7"/>`,
+    `  <rect x="5" y="11.5" width="10.5" height="3" rx="1.5" fill="url(#bar)"/>`,
+    `  <rect x="5" y="16.5" width="7" height="3" rx="1.5" fill="#64748b"/>`,
+    `</g>`,
+    `<text x="68" y="42" fill="#f8fafc" font-family="-apple-system,BlinkMacSystemFont,Inter,sans-serif" font-size="22" font-weight="800" letter-spacing="-0.03em">llmrace</text>`,
+    `<rect x="156" y="23" width="66" height="22" rx="6" fill="#0ea5e9" fill-opacity="0.16" stroke="#38bdf8" stroke-opacity="0.45"/>`,
+    `<text x="189" y="38" text-anchor="middle" fill="#7dd3fc" font-family="ui-monospace,SFMono-Regular,Menlo,monospace" font-size="11" font-weight="700" letter-spacing="0.06em">STUDIO</text>`,
+    `<text x="${W - 32}" y="40" text-anchor="end" fill="#94a3b8" font-family="ui-monospace,SFMono-Regular,Menlo,monospace" font-size="12">${escapeXml(subtitle)}</text>`,
+    `<line x1="32" y1="62" x2="${W - 32}" y2="62" stroke="#1e2433"/>`,
+    `<text x="32" y="86" fill="#64748b" font-family="ui-monospace,SFMono-Regular,Menlo,monospace" font-size="10.5" font-weight="700" letter-spacing="0.06em">LANE</text>`,
+    `<text x="310" y="86" fill="#64748b" font-family="ui-monospace,SFMono-Regular,Menlo,monospace" font-size="10.5" font-weight="700" letter-spacing="0.06em">GOODPUT (TOK/S)</text>`,
+    `<text x="645" y="86" text-anchor="end" fill="#64748b" font-family="ui-monospace,SFMono-Regular,Menlo,monospace" font-size="10.5" font-weight="700" letter-spacing="0.06em">TTFT</text>`,
+    `<text x="725" y="86" text-anchor="end" fill="#64748b" font-family="ui-monospace,SFMono-Regular,Menlo,monospace" font-size="10.5" font-weight="700" letter-spacing="0.06em">P95</text>`,
+    `<text x="795" y="86" text-anchor="end" fill="#64748b" font-family="ui-monospace,SFMono-Regular,Menlo,monospace" font-size="10.5" font-weight="700" letter-spacing="0.06em">PASS</text>`,
+    `<text x="875" y="86" text-anchor="end" fill="#64748b" font-family="ui-monospace,SFMono-Regular,Menlo,monospace" font-size="10.5" font-weight="700" letter-spacing="0.06em">$/PASS</text>`,
+    `<text x="${W - 32}" y="86" text-anchor="end" fill="#64748b" font-family="ui-monospace,SFMono-Regular,Menlo,monospace" font-size="10.5" font-weight="700" letter-spacing="0.06em">SCORE</text>`,
   ];
 
   ranked.forEach((lane, idx) => {
     const y = headerH + idx * rowH;
-    const label = laneDisplayName(lane, report.providers);
+    const rawLabel = laneDisplayName(lane, report.providers);
+    const cleanModel = stripControl(lane.model || '');
+    const slashIdx = cleanModel.lastIndexOf('/');
+    const hasNestedVendor =
+      rawLabel.startsWith(`${stripControl(lane.provider)}/`) &&
+      slashIdx > 0 &&
+      slashIdx < cleanModel.length - 1;
+    const baseLabel = hasNestedVendor ? cleanModel.slice(slashIdx + 1) : rawLabel;
+    const cleanVariant = typeof lane.variant === 'string' ? stripControl(lane.variant).trim() : '';
+    const label = cleanVariant ? `${baseLabel} [${cleanVariant}]` : baseLabel;
+    const sublabel = hasNestedVendor
+      ? `${stripControl(lane.provider)} · ${cleanModel.slice(0, slashIdx)}`
+      : cleanModel;
     const gp = laneGoodput(lane);
     const barW = Math.max(8, (gp / maxGoodput) * 230);
     const passRate = laneTaskRate(lane);
@@ -199,56 +236,56 @@ export function buildStudioRaceCardSvg(
     const isLeader = idx === 0;
 
     lines.push(
-      `<rect x="24" y="${y}" width="${W - 48}" height="${rowH - 8}" rx="9" fill="${isLeader ? '#10b981' : '#18181b'}" fill-opacity="${isLeader ? '0.09' : '0.85'}" stroke="${isLeader ? '#10b981' : '#27272a'}" stroke-opacity="${isLeader ? '0.4' : '0.9'}"/>`,
+      `<rect x="24" y="${y}" width="${W - 48}" height="${rowH - 8}" rx="9" fill="${isLeader ? '#10b981' : '#151924'}" fill-opacity="${isLeader ? '0.09' : '0.92'}" stroke="${isLeader ? '#10b981' : '#232838'}" stroke-opacity="${isLeader ? '0.4' : '1'}"/>`,
     );
     lines.push(
-      `<text x="38" y="${y + 21}" fill="${isLeader ? '#34d399' : '#f4f4f5'}" font-family="ui-monospace,SFMono-Regular,Menlo,monospace" font-size="13" font-weight="700">#${idx + 1} ${escapeXml(label.slice(0, 28))}</text>`,
+      `<text x="38" y="${y + 21}" fill="${isLeader ? '#34d399' : '#f8fafc'}" font-family="ui-monospace,SFMono-Regular,Menlo,monospace" font-size="13" font-weight="700">#${idx + 1} ${escapeXml(label.slice(0, 28))}</text>`,
     );
     lines.push(
-      `<text x="38" y="${y + 37}" fill="#71717a" font-family="ui-monospace,SFMono-Regular,Menlo,monospace" font-size="10.5">${escapeXml(stripControl(lane.model || '').slice(0, 34))}</text>`,
+      `<text x="38" y="${y + 37}" fill="#64748b" font-family="ui-monospace,SFMono-Regular,Menlo,monospace" font-size="10.5">${escapeXml(sublabel.slice(0, 34))}</text>`,
     );
     lines.push(
-      `<rect x="310" y="${y + 15}" width="230" height="14" rx="7" fill="#27272a"/>`,
+      `<rect x="310" y="${y + 15}" width="230" height="14" rx="7" fill="#1e2433"/>`,
     );
     lines.push(
       `<rect x="310" y="${y + 15}" width="${barW.toFixed(1)}" height="14" rx="7" fill="url(#${isLeader ? 'winbar' : 'bar'})"/>`,
     );
     lines.push(
-      `<text x="550" y="${y + 27}" fill="#e4e4e7" font-family="ui-monospace,SFMono-Regular,Menlo,monospace" font-size="12" font-weight="700">${gp.toFixed(1)}</text>`,
+      `<text x="550" y="${y + 27}" fill="${isLeader ? '#34d399' : '#e2e8f0'}" font-family="ui-monospace,SFMono-Regular,Menlo,monospace" font-size="12" font-weight="700">${gp.toFixed(1)}</text>`,
     );
     lines.push(
       `<text x="645" y="${y + 27}" text-anchor="end" fill="#fbbf24" font-family="ui-monospace,SFMono-Regular,Menlo,monospace" font-size="12">${escapeXml(fmtMs(lane.mean_ttfb_ms))}</text>`,
     );
     lines.push(
-      `<text x="725" y="${y + 27}" text-anchor="end" fill="#d4d4d8" font-family="ui-monospace,SFMono-Regular,Menlo,monospace" font-size="12">${escapeXml(fmtMs(lane.p95_total_ms))}</text>`,
+      `<text x="725" y="${y + 27}" text-anchor="end" fill="#cbd5e1" font-family="ui-monospace,SFMono-Regular,Menlo,monospace" font-size="12">${escapeXml(fmtMs(lane.p95_total_ms))}</text>`,
     );
     lines.push(
       `<text x="795" y="${y + 27}" text-anchor="end" fill="${passRate !== null && passRate < 1 ? '#fb7185' : '#34d399'}" font-family="ui-monospace,SFMono-Regular,Menlo,monospace" font-size="12" font-weight="700">${escapeXml(passText)}</text>`,
     );
     lines.push(
-      `<text x="875" y="${y + 27}" text-anchor="end" fill="#d4d4d8" font-family="ui-monospace,SFMono-Regular,Menlo,monospace" font-size="12">${escapeXml(fmtUsd(lane.cost_per_pass_usd ?? lane.cost_per_run_usd))}</text>`,
+      `<text x="875" y="${y + 27}" text-anchor="end" fill="#cbd5e1" font-family="ui-monospace,SFMono-Regular,Menlo,monospace" font-size="12">${escapeXml(fmtUsd(lane.cost_per_pass_usd ?? lane.cost_per_run_usd))}</text>`,
     );
     lines.push(
-      `<text x="${W - 32}" y="${y + 27}" text-anchor="end" fill="${isLeader ? '#34d399' : '#60a5fa'}" font-family="ui-monospace,SFMono-Regular,Menlo,monospace" font-size="13" font-weight="800">${scoreVal !== undefined ? scoreVal.toFixed(1) : '—'}</text>`,
+      `<text x="${W - 32}" y="${y + 27}" text-anchor="end" fill="${isLeader ? '#34d399' : '#38bdf8'}" font-family="ui-monospace,SFMono-Regular,Menlo,monospace" font-size="13" font-weight="800">${scoreVal !== undefined ? scoreVal.toFixed(1) : '—'}</text>`,
     );
   });
 
   const fy = H - footerH + 10;
-  lines.push(`<line x1="32" y1="${fy}" x2="${W - 32}" y2="${fy}" stroke="#27272a"/>`);
+  lines.push(`<line x1="32" y1="${fy}" x2="${W - 32}" y2="${fy}" stroke="#1e2433"/>`);
   lines.push(
-    `<text x="32" y="${fy + 25}" fill="${sig?.significant ? '#34d399' : '#a1a1aa'}" font-family="ui-monospace,SFMono-Regular,Menlo,monospace" font-size="11.5" font-weight="600">${escapeXml(verdictLine.slice(0, 108))}</text>`,
+    `<text x="32" y="${fy + 25}" fill="${sig?.significant ? '#34d399' : '#94a3b8'}" font-family="ui-monospace,SFMono-Regular,Menlo,monospace" font-size="11.5" font-weight="600">${escapeXml(verdictLine.slice(0, 120))}</text>`,
   );
   if (roiHeadline) {
     const ry = fy + 36;
     lines.push(
-      `<rect x="24" y="${ry}" width="${W - 48}" height="28" rx="7" fill="#052e16" fill-opacity="0.7" stroke="#10b981" stroke-opacity="0.45"/>`,
+      `<rect x="24" y="${ry}" width="${W - 48}" height="28" rx="7" fill="#052e16" fill-opacity="0.65" stroke="#10b981" stroke-opacity="0.45"/>`,
     );
     lines.push(
       `<text x="38" y="${ry + 18}" fill="#34d399" font-family="ui-monospace,SFMono-Regular,Menlo,monospace" font-size="11.5" font-weight="700">${escapeXml(roiHeadline.slice(0, 114))}</text>`,
     );
   }
   lines.push(
-    `<text x="${W - 32}" y="${fy + roiH + 45}" text-anchor="end" fill="#52525b" font-family="ui-monospace,SFMono-Regular,Menlo,monospace" font-size="11">github.com/dfbustosus/llmrace  ·  single-binary safe Rust</text>`,
+    `<text x="${W - 32}" y="${fy + roiH + 45}" text-anchor="end" fill="#64748b" font-family="ui-monospace,SFMono-Regular,Menlo,monospace" font-size="11">github.com/dfbustosus/llmrace  ·  single-binary safe Rust</text>`,
   );
   lines.push(`</svg>`);
   return lines.join('\n');
@@ -282,7 +319,7 @@ export async function svgToPngBlob(svgText: string, scale = 2): Promise<Blob> {
     canvas.height = h;
     const ctx = canvas.getContext('2d');
     if (!ctx) throw new Error('Canvas 2D context unavailable');
-    ctx.fillStyle = '#09090b';
+    ctx.fillStyle = '#090a0f';
     ctx.fillRect(0, 0, w, h);
     ctx.drawImage(img, 0, 0, w, h);
     return await new Promise<Blob>((resolve, reject) => {
