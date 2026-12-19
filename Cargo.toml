@@ -42,7 +42,8 @@ exclude = [
   "flake.nix",
   "RELEASE.md",
   "deny.toml",
-  "tests/contracts.py",
+  "scripts/**",
+  "tests/*.py",
   "llmrace-report.*",
 ]
 
