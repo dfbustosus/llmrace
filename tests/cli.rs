@@ -1123,6 +1123,7 @@ fn cli_contract_every_documented_flag_exists() {
         "--quiet",
         "--init",
         "--price",
+        "--price-file",
         "--completions",
         "--man",
         "--schema",
@@ -3869,6 +3870,213 @@ fn tag_and_monthly_requests_stamp_all_reports_and_reject_invalid_inputs() {
         .output()
         .expect("spawn llmrace --local --suite");
     assert!(!local_suite.status.success());
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn pricing_precedence_config_price_file_cli_suite_and_conflicts() {
+    let dir =
+        std::env::temp_dir().join(format!("llmrace-pricing-precedence-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+
+    // 1. llmrace.toml [pricing] applies on standard races (lowest override tier).
+    std::fs::write(
+        dir.join("llmrace.toml"),
+        r#"
+[pricing]
+"mock/mock-1" = { input = 10, output = 20 }
+"#,
+    )
+    .unwrap();
+    let cfg_md = dir.join("cfg.md");
+    let cfg_out = Command::new(env!("CARGO_BIN_EXE_llmrace"))
+        .current_dir(&dir)
+        .args([
+            "mock",
+            "--runs",
+            "1",
+            "--warmup",
+            "0",
+            "--no-tui",
+            "--quiet",
+            "--json",
+            "--out",
+            cfg_md.to_str().unwrap(),
+        ])
+        .output()
+        .expect("run with llmrace.toml [pricing]");
+    assert!(
+        cfg_out.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&cfg_out.stderr)
+    );
+    let cfg_json: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(dir.join("cfg.json")).unwrap()).unwrap();
+    let cfg_cost = cfg_json["providers"][0]["cost_per_run_usd"]
+        .as_f64()
+        .expect("[pricing] must price mock lane");
+    assert!(cfg_cost > 0.0, "expected positive cost, got {cfg_cost}");
+
+    // 2. --price-file (JSON) overrides llmrace.toml [pricing] (10x higher -> ~10x cost).
+    let price_json = dir.join("team-prices.json");
+    std::fs::write(
+        &price_json,
+        r#"{"pricing": {"mock/mock-1": {"input": 100, "output": 200}}}"#,
+    )
+    .unwrap();
+    let file_md = dir.join("file.md");
+    let file_out = Command::new(env!("CARGO_BIN_EXE_llmrace"))
+        .current_dir(&dir)
+        .args([
+            "mock",
+            "--runs",
+            "1",
+            "--warmup",
+            "0",
+            "--no-tui",
+            "--quiet",
+            "--price-file",
+            price_json.to_str().unwrap(),
+            "--json",
+            "--out",
+            file_md.to_str().unwrap(),
+        ])
+        .output()
+        .expect("run with --price-file");
+    assert!(
+        file_out.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&file_out.stderr)
+    );
+    let file_json: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(dir.join("file.json")).unwrap()).unwrap();
+    let file_cost = file_json["providers"][0]["cost_per_run_usd"]
+        .as_f64()
+        .expect("--price-file must price mock lane");
+    assert!(
+        (file_cost / cfg_cost - 10.0).abs() < 0.05,
+        "expected ~10x cost from --price-file ({file_cost} vs {cfg_cost})"
+    );
+
+    // 3. --price overrides --price-file (another 2x higher -> ~20x config cost).
+    let cli_md = dir.join("cli.md");
+    let cli_out = Command::new(env!("CARGO_BIN_EXE_llmrace"))
+        .current_dir(&dir)
+        .args([
+            "mock",
+            "--runs",
+            "1",
+            "--warmup",
+            "0",
+            "--no-tui",
+            "--quiet",
+            "--price-file",
+            price_json.to_str().unwrap(),
+            "--price",
+            "mock/mock-1=200:400",
+            "--json",
+            "--out",
+            cli_md.to_str().unwrap(),
+        ])
+        .output()
+        .expect("run with --price over --price-file");
+    assert!(cli_out.status.success());
+    let cli_json: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(dir.join("cli.json")).unwrap()).unwrap();
+    let cli_cost = cli_json["providers"][0]["cost_per_run_usd"]
+        .as_f64()
+        .expect("--price must override --price-file");
+    assert!(
+        (cli_cost / file_cost - 2.0).abs() < 0.05,
+        "expected ~2x cost from --price ({cli_cost} vs {file_cost})"
+    );
+
+    // 4. --suite inherits --price-file cleanly.
+    let suite_toml = dir.join("suite.toml");
+    std::fs::write(
+        &suite_toml,
+        r#"
+[[suite]]
+name = "priced"
+description = "verify suite pricing"
+providers = ["mock"]
+prompt = "hi"
+runs = 1
+warmup = 0
+max_tokens = 32
+"#,
+    )
+    .unwrap();
+    let suite_md = dir.join("suite.md");
+    let suite_out = Command::new(env!("CARGO_BIN_EXE_llmrace"))
+        .current_dir(&dir)
+        .args([
+            "--suite",
+            suite_toml.to_str().unwrap(),
+            "--price-file",
+            price_json.to_str().unwrap(),
+            "--no-tui",
+            "--quiet",
+            "--json",
+            "--out",
+            suite_md.to_str().unwrap(),
+        ])
+        .output()
+        .expect("run --suite with --price-file");
+    assert!(
+        suite_out.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&suite_out.stderr)
+    );
+    let suite_entry_json: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(dir.join("suite-priced.json")).unwrap())
+            .unwrap();
+    assert!(
+        suite_entry_json["providers"][0]["cost_per_run_usd"]
+            .as_f64()
+            .is_some_and(|c| c > 0.0),
+        "suite entry must receive --price-file pricing"
+    );
+
+    // 5. --mcp rejects --price-file and --price at parse time.
+    for args in [
+        vec!["--mcp", "--price-file", price_json.to_str().unwrap()],
+        vec!["--mcp", "--price", "mock/mock-fast=1:2"],
+    ] {
+        let out = Command::new(env!("CARGO_BIN_EXE_llmrace"))
+            .current_dir(&dir)
+            .args(&args)
+            .output()
+            .expect("spawn --mcp with pricing flag");
+        assert!(!out.status.success(), "expected failure for {args:?}");
+    }
+
+    // 6. Malformed --price-file containing a secret must fail without echoing the secret.
+    let secret = "sk-test-SECRET-VALUE-99999";
+    let bad_file = dir.join("bad.toml");
+    std::fs::write(&bad_file, format!("API_KEY={secret}\n[broken\n")).unwrap();
+    let bad_out = Command::new(env!("CARGO_BIN_EXE_llmrace"))
+        .current_dir(&dir)
+        .args([
+            "mock",
+            "--runs",
+            "1",
+            "--warmup",
+            "0",
+            "--no-tui",
+            "--price-file",
+            bad_file.to_str().unwrap(),
+        ])
+        .output()
+        .expect("spawn with malformed --price-file");
+    assert!(!bad_out.status.success());
+    let stderr = String::from_utf8_lossy(&bad_out.stderr);
+    assert!(
+        !stderr.contains(secret),
+        "secret leaked in stderr: {stderr}"
+    );
 
     let _ = std::fs::remove_dir_all(&dir);
 }
