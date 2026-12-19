@@ -46,7 +46,9 @@ jobs:
       - name: Report contracts, terminal runtime, and wheel installation
         env:
           LLMRACE_EXPECT_SQLITE: "0"
-        run: python tests/contracts.py
+        run: |
+          python tests/contracts.py
+          python -m unittest tests/test_leaderboard_submission.py -v
   sqlite:
     name: sqlite feature (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
