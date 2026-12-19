@@ -7,9 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.54.0] - 2026-12-19
+
+One-command local LLM hardware shootouts (`llmrace --local`), one-command hardened CI gate scaffolding (`llmrace --init-ci`), RFC-4180 CSV evaluation workload importer (`--import-workload --import-format csv`), custom team/self-hosted pricing (`--price-file <TOML|JSON>` & `[pricing]` in `llmrace.toml`) with scoped `PriceBook` threading & automated weekly pricing freshness audit, zero-backend interactive Studio `#share=v1.` permalinks, geometric vector brand identity & Product Landing Page + verified Community Open LLM Leaderboard (`https://dfbustosus.github.io/llmrace/`), redesigned Web Studio & `--card` telemetry SVGs, and `ubuntu:24.04` Docker base CVE hardening.
+
 ### Added
 
-- **Additive public pricing & config APIs (semver minor notice):**
+- **Additive public library API (semver minor notice):**
+  - `import::ImportFormat::Csv` (RFC-4180 CSV workload format variant)
+  - `import::MAX_CSV_COLUMNS` (`256`-column safety bound)
   - `cost::{MAX_PRICE_FILE_BYTES, MAX_PRICE_ENTRIES, MAX_PRICE_KEY_LEN, MAX_RATE_PER_MILLION_USD}`
   - `cost::TokenRates::{validate, Deserialize}` (shorthand `"in:out[:cached[:write[:write_1h]]]"` or structured table `{ input, output, cache_read?, cache_write?, cache_write_1h? }`)
   - `cost::PriceBook::{len, is_empty, merge, from_toml_str, from_json_str, load_file}`
@@ -20,16 +26,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - Eliminated process-global `set_rate_overrides` calls in the CLI binary by threading a scoped `PriceBook` across standard races (including bare auto-detect, `--local`, and `--endpoint`), `--suite`, `--watch`, `--ramp`, `--ramp-rps`, `--ui`, `--recommend`, `Tui`, `judge::grade_summaries`, and startup-loaded `--mcp` (strictly keeping custom `[providers]` isolated from MCP), with parent-provider alias fallback (`openai-responses/` → `openai/`, `vertex/` → `gemini/`) on user overrides and `--doctor` pricing-only config reporting
 - **Automated Weekly Pricing Freshness Audit (`scripts/audit_pricing.py`, `.github/workflows/pricing-audit.yml`, `tests/test_audit_pricing.py`, `.github/workflows/ci.yml`)**:
   - Added a zero-dependency stdlib Python audit comparing `src/cost.rs` built-in rates and `PRICING_AS_OF` against OpenRouter's public catalog every Monday (strict HTTPS-only allowlist, redirect blocking, 10 MiB & 30s deadline caps, `src/cost.rs` parser self-check, CommonMark Markdown/BiDi sanitization, and bot-owned GitHub Issue upsert on drift), tested offline cross-platform in CI
-
-## [1.54.0] - 2026-12-19
-
-One-command local LLM hardware shootouts (`llmrace --local`), one-command hardened CI gate scaffolding (`llmrace --init-ci`), RFC-4180 CSV evaluation workload importer (`--import-workload --import-format csv`), zero-backend interactive Studio `#share=v1.` permalinks, geometric vector brand identity & Product Landing Page + verified Community Open LLM Leaderboard (`https://dfbustosus.github.io/llmrace/`), redesigned Web Studio & `--card` telemetry SVGs, and `ubuntu:24.04` Docker base CVE hardening.
-
-### Added
-
-- **Additive public library API (semver minor notice):**
-  - `import::ImportFormat::Csv` (RFC-4180 CSV workload format variant)
-  - `import::MAX_CSV_COLUMNS` (`256`-column safety bound)
 - **One-Command Local LLM Hardware Shootout (`--local`, `src/main.rs`, `src/ui/api.rs`)**:
   - Added `--local` to auto-discover all listening local inference servers (`ollama`, `mlx`, `llamacpp`, `vllm`, `sglang`, `lmstudio`), auto-stamp host hardware (`os arch · N cores`) into `--tag` when no explicit `--tag` is supplied, and optionally combine with explicit cloud lanes (e.g. `llmrace --local openai --winner --card`) for local-vs-cloud shootouts
   - Deduplicated host hardware summary detection into shared `host_hardware_label()` used by both `--local` and Studio `GET /api/meta`
