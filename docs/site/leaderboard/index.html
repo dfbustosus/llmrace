@@ -62,7 +62,7 @@
         </nav>
 
         <div class="nav-actions">
-          <a class="btn btn-sm btn-ghost" href="https://github.com/dfbustosus/llmrace/discussions" target="_blank" rel="noopener noreferrer">
+          <a class="btn btn-sm btn-ghost" href="https://github.com/dfbustosus/llmrace/issues/new?template=hardware-shootout.yml" target="_blank" rel="noopener noreferrer">
             Submit Run
           </a>
           <a class="btn btn-sm btn-primary" href="../studio/">Open Studio</a>
@@ -120,13 +120,14 @@
             <div>
               <h2 style="font-size: 18px; margin-bottom: 6px">Submit your Apple Silicon, RTX 5090, or H100 shootout</h2>
               <p class="section-sub" style="font-size: 13.5px">
-                Run <code>llmrace --local --preset coding --winner --card --json</code> (or race any
-                cloud models with <code>--tag</code>) and share your SVG card + JSON in GitHub
-                Discussions to join the verified community index.
+                Run <code>llmrace --local --preset coding -n 5 --warmup 1 --winner --json</code>
+                and submit your <code>llmrace-report.json</code> via our verified Hardware Shootout
+                form. An automated check verifies canonical <code>request_sha256</code> digests and
+                generates a <code>#share=v1.</code> Studio preview link.
               </p>
             </div>
             <div class="bench-actions">
-              <a class="btn btn-sm btn-primary" href="https://github.com/dfbustosus/llmrace/discussions" target="_blank" rel="noopener noreferrer">
+              <a class="btn btn-sm btn-primary" href="https://github.com/dfbustosus/llmrace/issues/new?template=hardware-shootout.yml" target="_blank" rel="noopener noreferrer">
                 Share Hardware Run →
               </a>
             </div>
