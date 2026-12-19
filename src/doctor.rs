@@ -239,23 +239,20 @@ fn format_config_detail(config: &Config) -> String {
     if !config.variants.is_empty() {
         parts.push(format!("{} variant(s)", config.variants.len()));
     }
+    if !config.pricing.is_empty() {
+        parts.push(format!("{} price override(s)", config.pricing.len()));
+    }
     parts.join("; ")
 }
 
 /// Checks config discovery: which file wins and how many profiles/providers it holds.
 pub fn check_config() -> Check {
     match Config::discover() {
-        Ok(config)
-            if config.profiles.is_empty()
-                && config.providers.is_empty()
-                && config.variants.is_empty() =>
-        {
-            Check {
-                name: "config".into(),
-                status: Status::Warn,
-                detail: "no llmrace.toml found (optional)".into(),
-            }
-        }
+        Ok(config) if config.is_empty() => Check {
+            name: "config".into(),
+            status: Status::Warn,
+            detail: "no llmrace.toml found (optional)".into(),
+        },
         Ok(config) => Check {
             name: "config".into(),
             status: Status::Pass,
@@ -638,5 +635,19 @@ mod tests {
             format_config_detail(&config),
             "1 profile(s): fast; 1 custom provider(s): my-vllm; 1 variant(s)"
         );
+
+        let mut pricing_only = Config::default();
+        pricing_only.pricing.insert(
+            "openai/gpt-5".into(),
+            crate::cost::TokenRates {
+                input: 1.0,
+                output: 8.0,
+                cache_read: None,
+                cache_write: None,
+                cache_write_1h: None,
+            },
+        );
+        assert!(!pricing_only.is_empty());
+        assert_eq!(format_config_detail(&pricing_only), "1 price override(s)");
     }
 }

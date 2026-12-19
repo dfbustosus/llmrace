@@ -195,15 +195,58 @@ pub struct Config {
     /// built-ins by name).
     #[serde(default)]
     pub variants: BTreeMap<String, String>,
+    /// Custom per-model token pricing overrides (`[pricing]` table mapping
+    /// `"provider/model"` to shorthand `"in:out[:cached[:write[:write_1h]]]"`
+    /// strings or `{ input, output, cache_read?, cache_write?, cache_write_1h? }`).
+    #[serde(default, deserialize_with = "crate::cost::deserialize_pricing_map")]
+    pub pricing: BTreeMap<String, crate::cost::TokenRates>,
 }
 
 impl Config {
     /// Parses and validates config TOML text.
     pub fn from_toml_str(raw: &str) -> Result<Self> {
-        let config: Self =
-            toml::from_str(raw).map_err(|e| Error::Config(format!("invalid llmrace.toml: {e}")))?;
+        let config: Self = toml::from_str(raw).map_err(|e| {
+            Error::Config(format!(
+                "invalid llmrace.toml: {}",
+                crate::util::format_toml_error(raw, &e)
+            ))
+        })?;
         config.validate()?;
         Ok(config)
+    }
+
+    /// Returns `true` when the configuration defines no profiles, custom
+    /// providers, variants, or pricing overrides.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.profiles.is_empty()
+            && self.providers.is_empty()
+            && self.variants.is_empty()
+            && self.pricing.is_empty()
+    }
+
+    /// Builds a validated scoped [`crate::cost::PriceBook`] from `[pricing]`.
+    pub fn price_book(&self) -> Result<crate::cost::PriceBook> {
+        let mut book = crate::cost::PriceBook::new();
+        if self.pricing.len() > crate::cost::MAX_PRICE_ENTRIES {
+            return Err(Error::Config(format!(
+                "llmrace.toml defines {} pricing overrides (maximum {})",
+                self.pricing.len(),
+                crate::cost::MAX_PRICE_ENTRIES
+            )));
+        }
+        let mut seen = std::collections::BTreeSet::new();
+        for (raw_key, rates) in &self.pricing {
+            let key = crate::cost::validate_price_key(raw_key)?;
+            if !seen.insert(key.clone()) {
+                return Err(Error::Config(format!(
+                    "duplicate pricing key '{key}' in llmrace.toml"
+                )));
+            }
+            rates.validate()?;
+            book.insert(key, *rates);
+        }
+        Ok(book)
     }
 
     /// Loads the first existing config file from the standard locations.
@@ -278,6 +321,7 @@ impl Config {
         for (name, p) in &self.profiles {
             validate_profile(name, p, &self.providers)?;
         }
+        let _ = self.price_book()?;
         Ok(())
     }
 }
@@ -1328,5 +1372,43 @@ mod tests {
                 "must reject invalid preset config:\n{bad}"
             );
         }
+    }
+
+    #[test]
+    fn pricing_table_parses_validates_and_redacts_malformed_secrets() {
+        let cfg = Config::from_toml_str(
+            r#"
+            [pricing]
+            "openai/gpt-5" = { input = 1, output = 8, cache_read = 0.1 }
+            "vllm/qwen3-32b" = "0.15:0.45"
+            "#,
+        )
+        .expect("valid [pricing] config");
+        assert!(!cfg.is_empty());
+        let book = cfg.price_book().expect("price_book");
+        assert_eq!(book.len(), 2);
+        assert_eq!(book.rates("openai", "gpt-5").map(|r| r.input), Some(1.0));
+        assert_eq!(
+            book.rates("openai-responses", "gpt-5").map(|r| r.output),
+            Some(8.0)
+        );
+        assert_eq!(
+            book.rates("vllm", "qwen3-32b").map(|r| r.output),
+            Some(0.45)
+        );
+
+        // Case-insensitive duplicate rejected.
+        assert!(Config::from_toml_str(
+            "[pricing]\n\"OpenAI/gpt-5\" = \"1:2\"\n\"openai/gpt-5\" = \"3:4\"\n"
+        )
+        .is_err());
+
+        // Malformed TOML adjacent to static header secret must NOT echo the secret.
+        let secret = "sk-test-SECRET-VALUE-99999";
+        let malformed = format!(
+            "[providers.p]\nendpoint = \"https://api.example.com\"\nheaders = {{ Authorization = \"Bearer {secret}\" }}\n[pricing\n"
+        );
+        let err = Config::from_toml_str(&malformed).expect_err("malformed toml must fail");
+        assert!(!err.to_string().contains(secret), "{err}");
     }
 }

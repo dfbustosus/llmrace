@@ -77,10 +77,19 @@ struct Lane {
     last_sample: Instant,
 }
 
+fn avg_lane_cost(
+    book: Option<&crate::cost::PriceBook>,
+    provider: &str,
+    model: &str,
+) -> Option<f64> {
+    crate::cost::validated_token_rates_for(book, provider, model)
+        .map(|r| 0.5 * r.input + 0.5 * r.output)
+        .filter(|v| v.is_finite() && *v >= 0.0)
+}
+
 impl Lane {
     fn new(name: Arc<str>, variant: Option<Arc<str>>, model: String) -> Self {
-        let cost =
-            crate::cost::pricing(name.as_ref(), &model).map(|(pin, pout)| (pin + pout) / 2.0);
+        let cost = avg_lane_cost(None, name.as_ref(), &model);
         Lane {
             name,
             variant,
@@ -169,6 +178,16 @@ impl Tui {
                 sort_by_leader: false,
             },
         }
+    }
+
+    /// Recomputes each lane's displayed per-million-token average cost using a
+    /// scoped [`crate::cost::PriceBook`] instead of process-global overrides.
+    #[must_use]
+    pub fn with_price_book(mut self, book: Option<&crate::cost::PriceBook>) -> Self {
+        for lane in &mut self.state.lanes {
+            lane.cost = avg_lane_cost(book, lane.name.as_ref(), &lane.model);
+        }
+        self
     }
 
     /// Toggles live lane display order between registration order and
@@ -808,5 +827,27 @@ mod tests {
         assert!(
             restored_view.find("ALPHA").expect("ALPHA") < restored_view.find("BETA").expect("BETA")
         );
+    }
+
+    #[test]
+    fn with_price_book_updates_lane_cost_without_global_overrides() {
+        let mut book = crate::cost::PriceBook::new();
+        book.insert(
+            "custom/m1",
+            crate::cost::TokenRates {
+                input: 2.0,
+                output: 6.0,
+                cache_read: None,
+                cache_write: None,
+                cache_write_1h: None,
+            },
+        );
+        let tui = Tui::new(
+            vec![(Arc::from("custom"), None, "m1".into())],
+            "hi".into(),
+            1,
+        )
+        .with_price_book(Some(&book));
+        assert_eq!(tui.state.lanes[0].cost, Some(4.0));
     }
 }

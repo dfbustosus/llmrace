@@ -13,6 +13,7 @@
 - [x] **Quality-Honest Migration ROI (`--monthly-requests`)** — projects monthly spend deltas across passing lanes without recommending cheaper broken models.
 - [x] **Shareable SVG Cards (`--card`) & Sticky PR Comments (`--pr-comment`)** — plus one-line GitHub Action (`dfbustosus/llmrace-action@v1`) and LiteLLM router YAML export (`--recommend --export litellm`).
 - [x] **Built-in Benchmark Packs (`--preset`)** — versioned `coding`, `reasoning`, `tool-use`, `json-strict`, and `rag-cache` suites plus `--context-tokens` prefill sweeps.
+- [x] **Automated Weekly Pricing Freshness Audit & `--price-file` Overrides (#155)** — custom TOML/JSON `--price-file` and `llmrace.toml` `[pricing]` scoped via `PriceBook` across CLI, `--suite`, `--watch`, `--ui`, `--mcp`, and `--recommend`, plus weekly OpenRouter catalog drift auditing.
 - [x] **Multi-Channel Distribution** — Homebrew, PyPI (`uvx llmrace` + typed Python SDK), crates.io, `cargo-binstall`, multi-arch Docker GHCR (including 3 MB scratch image), Nix flake, and SHA-256 shell/PowerShell installers.
 
 ---
@@ -20,7 +21,6 @@
 ## Active Milestones
 
 - [ ] **npm `@dfbustosus/llmrace` Automated Release** — enable 2FA-bypass publish token so `npx @dfbustosus/llmrace` publishes on every tag.
-- [ ] **Automated Weekly Pricing Freshness Audit (#155)** — automated PR checks against upstream provider pricing pages alongside `--price-file` overrides.
 - [ ] **Multimodal Vision Inputs & Optional OTLP Export (#156)** — image/document token accounting and OpenTelemetry metric push.
 - [ ] **Amazon Bedrock & Google Vertex AI GA Graduation (#126, #127)** — live cross-region verification for SigV4 EventStream and GCP OAuth2 streaming.
 - [ ] **Core Module Decomposition (#158)** — split large reporting/CLI modules to keep contributor onboarding fast.

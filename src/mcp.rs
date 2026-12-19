@@ -198,12 +198,60 @@ fn extract_cancelled_request_id(line: &str) -> Option<Value> {
         .cloned()
 }
 
-/// Runs the server until stdin closes.
-pub(crate) async fn serve() -> Result<()> {
-    serve_io(BufReader::new(tokio::io::stdin()), tokio::io::stdout()).await
+/// Pricing overrides loaded once at MCP startup from local `llmrace.toml`
+/// `[pricing]`. Custom `[providers]` from `llmrace.toml` are intentionally
+/// never exposed to MCP callers to preserve MCP's built-in-only SSRF boundary.
+#[derive(Clone)]
+enum McpPricing {
+    Ready(llmrace::cost::PriceBook),
+    ConfigError,
 }
 
-async fn serve_io<R, W>(mut reader: R, mut out: W) -> Result<()>
+/// Runs the server until stdin closes.
+pub(crate) async fn serve() -> Result<()> {
+    let pricing = match tokio::task::spawn_blocking(llmrace::config::Config::discover).await {
+        Ok(Ok(cfg)) => match cfg.price_book() {
+            Ok(book) => McpPricing::Ready(book),
+            Err(e) => {
+                eprintln!(
+                    "warning: invalid llmrace.toml pricing configuration ({})",
+                    llmrace::util::sanitize_control_chars(&e.to_string())
+                );
+                McpPricing::ConfigError
+            }
+        },
+        Ok(Err(e)) => {
+            eprintln!(
+                "warning: failed to load llmrace.toml ({})",
+                llmrace::util::sanitize_control_chars(&e.to_string())
+            );
+            McpPricing::ConfigError
+        }
+        Err(_) => McpPricing::ConfigError,
+    };
+    serve_io_with_pricing(
+        BufReader::new(tokio::io::stdin()),
+        tokio::io::stdout(),
+        pricing,
+    )
+    .await
+}
+
+#[cfg(test)]
+async fn serve_io<R, W>(reader: R, out: W) -> Result<()>
+where
+    R: AsyncBufRead + Unpin + Send + 'static,
+    W: AsyncWrite + Unpin,
+{
+    serve_io_with_pricing(
+        reader,
+        out,
+        McpPricing::Ready(llmrace::cost::PriceBook::new()),
+    )
+    .await
+}
+
+async fn serve_io_with_pricing<R, W>(mut reader: R, mut out: W, pricing: McpPricing) -> Result<()>
 where
     R: AsyncBufRead + Unpin + Send + 'static,
     W: AsyncWrite + Unpin,
@@ -283,7 +331,7 @@ where
             "ping" => write(&mut out, result(id, json!({}))).await?,
             "tools/list" => write(&mut out, result(id, tools_list())).await?,
             "tools/call" => {
-                if let Some(response) = call_tool(id, &msg, &mut queue, &mut out).await? {
+                if let Some(response) = call_tool(id, &msg, &mut queue, &mut out, &pricing).await? {
                     write(&mut out, response).await?;
                 }
             }
@@ -673,6 +721,7 @@ async fn call_tool<W: AsyncWrite + Unpin>(
     msg: &Value,
     queue: &mut FrameQueue,
     out: &mut W,
+    pricing: &McpPricing,
 ) -> Result<Option<Value>> {
     let params = &msg["params"];
     let name = params.get("name").and_then(Value::as_str).unwrap_or("");
@@ -687,11 +736,11 @@ async fn call_tool<W: AsyncWrite + Unpin>(
         }
     };
     let outcome = match name {
-        "llmrace_race" => match tool_race_cancellable(&args, &id, queue, out).await? {
+        "llmrace_race" => match tool_race_cancellable(&args, &id, queue, out, pricing).await? {
             Some(res) => res,
             None => return Ok(None),
         },
-        "llmrace_gate" => match tool_gate_cancellable(&args, &id, queue, out).await? {
+        "llmrace_gate" => match tool_gate_cancellable(&args, &id, queue, out, pricing).await? {
             Some(res) => res,
             None => return Ok(None),
         },
@@ -873,7 +922,21 @@ fn resolve_mcp_judge(raw: &str) -> Result<llmrace::judge::JudgeConfig, String> {
     Ok(cfg)
 }
 
+#[cfg(test)]
 async fn build_race(args: &Value) -> Result<Race, String> {
+    build_race_with_pricing(args, &McpPricing::Ready(llmrace::cost::PriceBook::new())).await
+}
+
+async fn build_race_with_pricing(args: &Value, pricing: &McpPricing) -> Result<Race, String> {
+    let price_book = match pricing {
+        McpPricing::Ready(book) => book.clone(),
+        McpPricing::ConfigError => {
+            return Err(
+                "failed to load local llmrace.toml configuration; run 'llmrace --doctor' locally"
+                    .into(),
+            );
+        }
+    };
     let specs = resolve_providers(args)?;
     let providers_len = specs.len();
     let prompt = opt_str(args, "prompt")?;
@@ -957,7 +1020,9 @@ async fn build_race(args: &Value) -> Result<Race, String> {
     }
     let winner = opt_bool(args, "winner")?;
 
-    let mut race = Race::new(specs).prompt(DEFAULT_PROMPT);
+    let mut race = Race::new(specs)
+        .prompt(DEFAULT_PROMPT)
+        .price_book(price_book);
     if tools == Some(true) {
         race = race.tools("weather");
     }
@@ -1099,6 +1164,7 @@ async fn tool_race_cancellable<W: AsyncWrite + Unpin>(
     active_id: &Value,
     queue: &mut FrameQueue,
     out: &mut W,
+    pricing: &McpPricing,
 ) -> Result<Option<std::result::Result<ToolOutput, String>>> {
     let format = match opt_format(args) {
         Ok(f) => f,
@@ -1108,7 +1174,7 @@ async fn tool_race_cancellable<W: AsyncWrite + Unpin>(
         Ok(s) => s,
         Err(e) => return Ok(Some(Err(e))),
     };
-    let race = match build_race(args).await {
+    let race = match build_race_with_pricing(args, pricing).await {
         Ok(r) => r,
         Err(e) => return Ok(Some(Err(e))),
     };
@@ -1206,6 +1272,7 @@ async fn tool_gate_cancellable<W: AsyncWrite + Unpin>(
     active_id: &Value,
     queue: &mut FrameQueue,
     out: &mut W,
+    pricing: &McpPricing,
 ) -> Result<Option<std::result::Result<ToolOutput, String>>> {
     let format = match opt_format(args) {
         Ok(f) => f,
@@ -1244,7 +1311,7 @@ async fn tool_gate_cancellable<W: AsyncWrite + Unpin>(
         Ok(b) => b,
         Err(e) => return Ok(Some(Err(format!("parsing baseline {baseline_path}: {e}")))),
     };
-    let race = match build_race(args).await {
+    let race = match build_race_with_pricing(args, pricing).await {
         Ok(r) => r,
         Err(e) => return Ok(Some(Err(e))),
     };
@@ -2293,5 +2360,43 @@ mod tests {
             .is_err(),
             "preset + workload must be mutually exclusive"
         );
+    }
+
+    #[tokio::test]
+    async fn mcp_pricing_applies_scoped_book_and_fails_closed_without_leaking_config() {
+        let mut book = llmrace::cost::PriceBook::new();
+        book.insert(
+            "mock/mock-1",
+            llmrace::cost::TokenRates {
+                input: 10.0,
+                output: 20.0,
+                cache_read: None,
+                cache_write: None,
+                cache_write_1h: None,
+            },
+        );
+        let race = build_race_with_pricing(
+            &json!({
+                "providers": ["mock"],
+                "runs": 2,
+                "warmup": 0
+            }),
+            &McpPricing::Ready(book),
+        )
+        .await
+        .expect("race builds with scoped PriceBook");
+        let outcome = race.run().await.expect("mock race runs");
+        let parsed: Value = serde_json::from_str(&outcome.json()).unwrap();
+        let cost = parsed["providers"][0]["cost_per_run_usd"]
+            .as_f64()
+            .expect("scoped PriceBook must price mock lane");
+        assert!(cost > 0.0, "expected positive cost, got {cost}");
+
+        let err =
+            build_race_with_pricing(&json!({"providers": ["mock"]}), &McpPricing::ConfigError)
+                .await
+                .expect_err("ConfigError must fail closed");
+        assert!(err.contains("llmrace --doctor"), "{err}");
+        assert!(!err.contains('/'), "must not leak filesystem paths: {err}");
     }
 }

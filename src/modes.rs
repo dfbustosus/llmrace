@@ -674,9 +674,15 @@ pub(crate) async fn alert_test(webhook: Option<&str>, notify_desktop: bool) -> R
 }
 
 /// `llmrace --recommend [--json] [--export litellm] [--out path]`
-pub(crate) fn recommend(json: bool, export: Option<&str>, out: &str, storage: &str) -> Result<()> {
+pub(crate) fn recommend(
+    json: bool,
+    export: Option<&str>,
+    out: &str,
+    storage: &str,
+    price_book: Option<&llmrace::cost::PriceBook>,
+) -> Result<()> {
     let records = crate::run::reports::load_history_entries(storage)?;
-    let profiles = llmrace::recommend::build_profiles(&records);
+    let profiles = llmrace::recommend::build_profiles_with_price_book(&records, price_book);
     if let Some(fmt) = export {
         if json {
             anyhow::bail!("--export cannot be combined with --json");
@@ -757,12 +763,10 @@ pub(crate) async fn run_suite(
     suite: llmrace::suite::SuiteFile,
     cli: &crate::Cli,
     config: Option<&llmrace::config::Config>,
+    preloaded_cli_prices: Option<&llmrace::cost::PriceBook>,
 ) -> anyhow::Result<i32> {
     let mut results: Vec<llmrace::suite::SuiteResult> = Vec::new();
-    let discovered = match config {
-        Some(_) => None,
-        None => Some(llmrace::config::Config::discover().with_context(|| "loading llmrace.toml")?),
-    };
+    let discovered = crate::discover_config_if_missing(config)?;
     let effective_config = config.or(discovered.as_ref());
 
     // Shared race configuration, built once by the same builder the race
@@ -782,7 +786,8 @@ pub(crate) async fn run_suite(
             .map(|entry| entry.providers.clone())
             .unwrap_or_default();
     }
-    let base = crate::build_run_config(base_cli, effective_config)?;
+    let base =
+        crate::build_run_config_with_prices(base_cli, effective_config, preloaded_cli_prices)?;
 
     // Validate every suite entry up front before executing any requests.
     let mut resolved_specs: Vec<Vec<llmrace::provider::ProviderSpec>> =

@@ -7,6 +7,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- **Additive public pricing & config APIs (semver minor notice):**
+  - `cost::{MAX_PRICE_FILE_BYTES, MAX_PRICE_ENTRIES, MAX_PRICE_KEY_LEN, MAX_RATE_PER_MILLION_USD}`
+  - `cost::TokenRates::{validate, Deserialize}` (shorthand `"in:out[:cached[:write[:write_1h]]]"` or structured table `{ input, output, cache_read?, cache_write?, cache_write_1h? }`)
+  - `cost::PriceBook::{len, is_empty, merge, from_toml_str, from_json_str, load_file}`
+  - `config::Config::{pricing, is_empty, price_book}`
+  - `recommend::build_profiles_with_price_book`, `tui::Tui::with_price_book`
+- **Custom Price Tables (`--price-file <TOML|JSON>` & `[pricing]` in `llmrace.toml`) & Scoped `PriceBook` Threading (`src/cost.rs`, `src/config.rs`, `src/main.rs`, `src/modes.rs`, `src/ui/`, `src/mcp.rs`, `src/judge.rs`, `src/tui.rs`, `src/recommend.rs`, `src/doctor.rs`, `src/util.rs`)**:
+  - Added `--price-file <PATH>` (TOML or JSON, wrapped `[pricing]` or flat `provider/model` map, 1 MiB / 4,096-entry bounds, streaming duplicate & case-collision rejection, `MAX_RATE_PER_MILLION_USD` overflow guard, secret-safe redacted parse errors) and `[pricing]` in `llmrace.toml` with deterministic precedence (`built-in` < `llmrace.toml [pricing]` < `--price-file` < `--price`)
+  - Eliminated process-global `set_rate_overrides` calls in the CLI binary by threading a scoped `PriceBook` across standard races (including bare auto-detect, `--local`, and `--endpoint`), `--suite`, `--watch`, `--ramp`, `--ramp-rps`, `--ui`, `--recommend`, `Tui`, `judge::grade_summaries`, and startup-loaded `--mcp` (strictly keeping custom `[providers]` isolated from MCP), with parent-provider alias fallback (`openai-responses/` → `openai/`, `vertex/` → `gemini/`) on user overrides and `--doctor` pricing-only config reporting
+- **Automated Weekly Pricing Freshness Audit (`scripts/audit_pricing.py`, `.github/workflows/pricing-audit.yml`, `tests/test_audit_pricing.py`, `.github/workflows/ci.yml`)**:
+  - Added a zero-dependency stdlib Python audit comparing `src/cost.rs` built-in rates and `PRICING_AS_OF` against OpenRouter's public catalog every Monday (strict HTTPS-only allowlist, redirect blocking, 10 MiB & 30s deadline caps, `src/cost.rs` parser self-check, CommonMark Markdown/BiDi sanitization, and bot-owned GitHub Issue upsert on drift), tested offline cross-platform in CI
+
 ## [1.54.0] - 2026-12-19
 
 One-command local LLM hardware shootouts (`llmrace --local`), one-command hardened CI gate scaffolding (`llmrace --init-ci`), RFC-4180 CSV evaluation workload importer (`--import-workload --import-format csv`), zero-backend interactive Studio `#share=v1.` permalinks, geometric vector brand identity & Product Landing Page + verified Community Open LLM Leaderboard (`https://dfbustosus.github.io/llmrace/`), redesigned Web Studio & `--card` telemetry SVGs, and `ubuntu:24.04` Docker base CVE hardening.
