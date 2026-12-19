@@ -1,0 +1,306 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="theme-color" content="#07080c" />
+    <meta
+      name="description"
+      content="The same LLM request, every provider, one statistical verdict. Single safe-Rust binary with Local Web Studio (--ui), live TUI, Welch's t-test CI gates, $/pass, and MCP server."
+    />
+    <meta property="og:type" content="website" />
+    <meta property="og:site_name" content="llmrace" />
+    <meta property="og:title" content="llmrace — Benchmark LLMs on Math, Not Vibes" />
+    <meta
+      property="og:description"
+      content="Race 26+ cloud and local LLM providers head-to-head on TTFT, goodput, reasoning split, prompt-cache savings, $/pass, and Welch's t-test CI gates. Single static safe-Rust binary."
+    />
+    <meta property="og:url" content="https://dfbustosus.github.io/llmrace/" />
+    <meta property="og:image" content="https://dfbustosus.github.io/llmrace/social-preview.png" />
+    <meta property="og:image:width" content="1280" />
+    <meta property="og:image:height" content="640" />
+    <meta name="twitter:card" content="summary_large_image" />
+    <meta name="twitter:title" content="llmrace — Benchmark LLMs on Math, Not Vibes" />
+    <meta
+      name="twitter:description"
+      content="Interactive local Web Studio (--ui), zero-config local hardware shootout (--local), and Welch t-test CI regression gates in one static safe-Rust binary."
+    />
+    <meta name="twitter:image" content="https://dfbustosus.github.io/llmrace/social-preview.png" />
+    <link rel="icon" type="image/svg+xml" href="./studio/favicon.svg" />
+    <link rel="stylesheet" href="./styles.css" />
+    <title>llmrace — The same LLM request, every provider, one statistical verdict</title>
+  </head>
+  <body>
+    <header class="nav">
+      <div class="container nav-inner">
+        <a class="brand" href="./">
+          <svg width="28" height="28" viewBox="0 0 32 32" fill="none" aria-hidden="true">
+            <rect width="32" height="32" rx="8" fill="#121622" />
+            <rect
+              x="0.75"
+              y="0.75"
+              width="30.5"
+              height="30.5"
+              rx="7.25"
+              stroke="rgba(255,255,255,0.14)"
+              stroke-width="1.5"
+            />
+            <rect x="6" y="8" width="17" height="3.6" rx="1.8" fill="#34d399" />
+            <circle cx="25.2" cy="9.8" r="1.8" fill="#6ee7b7" />
+            <rect x="6" y="14.2" width="14.5" height="3.6" rx="1.8" fill="#38bdf8" />
+            <rect x="6" y="20.4" width="9.5" height="3.6" rx="1.8" fill="#64748b" />
+          </svg>
+          <span>llmrace</span>
+          <span class="brand-pill">SAFE RUST</span>
+        </a>
+
+        <nav class="nav-links" aria-label="Primary">
+          <a class="nav-link" href="./studio/">Studio Playground</a>
+          <a class="nav-link" href="./leaderboard/">Leaderboard</a>
+          <a class="nav-link" href="./docs/">Docs</a>
+          <a class="nav-link" href="https://github.com/dfbustosus/llmrace/releases" target="_blank" rel="noopener noreferrer">Releases</a>
+        </nav>
+
+        <div class="nav-actions">
+          <a class="btn btn-sm btn-ghost" href="https://github.com/dfbustosus/llmrace" target="_blank" rel="noopener noreferrer">
+            GitHub
+          </a>
+          <a class="btn btn-sm btn-primary" href="./studio/">Launch Playground</a>
+        </div>
+      </div>
+    </header>
+
+    <main>
+      <section class="hero">
+        <div class="container hero-grid">
+          <div>
+            <div class="eyebrow">
+              <span class="dot-live" aria-hidden="true"></span>
+              <span>Single Static Binary · 26+ Providers · Zero Telemetry</span>
+            </div>
+            <h1>
+              Benchmark LLMs on <span class="gradient-text">math, not vibes.</span>
+            </h1>
+            <p class="hero-sub">
+              Send the exact same streaming request to OpenAI, Anthropic, Gemini, Groq, Ollama, MLX,
+              and vLLM simultaneously. Measure TTFT, goodput, reasoning split, prompt-cache savings,
+              and <code>$/pass</code> — then gate every PR with Welch's t-test.
+            </p>
+
+            <div class="cta-row">
+              <a class="btn btn-primary" href="./studio/">Open Interactive Studio →</a>
+              <a class="btn btn-secondary" href="./leaderboard/">Live Leaderboard</a>
+              <a class="btn btn-ghost" href="./docs/">Read Docs</a>
+            </div>
+
+            <div class="install-box" aria-label="Install commands">
+              <div class="install-tabs" role="tablist">
+                <button type="button" class="install-tab active" data-channel="brew" role="tab" aria-selected="true">Homebrew</button>
+                <button type="button" class="install-tab" data-channel="uvx" role="tab" aria-selected="false">uvx / Python</button>
+                <button type="button" class="install-tab" data-channel="cargo" role="tab" aria-selected="false">Cargo</button>
+                <button type="button" class="install-tab" data-channel="docker" role="tab" aria-selected="false">Docker</button>
+                <button type="button" class="install-tab" data-channel="action" role="tab" aria-selected="false">CI Action</button>
+                <button type="button" class="install-tab" data-channel="mcp" role="tab" aria-selected="false">MCP</button>
+              </div>
+              <div class="install-cmd-row">
+                <pre class="install-cmd" id="install-cmd">brew install dfbustosus/tap/llmrace &amp;&amp; llmrace --ui</pre>
+                <button type="button" class="btn btn-sm btn-secondary" id="copy-install-btn">Copy</button>
+              </div>
+            </div>
+          </div>
+
+          <div class="telemetry-card" aria-label="Interactive telemetry preview">
+            <div class="telemetry-head">
+              <span class="telemetry-title">
+                <span class="dot-live" aria-hidden="true"></span>
+                <span>Reference Preset · preset:coding</span>
+              </span>
+              <span class="badge badge-emerald">Welch p = 0.002</span>
+            </div>
+
+            <div class="lane-list" id="hero-lanes">
+              <div class="lane-row leader" data-ttft="16" data-gen="84">
+                <div class="lane-top">
+                  <div>
+                    <span class="lane-name">#1 groq</span>
+                    <span class="lane-model">llama-3.3-70b-versatile</span>
+                  </div>
+                  <div class="lane-metrics">
+                    <span class="metric-ttft">138 ms</span>
+                    <span class="metric-tps">274.6 t/s</span>
+                  </div>
+                </div>
+                <div class="track">
+                  <div class="track-ttft" style="width: 16%"></div>
+                  <div class="track-gen" style="width: 84%"></div>
+                </div>
+              </div>
+
+              <div class="lane-row" data-ttft="24" data-gen="48">
+                <div class="lane-top">
+                  <div>
+                    <span class="lane-name">#2 anthropic</span>
+                    <span class="lane-model">claude-haiku-4-5</span>
+                  </div>
+                  <div class="lane-metrics">
+                    <span class="metric-ttft">342 ms</span>
+                    <span class="metric-tps">148.2 t/s</span>
+                  </div>
+                </div>
+                <div class="track">
+                  <div class="track-ttft" style="width: 24%"></div>
+                  <div class="track-gen" style="width: 48%"></div>
+                </div>
+              </div>
+
+              <div class="lane-row" data-ttft="22" data-gen="36">
+                <div class="lane-top">
+                  <div>
+                    <span class="lane-name">#3 openai</span>
+                    <span class="lane-model">gpt-4.1-mini</span>
+                  </div>
+                  <div class="lane-metrics">
+                    <span class="metric-ttft">288 ms</span>
+                    <span class="metric-tps">109.4 t/s</span>
+                  </div>
+                </div>
+                <div class="track">
+                  <div class="track-ttft" style="width: 22%"></div>
+                  <div class="track-gen" style="width: 36%"></div>
+                </div>
+              </div>
+
+              <div class="lane-row" data-ttft="32" data-gen="24">
+                <div class="lane-top">
+                  <div>
+                    <span class="lane-name">#4 deepseek</span>
+                    <span class="lane-model">deepseek-reasoner</span>
+                  </div>
+                  <div class="lane-metrics">
+                    <span class="metric-ttft">486 ms</span>
+                    <span class="metric-tps">76.4 t/s</span>
+                  </div>
+                </div>
+                <div class="track">
+                  <div class="track-ttft" style="width: 32%"></div>
+                  <div class="track-gen" style="width: 24%"></div>
+                </div>
+              </div>
+            </div>
+
+            <div class="roi-banner">
+              ROI at 1M req/mo: groq saves $161/mo vs anthropic ($84 vs $245/mo) · 4/4 passed
+            </div>
+
+            <div class="telemetry-foot">
+              <button type="button" class="btn btn-sm btn-ghost" id="replay-hero-btn">Replay Race</button>
+              <a class="btn btn-sm btn-secondary" href="./studio/#scenario=coding">Inspect Pareto &amp; 2x PNG Card →</a>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <section class="section">
+        <div class="container">
+          <div class="section-head">
+            <div class="section-kicker">Three Workflows · One Static Binary</div>
+            <h2>From local GPU shootouts to statistical PR gates</h2>
+            <p class="section-sub">
+              Most LLM benchmarks either ignore dropped rounds, hide thinking tokens inside visible
+              throughput, or break CI on random tail noise. <code>llmrace</code> closes every loophole.
+            </p>
+          </div>
+
+          <div class="grid-3">
+            <article class="card">
+              <span class="badge badge-emerald">Local &amp; Cloud Shootouts</span>
+              <h3>Zero-config hardware &amp; Studio UI</h3>
+              <p>
+                Run <code>llmrace --ui</code> for an embedded React telemetry workbench on
+                <code>127.0.0.1</code>, or <code>llmrace --local</code> to auto-discover Ollama, MLX,
+                llama.cpp, vLLM, and SGLang and stamp your hardware onto a 2× PNG shootout card.
+              </p>
+              <pre class="card-code">llmrace --local --winner --card
+llmrace --ui</pre>
+            </article>
+
+            <article class="card">
+              <span class="badge badge-sky">Measurement Integrity</span>
+              <h3>Statistical rigor, zero survivor bias</h3>
+              <p>
+                Ranks by goodput (<code>tok/s × success_rate</code>), splits hidden reasoning tokens
+                from visible decode, probes cold-vs-warm KV prefix caching, schedules open-loop
+                Poisson <code>--rps</code>, and tests the top two lanes with Welch's t-test.
+              </p>
+              <pre class="card-code">llmrace openai anthropic gemini \
+  --preset coding --monthly-requests 1m \
+  --prompt-cache 5m --warmup-mode probe</pre>
+            </article>
+
+            <article class="card">
+              <span class="badge badge-muted">CI, MCP &amp; Router Export</span>
+              <h3>Catch regressions before users do</h3>
+              <p>
+                Fail PRs on per-prompt accuracy or p95 regressions with JUnit, SARIF 2.1.0, and
+                sticky PR comments. Export history straight to LiteLLM router YAML or wire
+                <code>llmrace --mcp</code> into Claude Code and Cursor.
+              </p>
+              <pre class="card-code">uses: dfbustosus/llmrace-action@v1
+with:
+  providers: "openai groq"
+  args: "--preset coding --slo max_ttfb_p95_ms=1500"</pre>
+            </article>
+          </div>
+        </div>
+      </section>
+
+      <section class="section">
+        <div class="container">
+          <div class="section-head">
+            <div class="section-kicker">Engineering Contract</div>
+            <h2>Built like systems infrastructure</h2>
+            <p class="section-sub">
+              Embeddable Rust library, typed Python SDK, zero runtime dependencies, and strict
+              security boundaries across untrusted provider streams.
+            </p>
+          </div>
+
+          <div class="guarantees">
+            <div class="stat-tile">
+              <div class="stat-val">0 unsafe</div>
+              <div class="stat-label"><code>#![forbid(unsafe_code)]</code> &amp; <code>#![deny(clippy::unwrap_used)]</code> on the library</div>
+            </div>
+            <div class="stat-tile">
+              <div class="stat-val">26+</div>
+              <div class="stat-label">Built-in cloud &amp; local providers across 7 native streaming wire decoders</div>
+            </div>
+            <div class="stat-tile">
+              <div class="stat-val">9 Fuzzers</div>
+              <div class="stat-label">1 MiB SSE/NDJSON/regex caps, strict <code>'self'</code> CSP, zero telemetry</div>
+            </div>
+            <div class="stat-tile">
+              <div class="stat-val">MSRV 1.88</div>
+              <div class="stat-label">Semver-checked library API, additive schemas, 3 MB scratch Docker image</div>
+            </div>
+          </div>
+        </div>
+      </section>
+    </main>
+
+    <footer class="footer">
+      <div class="container footer-inner">
+        <span class="mono">llmrace · MIT OR Apache-2.0 · 100% safe Rust</span>
+        <div class="footer-links">
+          <a href="./studio/">Playground</a>
+          <a href="./leaderboard/">Leaderboard</a>
+          <a href="./docs/">Documentation</a>
+          <a href="https://crates.io/crates/llmrace" target="_blank" rel="noopener noreferrer">crates.io</a>
+          <a href="https://pypi.org/project/llmrace/" target="_blank" rel="noopener noreferrer">PyPI</a>
+          <a href="https://github.com/dfbustosus/llmrace" target="_blank" rel="noopener noreferrer">GitHub</a>
+        </div>
+      </div>
+    </footer>
+
+    <script src="./app.js" defer></script>
+  </body>
+</html>
