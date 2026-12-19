@@ -173,19 +173,19 @@ export function Sidebar({
 
   return (
     <aside className="w-full lg:w-[348px] shrink-0 flex flex-col gap-3">
-      {/* Showcase Callout */}
-      <div className="panel-surface rounded-xl p-3.5 border-blue-500/25 bg-gradient-to-br from-blue-500/[0.08] to-emerald-500/[0.04]">
+      {/* Benchmark Preset Switcher */}
+      <div className="panel-surface rounded-xl p-3.5 border-sky-500/20 bg-gradient-to-br from-sky-500/[0.06] to-emerald-500/[0.03]">
         <div className="flex items-start justify-between gap-2 mb-2">
           <div>
             <div className="text-xs font-semibold text-primary flex items-center gap-1.5">
-              <Sparkles className="w-3.5 h-3.5 text-blue-400" />
-              <span>Interactive 4-Model Showcase</span>
+              <Sparkles className="w-3.5 h-3.5 text-sky-400" />
+              <span>Benchmark Presets</span>
             </div>
             <p className="text-[11px] text-secondary mt-0.5 leading-relaxed">
               {isStandalone
                 ? activeScenario.tagline
                 : configuredLiveCount > 0
-                  ? `${configuredLiveCount} live provider(s) ready below — or stream a curated shootout.`
+                  ? `${configuredLiveCount} live provider(s) ready below — or replay a reference preset.`
                   : activeScenario.tagline}
             </p>
           </div>
@@ -199,7 +199,7 @@ export function Sidebar({
               onClick={() => onSelectScenario(sc.id)}
               className={`px-2 py-1 rounded-md text-[10.5px] font-mono font-medium transition-colors cursor-pointer truncate ${
                 sc.id === scenarioId
-                  ? 'bg-blue-500/20 text-blue-400 border border-blue-500/40'
+                  ? 'bg-sky-500/18 text-sky-400 border border-sky-500/40'
                   : 'panel-elevated text-secondary hover:text-primary'
               }`}
             >
@@ -211,10 +211,10 @@ export function Sidebar({
           type="button"
           disabled={isRunning}
           onClick={() => onRunShowcase(scenarioId)}
-          className="w-full py-1.5 px-3 rounded-lg text-xs font-semibold bg-emerald-500/15 hover:bg-emerald-500/25 text-emerald-400 border border-emerald-500/35 transition-colors flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-45"
+          className="w-full py-1.5 px-3 rounded-lg text-xs font-semibold bg-emerald-500/14 hover:bg-emerald-500/22 text-emerald-400 border border-emerald-500/30 transition-colors flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-45"
         >
           <Play className="w-3.5 h-3.5 fill-current" />
-          <span>Run Interactive 4-Model Showcase</span>
+          <span>Replay Live Telemetry Track</span>
         </button>
       </div>
 

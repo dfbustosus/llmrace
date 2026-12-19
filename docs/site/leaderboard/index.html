@@ -1,0 +1,152 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="theme-color" content="#07080c" />
+    <meta
+      name="description"
+      content="Open, reproducible LLM benchmark leaderboard powered by llmrace: TTFT, goodput, p95, accuracy, $/pass, and Welch's t-test significance across cloud and local hardware."
+    />
+    <meta property="og:type" content="website" />
+    <meta property="og:site_name" content="llmrace" />
+    <meta property="og:title" content="Open LLM Benchmark Leaderboard — llmrace" />
+    <meta
+      property="og:description"
+      content="Reproducible cloud and local LLM shootouts with TTFT, goodput, $/pass, Welch's t-test p-values, 1-click Studio inspection, and CLI reproduction commands."
+    />
+    <meta property="og:url" content="https://dfbustosus.github.io/llmrace/leaderboard/" />
+    <meta property="og:image" content="https://dfbustosus.github.io/llmrace/social-preview.png" />
+    <meta property="og:image:width" content="1280" />
+    <meta property="og:image:height" content="640" />
+    <meta name="twitter:card" content="summary_large_image" />
+    <meta name="twitter:title" content="Open LLM Benchmark Leaderboard — llmrace" />
+    <meta
+      name="twitter:description"
+      content="Reproducible LLM latency, goodput, $/pass, and local hardware shootouts — inspect in Studio or reproduce in one command."
+    />
+    <meta name="twitter:image" content="https://dfbustosus.github.io/llmrace/social-preview.png" />
+    <link rel="icon" type="image/svg+xml" href="../studio/favicon.svg" />
+    <link rel="stylesheet" href="../styles.css" />
+    <title>Open LLM Benchmark Leaderboard — llmrace</title>
+  </head>
+  <body>
+    <header class="nav">
+      <div class="container nav-inner">
+        <a class="brand" href="../">
+          <svg width="28" height="28" viewBox="0 0 32 32" fill="none" aria-hidden="true">
+            <rect width="32" height="32" rx="8" fill="#121622" />
+            <rect
+              x="0.75"
+              y="0.75"
+              width="30.5"
+              height="30.5"
+              rx="7.25"
+              stroke="rgba(255,255,255,0.14)"
+              stroke-width="1.5"
+            />
+            <rect x="6" y="8" width="17" height="3.6" rx="1.8" fill="#34d399" />
+            <circle cx="25.2" cy="9.8" r="1.8" fill="#6ee7b7" />
+            <rect x="6" y="14.2" width="14.5" height="3.6" rx="1.8" fill="#38bdf8" />
+            <rect x="6" y="20.4" width="9.5" height="3.6" rx="1.8" fill="#64748b" />
+          </svg>
+          <span>llmrace</span>
+          <span class="brand-pill">LEADERBOARD</span>
+        </a>
+
+        <nav class="nav-links" aria-label="Primary">
+          <a class="nav-link" href="../studio/">Studio Playground</a>
+          <a class="nav-link active" href="./">Leaderboard</a>
+          <a class="nav-link" href="../docs/">Docs</a>
+          <a class="nav-link" href="https://github.com/dfbustosus/llmrace/releases" target="_blank" rel="noopener noreferrer">Releases</a>
+        </nav>
+
+        <div class="nav-actions">
+          <a class="btn btn-sm btn-ghost" href="https://github.com/dfbustosus/llmrace/discussions" target="_blank" rel="noopener noreferrer">
+            Submit Run
+          </a>
+          <a class="btn btn-sm btn-primary" href="../studio/">Open Studio</a>
+        </div>
+      </div>
+    </header>
+
+    <main class="section">
+      <div class="container">
+        <div class="section-head">
+          <div class="section-kicker">Open Reproducible Index</div>
+          <h1>Open LLM Benchmark Leaderboard</h1>
+          <p class="section-sub">
+            Every shootout lists provenance (<strong>Measured</strong> vs
+            <strong>Reference Preset</strong>), TTFT, p95, goodput, <code>$/pass</code>, and
+            Welch's t-test significance — plus a 1-click CLI command to reproduce on your own keys
+            or local GPU.
+          </p>
+        </div>
+
+        <div class="toolbar">
+          <div class="pill-group" id="category-filters" role="group" aria-label="Filter by category">
+            <button type="button" class="filter-pill active" data-cat="all">All Benchmarks</button>
+            <button type="button" class="filter-pill" data-cat="measured">Measured Live</button>
+            <button type="button" class="filter-pill" data-cat="cloud">Cloud Coding</button>
+            <button type="button" class="filter-pill" data-cat="reasoning">Reasoning Split</button>
+            <button type="button" class="filter-pill" data-cat="local">Local Hardware</button>
+          </div>
+
+          <div class="pill-group">
+            <input
+              type="search"
+              id="lb-search"
+              class="search-input"
+              placeholder="Filter provider, model, hardware..."
+              aria-label="Filter leaderboard"
+            />
+            <select id="lb-sort" class="search-input" style="min-width: 170px" aria-label="Sort lanes by">
+              <option value="goodput">Sort: Goodput ↓</option>
+              <option value="ttfb">Sort: Lowest TTFT ↑</option>
+              <option value="p95">Sort: Lowest p95 ↑</option>
+              <option value="cost">Sort: Lowest $/pass ↑</option>
+            </select>
+          </div>
+        </div>
+
+        <div class="bench-stack" id="bench-stack">
+          <div class="bench-card">
+            <p class="mono" style="margin: 0; color: var(--ink-2)">Loading benchmark index...</p>
+          </div>
+        </div>
+
+        <div class="bench-card" style="margin-top: 24px">
+          <div class="bench-head" style="margin-bottom: 0">
+            <div>
+              <h2 style="font-size: 18px; margin-bottom: 6px">Submit your Apple Silicon, RTX 5090, or H100 shootout</h2>
+              <p class="section-sub" style="font-size: 13.5px">
+                Run <code>llmrace --local --preset coding --winner --card --json</code> (or race any
+                cloud models with <code>--tag</code>) and share your SVG card + JSON in GitHub
+                Discussions to join the verified community index.
+              </p>
+            </div>
+            <div class="bench-actions">
+              <a class="btn btn-sm btn-primary" href="https://github.com/dfbustosus/llmrace/discussions" target="_blank" rel="noopener noreferrer">
+                Share Hardware Run →
+              </a>
+            </div>
+          </div>
+        </div>
+      </div>
+    </main>
+
+    <footer class="footer">
+      <div class="container footer-inner">
+        <span class="mono">llmrace Open Leaderboard · Powered by reproducible request_sha256 runs</span>
+        <div class="footer-links">
+          <a href="../">Home</a>
+          <a href="../studio/">Playground</a>
+          <a href="../docs/">Documentation</a>
+          <a href="https://github.com/dfbustosus/llmrace" target="_blank" rel="noopener noreferrer">GitHub</a>
+        </div>
+      </div>
+    </footer>
+
+    <script src="./leaderboard.js" defer></script>
+  </body>
+</html>

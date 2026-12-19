@@ -5,6 +5,7 @@ import type {
   RaceCompleteEnvelope,
   RaceReport,
 } from '../types';
+import { finiteNum, laneGoodput, laneSuccessful } from './scoring';
 import { SHOWCASE_PREVIEWS, SHOWCASE_REPORT } from './showcase';
 
 export type ShowcaseScenarioId = 'coding' | 'reasoning' | 'local-apple-silicon';
@@ -658,6 +659,55 @@ export const SHOWCASE_HISTORY: HistoryResponse = {
     '',
   ].join('\n'),
 };
+
+/**
+ * Materializes deterministic completed lane telemetry (dual-phase TTFT/decode
+ * proportions and optional steady throughput sparklines) from a finished
+ * RaceReport so Playground and `#share=v1.` views display the telemetry timing
+ * tower on load without fabricating NaNs on untrusted inputs.
+ */
+export function buildCompletedLiveLanes(
+  report: RaceReport,
+  options: { includeSparklines?: boolean } = {},
+): LaneLiveState[] {
+  const includeSparklines = options.includeSparklines ?? true;
+  const rounds =
+    Number.isSafeInteger(report.runs) && (report.runs ?? 0) > 0 ? (report.runs as number) : 4;
+  return (report.providers || []).map((p, idx) => {
+    const ok = laneSuccessful(p);
+    const tps = ok ? Math.max(0, laneGoodput(p)) : 0;
+    const rawTotal = finiteNum(p.mean_total_ms);
+    const totalMs = ok && rawTotal !== null ? Math.max(0, rawTotal) : 0;
+    const rawTtfb = finiteNum(p.mean_ttfb_ms);
+    const ttfbMs = ok && rawTtfb !== null ? Math.max(0, rawTtfb) : null;
+    const decodeSec = Math.max(0.05, (totalMs - (ttfbMs ?? 0)) / 1000);
+    const tokens = ok && tps > 0 ? Math.max(12, Math.round(tps * decodeSec)) : 0;
+    const sparkline =
+      !includeSparklines || !ok || tps <= 0
+        ? []
+        : Array.from({ length: 16 }, (_, step) => {
+            const ramp = step < 3 ? 0.72 + step * 0.1 : 1;
+            const ripple = 0.96 + Math.sin(step * 0.9 + idx * 1.4) * 0.04;
+            return Number((tps * ramp * ripple).toFixed(1));
+          });
+    return {
+      provider: p.provider,
+      model: p.model,
+      tokens,
+      elapsed_ms: totalMs,
+      ttfb_ms: ttfbMs,
+      server_ms: null,
+      live_tps: tps,
+      rounds_done: ok ? rounds : 0,
+      expected_rounds: rounds,
+      finished: ok,
+      error: ok ? null : (typeof p.error === 'string' && p.error ? p.error : 'Failed'),
+      ratelimit: null,
+      preview: '',
+      tps_history: sparkline,
+    };
+  });
+}
 
 /**
  * Animates a realistic ~2s multi-lane telemetry shootout for any curated scenario

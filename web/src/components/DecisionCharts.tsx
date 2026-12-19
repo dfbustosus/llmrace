@@ -129,31 +129,38 @@ export function DecisionCharts({ report, weights, onChangeWeights }: DecisionCha
                         : 'panel-elevated border-subtle'
                     }`}
                   >
-                    <div className="flex items-center gap-2.5 min-w-0">
+                    <div className="flex items-center gap-2.5 min-w-0 flex-1">
                       <span
                         className={`w-5 h-5 rounded text-[11px] font-mono font-bold flex items-center justify-center shrink-0 ${
                           idx === 0
                             ? 'bg-emerald-500/20 text-emerald-400'
                             : idx === 1
-                              ? 'bg-blue-500/15 text-blue-400'
+                              ? 'bg-sky-500/15 text-sky-400'
                               : 'bg-[var(--surface-3)] text-muted'
                         }`}
                       >
                         {idx + 1}
                       </span>
-                      <div className="min-w-0">
-                        <div className="text-xs font-mono font-semibold text-primary truncate">
-                          {lane.name}
+                      <div className="min-w-0 flex-1">
+                        <div className="flex items-center gap-1.5 min-w-0">
+                          <span className="text-xs font-mono font-semibold text-primary truncate">
+                            {lane.name}
+                          </span>
+                          <span className="text-[10.5px] font-mono text-muted truncate">
+                            {lane.model}
+                          </span>
                         </div>
-                        <div className="text-[11px] font-mono text-muted truncate">
-                          {lane.model} · {lane.goodput.toFixed(0)} tok/s · {fmtMs(lane.ttfb)}
+                        <div className="flex items-center gap-2 text-[10.5px] font-mono tabular-nums text-secondary mt-0.5">
+                          <span>{lane.goodput.toFixed(0)} tok/s</span>
+                          <span className="text-muted">·</span>
+                          <span className="text-amber-400/90">TTFT {fmtMs(lane.ttfb)}</span>
                         </div>
                       </div>
                     </div>
                     <div className="text-right shrink-0">
                       <div
                         className={`text-sm font-mono font-bold tabular-nums ${
-                          idx === 0 ? 'text-emerald-400' : 'text-blue-400'
+                          idx === 0 ? 'text-emerald-400' : 'text-sky-400'
                         }`}
                       >
                         {lane.score.toFixed(1)}
@@ -236,6 +243,31 @@ export function DecisionCharts({ report, weights, onChangeWeights }: DecisionCha
             ) : (
               <>
                 <svg viewBox={`0 0 ${W} ${H}`} className="w-full h-auto block">
+                  <defs>
+                    <radialGradient id="pareto-optimal-zone" cx="0%" cy="0%" r="85%">
+                      <stop offset="0%" stopColor="#10b981" stopOpacity="0.12" />
+                      <stop offset="100%" stopColor="#10b981" stopOpacity="0" />
+                    </radialGradient>
+                  </defs>
+                  <rect
+                    x={PAD_L}
+                    y={PAD_T}
+                    width={(W - PAD_L - PAD_R) * 0.52}
+                    height={(H - PAD_T - PAD_B) * 0.54}
+                    fill="url(#pareto-optimal-zone)"
+                    rx="4"
+                  />
+                  <text
+                    x={PAD_L + 8}
+                    y={PAD_T + 14}
+                    fill="#34d399"
+                    fillOpacity="0.55"
+                    fontSize="9"
+                    fontWeight="600"
+                    fontFamily="ui-monospace,Menlo,monospace"
+                  >
+                    OPTIMAL ZONE
+                  </text>
                   {[0, 1, 2, 3, 4].map((i) => {
                     const y = PAD_T + (i / 4) * (H - PAD_T - PAD_B);
                     const val = maxY - (i / 4) * spanY;

@@ -41,10 +41,16 @@ const INSTALL_CHANNELS: InstallChannel[] = [
       'curl -fsSL https://raw.githubusercontent.com/dfbustosus/llmrace/main/install.sh | sh\nllmrace --ui',
   },
   {
-    id: 'npx',
-    label: 'Node.js (npx)',
-    note: 'Scoped npm wrapper for prebuilt platform binaries',
-    command: 'npx @dfbustosus/llmrace --ui',
+    id: 'docker',
+    label: 'Docker (GHCR)',
+    note: 'Multi-arch amd64/arm64 container (3 MB scratch image also available)',
+    command: 'docker run --rm -e OPENAI_API_KEY ghcr.io/dfbustosus/llmrace openai -n 5 --card',
+  },
+  {
+    id: 'local',
+    label: 'Local GPU / Apple Silicon',
+    note: 'Auto-discover running Ollama, MLX, llama.cpp, vLLM, SGLang, or LM Studio',
+    command: 'llmrace --local --winner --card',
   },
   {
     id: 'mcp',

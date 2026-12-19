@@ -4,4 +4,5 @@ llmrace-report.*
 .env
 __pycache__/
 /docs/book/
+/docs/pages-dist/
 /web/node_modules/

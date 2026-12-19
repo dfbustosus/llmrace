@@ -15,6 +15,7 @@ interface LiveTrackProps {
   lanes: LaneLiveState[];
   phase: string;
   isShowcase: boolean;
+  statusLabel?: string;
 }
 
 function MiniSparkline({ points, color }: { points: number[]; color: string }) {
@@ -45,12 +46,14 @@ function MiniSparkline({ points, color }: { points: number[]; color: string }) {
   );
 }
 
-export function LiveTrack({ lanes, phase, isShowcase }: LiveTrackProps) {
+export function LiveTrack({ lanes, phase, isShowcase, statusLabel }: LiveTrackProps) {
   const [sortByLeader, setSortByLeader] = useState(true);
-  const [expanded, setExpanded] = useState(phase !== 'complete');
+  const [expanded, setExpanded] = useState(true);
 
   useEffect(() => {
-    setExpanded(phase !== 'complete');
+    if (phase !== 'complete') {
+      setExpanded(true);
+    }
   }, [phase]);
 
   const ordered = sortByLeader
@@ -83,20 +86,15 @@ export function LiveTrack({ lanes, phase, isShowcase }: LiveTrackProps) {
           <h2 className="text-xs font-semibold uppercase tracking-wider text-primary">
             Live Telemetry Track
           </h2>
-          <span className="px-2 py-0.5 rounded-full text-[11px] font-mono bg-blue-500/15 text-blue-400 border border-blue-500/30">
+          <span className="px-2 py-0.5 rounded-md text-[11px] font-mono bg-sky-500/12 text-sky-400 border border-sky-500/25">
             {phase === 'judging'
               ? 'Judge grading responses'
               : phase === 'complete'
-                ? 'Finished'
+                ? statusLabel ?? (isShowcase ? 'Reference Telemetry' : 'Complete')
                 : phase === 'cancelled'
                   ? 'Stopped'
                   : 'Streaming'}
           </span>
-          {isShowcase && (
-            <span className="px-2 py-0.5 rounded-full text-[10px] font-mono bg-violet-500/15 text-violet-300 border border-violet-500/30">
-              Simulated Showcase
-            </span>
-          )}
           {!expanded && leader && (
             <span className="text-[11px] font-mono text-secondary tabular-nums">
               {doneCount}/{lanes.length} done · leader{' '}
@@ -239,6 +237,7 @@ export function LiveTrack({ lanes, phase, isShowcase }: LiveTrackProps) {
                   {lane.error}
                 </div>
               ) : (
+                phase !== 'complete' &&
                 lane.preview && (
                   <pre className="m-0 text-[11px] font-mono text-secondary bg-[var(--surface-0)]/80 border border-subtle rounded px-2.5 py-1.5 whitespace-pre-wrap break-words max-h-16 overflow-y-auto">
                     {lane.preview}

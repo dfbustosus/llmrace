@@ -41,26 +41,45 @@ export function Topbar({
     { id: 'history', label: 'History & Router', icon: History },
   ];
 
+  const brandMark = (
+    <>
+      <svg viewBox="0 0 32 32" className="w-7 h-7 shrink-0" fill="none" aria-hidden="true">
+        <rect width="32" height="32" rx="8" fill="#121622" />
+        <rect
+          x="0.75"
+          y="0.75"
+          width="30.5"
+          height="30.5"
+          rx="7.25"
+          stroke="rgba(255,255,255,0.14)"
+          strokeWidth="1.5"
+        />
+        <rect x="6" y="8" width="17" height="3.6" rx="1.8" fill="#34d399" />
+        <circle cx="25.2" cy="9.8" r="1.8" fill="#6ee7b7" />
+        <rect x="6" y="14.2" width="14.5" height="3.6" rx="1.8" fill="#38bdf8" />
+        <rect x="6" y="20.4" width="9.5" height="3.6" rx="1.8" fill="#64748b" />
+      </svg>
+      <span className="font-bold tracking-tight text-sm text-primary">llmrace</span>
+      <span className="px-1.5 py-0.5 text-[10px] font-mono font-semibold uppercase tracking-wider rounded bg-sky-500/12 text-sky-400 border border-sky-500/30">
+        Studio
+      </span>
+    </>
+  );
+
   return (
     <header className="sticky top-0 z-30 h-13 border-b border-subtle bg-[var(--surface-1)]/95 backdrop-blur-sm px-4 flex items-center justify-between gap-3">
       <div className="flex items-center gap-3 min-w-0">
-        <div className="flex items-center gap-2 shrink-0">
-          <div className="w-7 h-7 rounded-lg bg-gradient-to-br from-blue-500 to-cyan-400 flex items-center justify-center shadow-sm shadow-blue-500/25">
-            <svg viewBox="0 0 20 20" className="w-4 h-4 text-white" fill="none">
-              <path
-                d="M3 15V4.5m0 0h10.5l-2 3.75 2 3.75H3"
-                stroke="currentColor"
-                strokeWidth="2"
-                strokeLinecap="round"
-                strokeLinejoin="round"
-              />
-            </svg>
-          </div>
-          <span className="font-bold tracking-tight text-sm text-primary">llmrace</span>
-          <span className="px-1.5 py-0.5 text-[10px] font-mono font-semibold uppercase tracking-wider rounded bg-blue-500/15 text-blue-400 border border-blue-500/30">
-            Studio
-          </span>
-        </div>
+        {isStandalone ? (
+          <a
+            href="../"
+            className="flex items-center gap-2 shrink-0 hover:opacity-90 transition-opacity"
+            title="llmrace home"
+          >
+            {brandMark}
+          </a>
+        ) : (
+          <div className="flex items-center gap-2 shrink-0">{brandMark}</div>
+        )}
 
         <div className="hidden md:flex items-center gap-1.5 text-[11px] font-mono text-muted">
           <span className="px-2 py-0.5 rounded-md panel-elevated">v{version}</span>
@@ -107,11 +126,23 @@ export function Topbar({
 
         {isStandalone ? (
           <>
+            <a
+              href="../leaderboard/"
+              className="hidden xl:inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-xs font-medium text-secondary hover:text-primary transition-colors"
+            >
+              Leaderboard
+            </a>
+            <a
+              href="../docs/"
+              className="hidden xl:inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-xs font-medium text-secondary hover:text-primary transition-colors"
+            >
+              Docs
+            </a>
             {onOpenInstall && (
               <button
                 type="button"
                 onClick={onOpenInstall}
-                className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-semibold bg-blue-600 hover:bg-blue-500 text-white shadow-xs transition-colors cursor-pointer"
+                className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-semibold bg-sky-500 hover:bg-sky-400 text-slate-950 shadow-xs transition-colors cursor-pointer"
               >
                 <Terminal className="w-3.5 h-3.5" />
                 <span>Run Locally</span>
@@ -121,7 +152,7 @@ export function Topbar({
               href="https://github.com/dfbustosus/llmrace"
               target="_blank"
               rel="noopener noreferrer"
-              className="hidden lg:inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-medium panel-elevated hover:border-blue-500/50 text-secondary hover:text-primary transition-colors"
+              className="hidden lg:inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-medium panel-elevated hover:border-sky-500/50 text-secondary hover:text-primary transition-colors"
             >
               <span>GitHub</span>
               <ExternalLink className="w-3 h-3" />

@@ -6,6 +6,8 @@ on:
     paths:
       - "docs/book.toml"
       - "docs/guide/**"
+      - "docs/site/**"
+      - "docs/social-preview.png"
       - "web/**"
       - ".github/workflows/docs.yml"
   workflow_dispatch:
@@ -28,7 +30,7 @@ jobs:
         uses: peaceiris/actions-mdbook@v2
         with:
           mdbook-version: "0.4.48"
-      - name: Build book
+      - name: Build mdBook documentation
         run: mdbook build docs
       - uses: actions/setup-node@v4
         with:
@@ -39,10 +41,44 @@ jobs:
         run: |
           npm --prefix web ci
           npm --prefix web run build:pages
+      - name: Assemble GitHub Pages site (Landing, Leaderboard, Studio & Docs)
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import json, re
+          href_re = re.compile(r'^/llmrace/studio/(?:#(?:scenario=[a-z0-9-]+|share=v1\.[A-Za-z0-9_-]{1,12288}))?$')
+          d = json.load(open('docs/site/data/leaderboard.json'))
+          assert d.get('benchmarks'), 'leaderboard benchmarks missing'
+          for b in d['benchmarks']:
+              assert href_re.match(b.get('studio_href', '')), f"invalid studio_href: {b.get('studio_href')}"
+          PY
+          rm -rf docs/pages-dist
+          mkdir -p docs/pages-dist/docs docs/pages-dist/studio
+          cp -R docs/site/. docs/pages-dist/
+          cp docs/social-preview.png docs/pages-dist/social-preview.png
+          cp -R docs/book/studio/. docs/pages-dist/studio/
+          rm -rf docs/book/studio
+          cp -R docs/book/. docs/pages-dist/docs/
+          for page in introduction getting-started providers workloads-and-evals ci-gates monitoring benchmarks methodology mcp-and-rust-api; do
+            cat > "docs/pages-dist/${page}.html" <<EOF
+          <!DOCTYPE html>
+          <html lang="en">
+            <head>
+              <meta charset="utf-8" />
+              <meta http-equiv="refresh" content="0; url=./docs/${page}.html" />
+              <link rel="canonical" href="https://dfbustosus.github.io/llmrace/docs/${page}.html" />
+              <title>Redirecting to llmrace docs</title>
+            </head>
+            <body>
+              <p>Moved to <a href="./docs/${page}.html">docs/${page}.html</a>.</p>
+            </body>
+          </html>
+          EOF
+          done
       - name: Upload artifact
         uses: actions/upload-pages-artifact@v3
         with:
-          path: docs/book
+          path: docs/pages-dist
 
   deploy:
     environment:

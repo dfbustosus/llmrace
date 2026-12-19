@@ -14,7 +14,7 @@ default-theme = "navy"
 preferred-dark-theme = "navy"
 git-repository-url = "https://github.com/dfbustosus/llmrace"
 edit-url-template = "https://github.com/dfbustosus/llmrace/edit/main/docs/{path}"
-site-url = "/llmrace/"
+site-url = "/llmrace/docs/"
 
 [output.html.search]
 enable = true
