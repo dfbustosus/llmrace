@@ -1,4 +1,6 @@
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
 import test from 'node:test';
 import {
   buildCliCommand,
@@ -7,7 +9,11 @@ import {
   computeStudioRoiHeadline,
 } from '../src/lib/export';
 import { computeMonthlyRoi, formatVolumeShort } from '../src/lib/roi';
-import { SHOWCASE_SCENARIO_LIST, SHOWCASE_SCENARIOS } from '../src/lib/scenarios';
+import {
+  buildCompletedLiveLanes,
+  SHOWCASE_SCENARIO_LIST,
+  SHOWCASE_SCENARIOS,
+} from '../src/lib/scenarios';
 import {
   compareReports,
   computeParetoPoints,
@@ -360,4 +366,79 @@ test('Studio ROI module & SVG card banner match Rust quality, concurrency, open-
   const olRoi = computeMonthlyRoi(openLoop, 1_000_000);
   assert.ok(olRoi !== null);
   assert.ok(Math.abs(olRoi.cheapest.monthlyUsd - 1_000) < 1e-6, `got ${olRoi.cheapest.monthlyUsd}`);
+});
+
+test('buildCompletedLiveLanes materializes timing telemetry and aggregator SVG labels avoid prefix truncation', () => {
+  const lanes = buildCompletedLiveLanes(SHOWCASE_REPORT);
+  assert.equal(lanes.length, SHOWCASE_REPORT.providers.length);
+  for (const lane of lanes) {
+    assert.equal(lane.finished, true);
+    assert.ok(lane.live_tps > 0);
+    assert.ok((lane.tps_history?.length ?? 0) === 16);
+  }
+
+  // Shared snapshots can suppress synthetic sparklines and hostile numeric strings must never yield NaN.
+  const noSpark = buildCompletedLiveLanes(SHOWCASE_REPORT, { includeSparklines: false });
+  assert.equal(noSpark[0].tps_history?.length, 0);
+  const hostile = sanitizeReport({
+    providers: [
+      { provider: 'bad', model: 'm', mean_ttfb_ms: 'oops', mean_total_ms: Number.NaN, goodput_tokens_per_sec: Infinity },
+    ],
+  });
+  const safeLanes = buildCompletedLiveLanes(hostile);
+  assert.equal(safeLanes[0].finished, false);
+  assert.equal(Number.isNaN(safeLanes[0].tokens), false);
+  assert.equal(Number.isNaN(safeLanes[0].elapsed_ms), false);
+  assert.equal(safeLanes[0].ttfb_ms, null);
+
+  const aggReport: RaceReport = {
+    significance: {
+      a: 'openrouter/anthropic/claude-haiku-4.5',
+      b: 'openrouter/meta-llama/llama-3.3-70b-instruct',
+      delta_ms: 302,
+      p_value: 0.003,
+      significant: true,
+    },
+    providers: [
+      { provider: 'openrouter', model: 'anthropic/claude-haiku-4.5', variant: 'ctx-4k', mean_ttfb_ms: 220, p95_total_ms: 480, goodput_tokens_per_sec: 150 },
+      { provider: 'openrouter', model: 'meta-llama/llama-3.3-70b', variant: 'ctx-4k', mean_ttfb_ms: 190, p95_total_ms: 520, goodput_tokens_per_sec: 95 },
+    ],
+  };
+  const svg = buildStudioRaceCardSvg(aggReport, DEFAULT_WEIGHTS, 'us-east-1');
+  assert.ok(svg.includes('#1 claude-haiku-4.5 [ctx-4k]'));
+  assert.ok(svg.includes('openrouter · anthropic'));
+  assert.ok(svg.includes('claude-haiku-4.5 vs llama-3.3-70b-instruct'));
+  assert.ok(svg.includes('p = 0.003'), 'shortened verdict must preserve p-value');
+});
+
+test('docs/site/data/leaderboard.json matches Studio podium math and valid share links', () => {
+  const lbPath = path.resolve(process.cwd(), '../docs/site/data/leaderboard.json');
+  const lb = JSON.parse(fs.readFileSync(lbPath, 'utf8')) as {
+    benchmarks: Array<{
+      id: string;
+      studio_href: string;
+      lanes: Array<{ provider: string; model: string; podium: number }>;
+    }>;
+  };
+  const scenarioByBenchId: Record<string, keyof typeof SHOWCASE_SCENARIOS> = {
+    'reference-cloud-coding': 'coding',
+    'reference-reasoning-split': 'reasoning',
+    'reference-local-apple-silicon': 'local-apple-silicon',
+  };
+  for (const bench of lb.benchmarks) {
+    if (bench.studio_href.includes('#share=v1.')) {
+      const hash = bench.studio_href.slice(bench.studio_href.indexOf('#'));
+      const decoded = decodeShareHash(hash);
+      assert.ok(decoded !== null && decoded.report.providers.length === bench.lanes.length);
+    }
+    const scId = scenarioByBenchId[bench.id];
+    if (scId) {
+      const scored = scoreLanes(SHOWCASE_SCENARIOS[scId].report.providers, DEFAULT_WEIGHTS);
+      for (const lane of bench.lanes) {
+        const match = scored.find((s) => s.provider === lane.provider && s.model === lane.model);
+        assert.ok(match, `missing ${lane.provider}/${lane.model} in ${scId}`);
+        assert.equal(lane.podium.toFixed(1), match.score.toFixed(1), `podium drift on ${bench.id}/${lane.provider}`);
+      }
+    }
+  }
 });
