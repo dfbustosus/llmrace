@@ -9,7 +9,7 @@ use super::{lane_label, rank, sampling_inline, top_two_significance};
 use crate::bench::LaneSummary;
 use crate::stats::fmt_ms;
 
-const CARD_WIDTH: f64 = 880.0;
+const CARD_WIDTH: f64 = 920.0;
 const MAX_CARD_LANES: usize = 12;
 const MAX_PARETO_POINTS: usize = 32;
 
@@ -107,8 +107,8 @@ pub fn svg_card_with_options(
         .max(1.0);
 
     let verdict = top_two_significance(summaries).map(|(a, b, delta, p, significant)| {
-        let a_clean = truncate_chars(&a, 24);
-        let b_clean = truncate_chars(&b, 24);
+        let a_clean = truncate_chars(short_verdict_name(&a), 26);
+        let b_clean = truncate_chars(short_verdict_name(&b), 26);
         if significant {
             format!(
                 "Welch t-test: {a_clean} vs {b_clean} \u{2014} \u{0394} {delta:+.0} ms, statistically significant (p = {p:.3})"
@@ -124,22 +124,22 @@ pub fn svg_card_with_options(
         .monthly_requests
         .and_then(|vol| super::monthly_roi(summaries, vol))
         .and_then(|roi| roi.headline())
-        .map(|h| truncate_chars(&h, 108));
+        .map(|h| truncate_chars(&h, 112));
 
-    let tag_badge = super::clean_tag(opts.tag).map(|s| truncate_chars(&s, 30));
+    let tag_badge = super::clean_tag(opts.tag).map(|s| truncate_chars(&s, 32));
 
-    let row_h = 44.0;
-    let header_h = 104.0;
+    let row_h = 52.0;
+    let header_h = 108.0;
     let table_head_h = 28.0;
     let lanes_count = shown.len().max(1);
     let lanes_h = lanes_count as f64 * row_h;
     let omitted_h = if omitted > 0 { 22.0 } else { 0.0 };
     let verdict_h = if verdict.is_some() { 44.0 } else { 8.0 };
-    let roi_h = if roi_line.is_some() { 38.0 } else { 0.0 };
+    let roi_h = if roi_line.is_some() { 40.0 } else { 0.0 };
     let footer_h = 34.0;
     let total_h = header_h + table_head_h + lanes_h + omitted_h + verdict_h + roi_h + footer_h;
 
-    let prompt_preview = truncate_chars(prompt, if tag_badge.is_some() { 52 } else { 78 });
+    let prompt_preview = truncate_chars(prompt, if tag_badge.is_some() { 56 } else { 82 });
     let sampling_text = opts
         .sampling
         .and_then(sampling_inline)
@@ -154,64 +154,77 @@ pub fn svg_card_with_options(
     out.push_str(&format!(
         "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 {CARD_WIDTH:.0} {total_h:.0}\" width=\"{CARD_WIDTH:.0}\" height=\"{total_h:.0}\" role=\"img\" aria-label=\"llmrace benchmark card\">\n\
 <defs>\n\
-  <linearGradient id=\"bar-win\" x1=\"0\" y1=\"0\" x2=\"1\" y2=\"0\"><stop offset=\"0%\" stop-color=\"#238636\"/><stop offset=\"100%\" stop-color=\"#3fb950\"/></linearGradient>\n\
-  <linearGradient id=\"bar-lane\" x1=\"0\" y1=\"0\" x2=\"1\" y2=\"0\"><stop offset=\"0%\" stop-color=\"#1f6feb\"/><stop offset=\"100%\" stop-color=\"#58a6ff\"/></linearGradient>\n\
+  <linearGradient id=\"card-bg\" x1=\"0\" y1=\"0\" x2=\"1\" y2=\"1\"><stop offset=\"0%\" stop-color=\"#090a0f\"/><stop offset=\"100%\" stop-color=\"#101420\"/></linearGradient>\n\
+  <linearGradient id=\"bar-win\" x1=\"0\" y1=\"0\" x2=\"1\" y2=\"0\"><stop offset=\"0%\" stop-color=\"#059669\"/><stop offset=\"100%\" stop-color=\"#34d399\"/></linearGradient>\n\
+  <linearGradient id=\"bar-lane\" x1=\"0\" y1=\"0\" x2=\"1\" y2=\"0\"><stop offset=\"0%\" stop-color=\"#2563eb\"/><stop offset=\"100%\" stop-color=\"#38bdf8\"/></linearGradient>\n\
 </defs>\n\
 <style>\n\
-  .bg {{ fill: #0d1117; }}\n\
-  .card {{ fill: #161b22; stroke: #30363d; stroke-width: 1; }}\n\
-  .title {{ fill: #e6edf3; font: 700 20px ui-monospace, 'SF Mono', Menlo, Consolas, monospace; }}\n\
-  .accent {{ fill: #58a6ff; }}\n\
-  .meta {{ fill: #8b949e; font: 400 12px ui-monospace, 'SF Mono', Menlo, Consolas, monospace; }}\n\
-  .prompt {{ fill: #c9d1d9; font: 400 12px ui-monospace, 'SF Mono', Menlo, Consolas, monospace; }}\n\
-  .th {{ fill: #8b949e; font: 600 11px ui-monospace, 'SF Mono', Menlo, Consolas, monospace; letter-spacing: 0.4px; }}\n\
-  .lane {{ fill: #e6edf3; font: 600 13px ui-monospace, 'SF Mono', Menlo, Consolas, monospace; }}\n\
-  .model {{ fill: #8b949e; font: 400 11px ui-monospace, 'SF Mono', Menlo, Consolas, monospace; }}\n\
-  .num {{ fill: #e6edf3; font: 500 12px ui-monospace, 'SF Mono', Menlo, Consolas, monospace; }}\n\
-  .win {{ fill: #3fb950; font: 700 12px ui-monospace, 'SF Mono', Menlo, Consolas, monospace; }}\n\
-  .fail {{ fill: #f85149; font: 600 12px ui-monospace, 'SF Mono', Menlo, Consolas, monospace; }}\n\
-  .track {{ fill: #21262d; }}\n\
-  .divider {{ stroke: #21262d; stroke-width: 1; }}\n\
-  .verdict-box {{ fill: #0d1117; stroke: #30363d; stroke-width: 1; }}\n\
-  .verdict {{ fill: #c9d1d9; font: 500 12px ui-monospace, 'SF Mono', Menlo, Consolas, monospace; }}\n\
-  .roi-box {{ fill: #0d1f17; stroke: #238636; stroke-width: 1; }}\n\
-  .roi {{ fill: #3fb950; font: 600 12px ui-monospace, 'SF Mono', Menlo, Consolas, monospace; }}\n\
-  .tag-pill {{ fill: #122136; stroke: #1f6feb; stroke-width: 1; }}\n\
-  .tag-text {{ fill: #79c0ff; font: 600 11px ui-monospace, 'SF Mono', Menlo, Consolas, monospace; }}\n\
-  .footer {{ fill: #6e7681; font: 400 11px ui-monospace, 'SF Mono', Menlo, Consolas, monospace; }}\n\
+  .bg {{ fill: url(#card-bg); }}\n\
+  .card {{ fill: #0f1219; stroke: #232838; stroke-width: 1.25; }}\n\
+  .row-win {{ fill: #10b981; fill-opacity: 0.08; stroke: #10b981; stroke-opacity: 0.34; stroke-width: 1; }}\n\
+  .row {{ fill: #151924; stroke: #232838; stroke-width: 1; }}\n\
+  .title {{ fill: #f8fafc; font: 800 21px -apple-system, BlinkMacSystemFont, 'Inter', 'Segoe UI', sans-serif; letter-spacing: -0.02em; }}\n\
+  .accent {{ fill: #38bdf8; }}\n\
+  .meta {{ fill: #94a3b8; font: 500 12px ui-monospace, 'SF Mono', Menlo, Consolas, monospace; }}\n\
+  .prompt {{ fill: #cbd5e1; font: 400 12px ui-monospace, 'SF Mono', Menlo, Consolas, monospace; }}\n\
+  .th {{ fill: #64748b; font: 700 10.5px ui-monospace, 'SF Mono', Menlo, Consolas, monospace; letter-spacing: 0.6px; }}\n\
+  .lane {{ fill: #f8fafc; font: 700 13px ui-monospace, 'SF Mono', Menlo, Consolas, monospace; }}\n\
+  .model {{ fill: #64748b; font: 500 10.5px ui-monospace, 'SF Mono', Menlo, Consolas, monospace; }}\n\
+  .num {{ fill: #e2e8f0; font: 500 12px ui-monospace, 'SF Mono', Menlo, Consolas, monospace; }}\n\
+  .ttft {{ fill: #fbbf24; font: 500 12px ui-monospace, 'SF Mono', Menlo, Consolas, monospace; }}\n\
+  .win {{ fill: #34d399; font: 700 12.5px ui-monospace, 'SF Mono', Menlo, Consolas, monospace; }}\n\
+  .fail {{ fill: #fb7185; font: 600 12px ui-monospace, 'SF Mono', Menlo, Consolas, monospace; }}\n\
+  .track {{ fill: #1e2433; }}\n\
+  .divider {{ stroke: #1e2433; stroke-width: 1; }}\n\
+  .verdict-box {{ fill: #0a0d14; stroke: #232838; stroke-width: 1; }}\n\
+  .verdict {{ fill: #cbd5e1; font: 500 12px ui-monospace, 'SF Mono', Menlo, Consolas, monospace; }}\n\
+  .roi-box {{ fill: #052e16; fill-opacity: 0.55; stroke: #10b981; stroke-opacity: 0.42; stroke-width: 1; }}\n\
+  .roi {{ fill: #34d399; font: 600 12px ui-monospace, 'SF Mono', Menlo, Consolas, monospace; }}\n\
+  .tag-pill {{ fill: #0f1d33; stroke: #38bdf8; stroke-opacity: 0.45; stroke-width: 1; }}\n\
+  .tag-text {{ fill: #7dd3fc; font: 600 11px ui-monospace, 'SF Mono', Menlo, Consolas, monospace; }}\n\
+  .footer {{ fill: #64748b; font: 500 11px ui-monospace, 'SF Mono', Menlo, Consolas, monospace; }}\n\
 </style>\n\
-<rect class=\"bg\" width=\"{CARD_WIDTH:.0}\" height=\"{total_h:.0}\" rx=\"12\"/>\n\
-<rect class=\"card\" x=\"14\" y=\"14\" width=\"{:.0}\" height=\"{:.0}\" rx=\"10\"/>\n",
-        CARD_WIDTH - 28.0,
-        total_h - 28.0,
+<rect class=\"bg\" width=\"{CARD_WIDTH:.0}\" height=\"{total_h:.0}\" rx=\"16\"/>\n\
+<rect class=\"card\" x=\"12\" y=\"12\" width=\"{:.0}\" height=\"{:.0}\" rx=\"12\"/>\n",
+        CARD_WIDTH - 24.0,
+        total_h - 24.0,
     ));
 
-    // Header
-    out.push_str("<text class=\"title\" x=\"34\" y=\"46\"><tspan class=\"accent\">llmrace</tspan> benchmark</text>\n");
+    // Header with geometric brand mark
+    out.push_str(
+        "<g transform=\"translate(32, 26)\">\n\
+  <rect width=\"26\" height=\"26\" rx=\"7\" fill=\"#151924\" stroke=\"#ffffff\" stroke-opacity=\"0.14\"/>\n\
+  <rect x=\"5\" y=\"6.5\" width=\"12\" height=\"3\" rx=\"1.5\" fill=\"url(#bar-win)\"/>\n\
+  <circle cx=\"19.5\" cy=\"8\" r=\"1.5\" fill=\"#6ee7b7\"/>\n\
+  <rect x=\"5\" y=\"11.5\" width=\"10.5\" height=\"3\" rx=\"1.5\" fill=\"url(#bar-lane)\"/>\n\
+  <rect x=\"5\" y=\"16.5\" width=\"7\" height=\"3\" rx=\"1.5\" fill=\"#64748b\"/>\n\
+</g>\n\
+<text class=\"title\" x=\"68\" y=\"46\">llmrace <tspan class=\"accent\" font-weight=\"600\" font-size=\"15\">benchmark</tspan></text>\n",
+    );
     out.push_str(&format!(
-        "<text class=\"meta\" x=\"{:.0}\" y=\"45\" text-anchor=\"end\">{}</text>\n\
-<text class=\"prompt\" x=\"34\" y=\"72\">Prompt: {}</text>\n",
-        CARD_WIDTH - 34.0,
+        "<text class=\"meta\" x=\"{:.0}\" y=\"44\" text-anchor=\"end\">{}</text>\n\
+<text class=\"prompt\" x=\"32\" y=\"75\">Prompt: {}</text>\n",
+        CARD_WIDTH - 32.0,
         crate::util::xml_escape(&meta_line),
         crate::util::xml_escape(&prompt_preview),
     ));
     if let Some(tag) = &tag_badge {
-        let pill_w = (tag.chars().count() as f64 * 6.8 + 18.0).clamp(56.0, 248.0);
-        let pill_x = CARD_WIDTH - 34.0 - pill_w;
+        let pill_w = (tag.chars().count() as f64 * 6.8 + 20.0).clamp(60.0, 264.0);
+        let pill_x = CARD_WIDTH - 32.0 - pill_w;
         out.push_str(&format!(
-            "<rect class=\"tag-pill\" x=\"{pill_x:.0}\" y=\"57\" width=\"{pill_w:.0}\" height=\"22\" rx=\"6\"/>\n\
-<text class=\"tag-text\" x=\"{:.0}\" y=\"72\">{}</text>\n",
-            pill_x + 9.0,
+            "<rect class=\"tag-pill\" x=\"{pill_x:.0}\" y=\"59\" width=\"{pill_w:.0}\" height=\"23\" rx=\"6\"/>\n\
+<text class=\"tag-text\" x=\"{:.0}\" y=\"74\">{}</text>\n",
+            pill_x + 10.0,
             crate::util::xml_escape(tag),
         ));
     }
     out.push_str(&format!(
-        "<line class=\"divider\" x1=\"34\" y1=\"88\" x2=\"{:.0}\" y2=\"88\"/>\n",
-        CARD_WIDTH - 34.0,
+        "<line class=\"divider\" x1=\"32\" y1=\"92\" x2=\"{:.0}\" y2=\"92\"/>\n",
+        CARD_WIDTH - 32.0,
     ));
 
     // Column headers
-    let head_y = header_h + 12.0;
+    let head_y = header_h + 10.0;
     let cost_header = if any_cpp {
         "$/PASS"
     } else if any_cost {
@@ -227,48 +240,38 @@ pub fn svg_card_with_options(
         "FAIL"
     };
     out.push_str(&format!(
-        "<text class=\"th\" x=\"34\" y=\"{head_y:.1}\">LANE</text>\n\
-<text class=\"th\" x=\"286\" y=\"{head_y:.1}\">GOODPUT (TOK/S)</text>\n\
-<text class=\"th\" x=\"564\" y=\"{head_y:.1}\" text-anchor=\"end\">TTFT</text>\n\
-<text class=\"th\" x=\"638\" y=\"{head_y:.1}\" text-anchor=\"end\">P95</text>\n\
-<text class=\"th\" x=\"728\" y=\"{head_y:.1}\" text-anchor=\"end\">{cost_header}</text>\n\
-<text class=\"th\" x=\"846\" y=\"{head_y:.1}\" text-anchor=\"end\">{right_header}</text>\n"
+        "<text class=\"th\" x=\"32\" y=\"{head_y:.1}\">LANE</text>\n\
+<text class=\"th\" x=\"308\" y=\"{head_y:.1}\">GOODPUT (TOK/S)</text>\n\
+<text class=\"th\" x=\"608\" y=\"{head_y:.1}\" text-anchor=\"end\">TTFT</text>\n\
+<text class=\"th\" x=\"686\" y=\"{head_y:.1}\" text-anchor=\"end\">P95</text>\n\
+<text class=\"th\" x=\"782\" y=\"{head_y:.1}\" text-anchor=\"end\">{cost_header}</text>\n\
+<text class=\"th\" x=\"886\" y=\"{head_y:.1}\" text-anchor=\"end\">{right_header}</text>\n"
     ));
 
     // Lane rows
     let start_y = header_h + table_head_h;
     if shown.is_empty() {
         out.push_str(&format!(
-            "<text class=\"meta\" x=\"34\" y=\"{:.1}\">No lanes recorded.</text>\n",
-            start_y + 22.0
+            "<text class=\"meta\" x=\"32\" y=\"{:.1}\">No lanes recorded.</text>\n",
+            start_y + 24.0
         ));
     } else {
-        let medals = ["#1", "#2", "#3"];
         for (i, s) in shown.iter().enumerate() {
             let y = start_y + i as f64 * row_h;
             let rank_badge = if s.successful() {
-                medals
-                    .get(i)
-                    .map(|m| (*m).to_string())
-                    .unwrap_or_else(|| format!("#{}", i + 1))
+                format!("#{}", i + 1)
             } else {
                 "ERR".to_string()
             };
-            let base_name = lane_label(s, summaries);
-            let display_name = match &s.variant {
-                Some(v) => format!("{base_name} [{v}]"),
-                None => base_name,
+            let (headline, subline) = card_lane_display(s, summaries);
+            let name_short = truncate_chars(&headline, 28);
+            let model_short = truncate_chars(&subline, 34);
+
+            let row_cls = if s.successful() && i == 0 {
+                "row-win"
+            } else {
+                "row"
             };
-            let name_short = truncate_chars(&display_name, 26);
-            let model_short = truncate_chars(&s.model, 30);
-
-            if i > 0 {
-                out.push_str(&format!(
-                    "<line class=\"divider\" x1=\"34\" y1=\"{y:.1}\" x2=\"{:.0}\" y2=\"{y:.1}\"/>\n",
-                    CARD_WIDTH - 34.0
-                ));
-            }
-
             let rank_cls = if !s.successful() {
                 "fail"
             } else if i == 0 {
@@ -277,20 +280,23 @@ pub fn svg_card_with_options(
                 "meta"
             };
             out.push_str(&format!(
-                "<text class=\"{rank_cls}\" x=\"34\" y=\"{:.1}\">{rank_badge}</text>\n\
-<text class=\"lane\" x=\"64\" y=\"{:.1}\">{}</text>\n\
-<text class=\"model\" x=\"64\" y=\"{:.1}\">{}</text>\n",
-                y + 20.0,
-                y + 19.0,
+                "<rect class=\"{row_cls}\" x=\"26\" y=\"{:.1}\" width=\"{:.0}\" height=\"44\" rx=\"9\"/>\n\
+<text class=\"{rank_cls}\" x=\"40\" y=\"{:.1}\">{rank_badge}</text>\n\
+<text class=\"lane\" x=\"72\" y=\"{:.1}\">{}</text>\n\
+<text class=\"model\" x=\"72\" y=\"{:.1}\">{}</text>\n",
+                y + 2.0,
+                CARD_WIDTH - 52.0,
+                y + 23.0,
+                y + 21.0,
                 crate::util::xml_escape(&name_short),
-                y + 34.0,
+                y + 37.0,
                 crate::util::xml_escape(&model_short),
             ));
 
             if s.successful() {
                 let goodput = finite_nonneg(s.goodput_tokens_per_sec());
-                let bar_max = 148.0;
-                let bar_w = ((goodput / max_goodput).clamp(0.0, 1.0) * bar_max).max(2.0);
+                let bar_max = 172.0;
+                let bar_w = ((goodput / max_goodput).clamp(0.0, 1.0) * bar_max).max(6.0);
                 let bar_fill = if i == 0 {
                     "url(#bar-win)"
                 } else {
@@ -326,31 +332,31 @@ pub fn svg_card_with_options(
                 let tps_cls = if i == 0 { "win" } else { "num" };
 
                 out.push_str(&format!(
-                    "<rect class=\"track\" x=\"286\" y=\"{:.1}\" width=\"{bar_max:.0}\" height=\"12\" rx=\"4\"/>\n\
-<rect fill=\"{bar_fill}\" x=\"286\" y=\"{:.1}\" width=\"{bar_w:.1}\" height=\"12\" rx=\"4\"/>\n\
-<text class=\"{tps_cls}\" x=\"444\" y=\"{:.1}\">{goodput:.1}</text>\n\
-<text class=\"num\" x=\"564\" y=\"{:.1}\" text-anchor=\"end\">{} ms</text>\n\
-<text class=\"num\" x=\"638\" y=\"{:.1}\" text-anchor=\"end\">{}</text>\n\
-<text class=\"num\" x=\"728\" y=\"{:.1}\" text-anchor=\"end\">{}</text>\n\
-<text class=\"{tps_cls}\" x=\"846\" y=\"{:.1}\" text-anchor=\"end\">{}</text>\n",
-                    y + 15.0,
-                    y + 15.0,
-                    y + 25.0,
-                    y + 25.0,
+                    "<rect class=\"track\" x=\"308\" y=\"{:.1}\" width=\"{bar_max:.0}\" height=\"12\" rx=\"6\"/>\n\
+<rect fill=\"{bar_fill}\" x=\"308\" y=\"{:.1}\" width=\"{bar_w:.1}\" height=\"12\" rx=\"6\"/>\n\
+<text class=\"{tps_cls}\" x=\"490\" y=\"{:.1}\">{goodput:.1}</text>\n\
+<text class=\"ttft\" x=\"608\" y=\"{:.1}\" text-anchor=\"end\">{} ms</text>\n\
+<text class=\"num\" x=\"686\" y=\"{:.1}\" text-anchor=\"end\">{}</text>\n\
+<text class=\"num\" x=\"782\" y=\"{:.1}\" text-anchor=\"end\">{}</text>\n\
+<text class=\"{tps_cls}\" x=\"886\" y=\"{:.1}\" text-anchor=\"end\">{}</text>\n",
+                    y + 18.0,
+                    y + 18.0,
+                    y + 28.0,
+                    y + 28.0,
                     crate::util::xml_escape(&ttfb_str),
-                    y + 25.0,
+                    y + 28.0,
                     crate::util::xml_escape(&p95_str),
-                    y + 25.0,
+                    y + 28.0,
                     crate::util::xml_escape(&cost_str),
-                    y + 25.0,
+                    y + 28.0,
                     crate::util::xml_escape(&right_str),
                 ));
             } else {
                 let err_hint = s.error.as_deref().unwrap_or("all rounds failed");
-                let err_short = truncate_chars(err_hint, 52);
+                let err_short = truncate_chars(err_hint, 54);
                 out.push_str(&format!(
-                    "<text class=\"fail\" x=\"286\" y=\"{:.1}\">FAILED \u{00b7} {}</text>\n",
-                    y + 25.0,
+                    "<text class=\"fail\" x=\"308\" y=\"{:.1}\">FAILED \u{00b7} {}</text>\n",
+                    y + 28.0,
                     crate::util::xml_escape(&err_short),
                 ));
             }
@@ -360,7 +366,7 @@ pub fn svg_card_with_options(
     let mut cursor_y = start_y + lanes_h;
     if omitted > 0 {
         out.push_str(&format!(
-            "<text class=\"meta\" x=\"34\" y=\"{:.1}\">+ {omitted} additional lane(s) omitted from card</text>\n",
+            "<text class=\"meta\" x=\"32\" y=\"{:.1}\">+ {omitted} additional lane(s) omitted from card</text>\n",
             cursor_y + 14.0
         ));
         cursor_y += omitted_h;
@@ -369,10 +375,10 @@ pub fn svg_card_with_options(
     if let Some(v) = &verdict {
         let box_y = cursor_y + 8.0;
         out.push_str(&format!(
-            "<rect class=\"verdict-box\" x=\"34\" y=\"{box_y:.1}\" width=\"{:.0}\" height=\"28\" rx=\"6\"/>\n\
-<text class=\"verdict\" x=\"46\" y=\"{:.1}\">{}</text>\n",
-            CARD_WIDTH - 68.0,
-            box_y + 18.0,
+            "<rect class=\"verdict-box\" x=\"26\" y=\"{box_y:.1}\" width=\"{:.0}\" height=\"30\" rx=\"8\"/>\n\
+<text class=\"verdict\" x=\"40\" y=\"{:.1}\">{}</text>\n",
+            CARD_WIDTH - 52.0,
+            box_y + 19.0,
             crate::util::xml_escape(v),
         ));
         cursor_y += verdict_h;
@@ -383,23 +389,23 @@ pub fn svg_card_with_options(
     if let Some(roi) = &roi_line {
         let box_y = cursor_y + 2.0;
         out.push_str(&format!(
-            "<rect class=\"roi-box\" x=\"34\" y=\"{box_y:.1}\" width=\"{:.0}\" height=\"28\" rx=\"6\"/>\n\
-<text class=\"roi\" x=\"46\" y=\"{:.1}\">{}</text>\n",
-            CARD_WIDTH - 68.0,
-            box_y + 18.0,
+            "<rect class=\"roi-box\" x=\"26\" y=\"{box_y:.1}\" width=\"{:.0}\" height=\"30\" rx=\"8\"/>\n\
+<text class=\"roi\" x=\"40\" y=\"{:.1}\">{}</text>\n",
+            CARD_WIDTH - 52.0,
+            box_y + 19.0,
             crate::util::xml_escape(roi),
         ));
         cursor_y += roi_h;
     }
 
     // Footer
-    let footer_y = cursor_y + 14.0;
+    let footer_y = cursor_y + 16.0;
     out.push_str(&format!(
-        "<text class=\"footer\" x=\"34\" y=\"{footer_y:.1}\">generated with llmrace v{}</text>\n\
+        "<text class=\"footer\" x=\"32\" y=\"{footer_y:.1}\">generated with llmrace v{}</text>\n\
 <text class=\"footer\" x=\"{:.0}\" y=\"{footer_y:.1}\" text-anchor=\"end\">github.com/dfbustosus/llmrace</text>\n\
 </svg>\n",
         env!("CARGO_PKG_VERSION"),
-        CARD_WIDTH - 34.0,
+        CARD_WIDTH - 32.0,
     ));
 
     out
@@ -658,6 +664,44 @@ fn find_podium_score(
         .filter(|score| score.is_finite())
 }
 
+/// Builds concise `(headline, subline)` strings for SVG card rows, avoiding
+/// redundant `openrouter/anthropic/claud…` truncation when an aggregator
+/// provider hosts multiple vendor-prefixed models in the same race.
+fn card_lane_display(summary: &LaneSummary, summaries: &[LaneSummary]) -> (String, String) {
+    let base = lane_label(summary, summaries);
+    let nested = base
+        .strip_prefix(summary.name.as_str())
+        .and_then(|rest| rest.strip_prefix('/'))
+        .and_then(|_| summary.model.rsplit_once('/'))
+        .filter(|(vendor, leaf)| !vendor.is_empty() && !leaf.is_empty());
+
+    let (headline_base, subline) = match nested {
+        Some((vendor, leaf)) => (
+            leaf.to_string(),
+            format!("{} \u{00b7} {vendor}", summary.name),
+        ),
+        None => (base, summary.model.clone()),
+    };
+    let headline = match &summary.variant {
+        Some(v) => format!("{headline_base} [{v}]"),
+        None => headline_base,
+    };
+    (headline, subline)
+}
+
+/// Shortens `aggregator/vendor/model` (or deeper `agg/a/b/model`) names inside
+/// the one-line Welch verdict banner so both compared lanes stay readable
+/// without mid-word clipping.
+fn short_verdict_name(name: &str) -> &str {
+    if let Some((prefix, leaf)) = name.rsplit_once('/') {
+        if !leaf.is_empty() && prefix.contains('/') && prefix.split('/').all(|seg| !seg.is_empty())
+        {
+            return leaf;
+        }
+    }
+    name
+}
+
 fn short_lane_label(summary: &LaneSummary, summaries: &[LaneSummary]) -> String {
     let base = lane_label(summary, summaries);
     let combined = match &summary.variant {
@@ -908,5 +952,30 @@ mod tests {
         assert!(!svg.contains("<M4>"), "{svg}");
         assert!(svg.contains("class=\"roi-box\""), "{svg}");
         assert!(svg.contains("ROI at 1M req/mo:"), "{svg}");
+    }
+
+    #[test]
+    fn svg_card_formats_aggregator_models_without_redundant_prefix_truncation() {
+        let a = sample_lane(
+            "openrouter",
+            "anthropic/claude-haiku-4.5",
+            200.0,
+            420.0,
+            140,
+        );
+        let b = sample_lane(
+            "openrouter",
+            "meta-llama/llama-3.3-70b-instruct",
+            180.0,
+            510.0,
+            95,
+        );
+        let svg = svg_card(&[a, b], "coding", 3, 128, &[]);
+        assert!(svg.contains(">claude-haiku-4.5<"), "{svg}");
+        assert!(svg.contains(">openrouter · anthropic<"), "{svg}");
+        assert!(
+            svg.contains("Welch t-test: claude-haiku-4.5 vs llama-3.3-70b-instruct"),
+            "{svg}"
+        );
     }
 }
