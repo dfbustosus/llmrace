@@ -27,6 +27,8 @@ RUN apt-get update \
  && test "$(llmrace --version)" = "llmrace ${VERSION}"
 
 FROM ubuntu:24.04
+# Ownership marker the MCP Registry verifies for OCI packages in server.json.
+LABEL io.modelcontextprotocol.server.name="io.github.dfbustosus/llmrace"
 RUN apt-get update \
  && DEBIAN_FRONTEND=noninteractive apt-get upgrade -y --no-install-recommends \
  && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends ca-certificates \
