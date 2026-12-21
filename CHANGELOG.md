@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- **MCP Registry ownership markers (`python/make_wheel.py`, `docker/Dockerfile`, `docker/Dockerfile.scratch`, `tests/contracts.py`)**:
+  - Added the `mcp-name: io.github.dfbustosus/llmrace` marker to the PyPI wheel description and the `io.modelcontextprotocol.server.name` label to both Docker images so `mcp-publisher publish` can verify ownership of the `server.json` PyPI and OCI packages (neither was verifiable on `v1.54.0`; PyPI metadata is immutable per version, so this ships in the next release), and added a contract test so the markers cannot regress
+
 ## [1.54.0] - 2026-12-19
 
 One-command local LLM hardware shootouts (`llmrace --local`), one-command hardened CI gate scaffolding (`llmrace --init-ci`), RFC-4180 CSV evaluation workload importer (`--import-workload --import-format csv`), custom team/self-hosted pricing (`--price-file <TOML|JSON>` & `[pricing]` in `llmrace.toml`) with scoped `PriceBook` threading & automated weekly pricing freshness audit, zero-backend interactive Studio `#share=v1.` permalinks, geometric vector brand identity & Product Landing Page + verified Community Open LLM Leaderboard (`https://dfbustosus.github.io/llmrace/`), redesigned Web Studio & `--card` telemetry SVGs, and `ubuntu:24.04` Docker base CVE hardening.
