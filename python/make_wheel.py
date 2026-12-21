@@ -33,6 +33,9 @@ SUMMARY = "Race LLM providers head-to-head: latency, TTFT, tokens/s, cost, and a
 LONG_DESCRIPTION = """\
 # llmrace
 
+<!-- mcp-name: io.github.dfbustosus/llmrace -->
+mcp-name: io.github.dfbustosus/llmrace
+
 **The same request, every provider, one verdict.**
 
 Race LLM providers head-to-head from your terminal: latency, TTFT,
