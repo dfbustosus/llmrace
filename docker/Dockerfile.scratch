@@ -23,6 +23,8 @@ RUN apk add --no-cache curl ca-certificates \
  && test "$(/out/llmrace --version)" = "llmrace ${VERSION}"
 
 FROM scratch
+# Ownership marker the MCP Registry verifies for OCI packages in server.json.
+LABEL io.modelcontextprotocol.server.name="io.github.dfbustosus/llmrace"
 COPY --from=unpack /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/ca-certificates.crt
 COPY --from=unpack /out/llmrace /usr/local/bin/llmrace
 COPY --from=unpack --chown=65532:65532 /report /report

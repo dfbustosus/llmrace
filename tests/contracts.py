@@ -644,6 +644,14 @@ class ConsumerContracts(unittest.TestCase):
             for license_name in ["LICENSE-MIT", "LICENSE-APACHE"]:
                 self.assertEqual(zipped.read(f"llmrace-{version}.dist-info/licenses/{license_name}"),
                                  (ROOT / license_name).read_bytes())
+            # The MCP Registry verifies PyPI ownership via this exact marker, and
+            # PyPI metadata is immutable per version, so guard it before release.
+            server_name = json.loads((ROOT / "server.json").read_text(encoding="utf-8"))["name"]
+            self.assertIn(f"mcp-name: {server_name}",
+                          zipped.read(f"llmrace-{version}.dist-info/METADATA").decode("utf-8"))
+        for dockerfile in ("Dockerfile", "Dockerfile.scratch"):
+            self.assertIn(f'LABEL io.modelcontextprotocol.server.name="{server_name}"',
+                          (ROOT / "docker" / dockerfile).read_text(encoding="utf-8"))
         environment = self.root / "installed"
         venv.EnvBuilder(with_pip=True).create(environment)
         scripts = environment / ("Scripts" if os.name == "nt" else "bin")
