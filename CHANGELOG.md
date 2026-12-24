@@ -7,7 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- **`--repeat N` (`src/run/repeat.rs`, `src/main.rs`)**: runs the whole race N times (2..=20) sequentially and writes a Markdown summary of each lane's median and min-max goodput, latency and TTFB across runs, how often each lane was fastest, task pass totals, and a caution when a lane's goodput varied 1.5x or more. Descriptive only (no significance claim); prints the planned request count to stderr before starting, refuses more than 50,000 planned requests, exits 1 when interrupted or any run had every lane fail, and is rejected together with gates, `--judge`, `--record`, `--duration`, structured report formats and other run modes (including values supplied by a profile). Binary-only: no library API, report schema or `docs/schema.json` change
+- **Share card PASS column (`src/report/svg.rs`)**: the Rust `--card` podium layout now shows a per-lane `PASS ok/n` column (red when a lane failed tasks) whenever the card has a podium and task data
+
 ### Fixed
+
+- **Markdown/terminal hardening (`src/util.rs`, `src/run/collect.rs`, `src/report/markdown.rs`, `src/report/pr_comment.rs`)**: `md_escape_cell` now escapes backslashes first so a trailing `\\` cannot neutralise the escaped pipe and split a table cell, and drops Unicode BiDi controls like `sanitize_control_chars` does; live lane progress lines strip control characters from lane names and error text; prompts, variant names, lane names and metric ids rendered in code spans now use `md_code_span` (escapes are literal inside code spans, so backticks could previously break out and backslashes would have doubled)
 
 - **MCP Registry ownership markers (`python/make_wheel.py`, `docker/Dockerfile`, `docker/Dockerfile.scratch`, `tests/contracts.py`)**:
   - Added the `mcp-name: io.github.dfbustosus/llmrace` marker to the PyPI wheel description and the `io.modelcontextprotocol.server.name` label to both Docker images so `mcp-publisher publish` can verify ownership of the `server.json` PyPI and OCI packages (neither was verifiable on `v1.54.0`; PyPI metadata is immutable per version, so this ships in the next release), and added a contract test so the markers cannot regress
