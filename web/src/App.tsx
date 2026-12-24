@@ -47,7 +47,7 @@ const MAX_DROP_BYTES = 10 * 1024 * 1024;
 const MAX_DROP_LANES = 256;
 
 const FALLBACK_META: StudioMeta = {
-  version: '1.55.0',
+  version: '1.56.0',
   hardware: 'Browser Sandbox',
   storage: 'jsonl',
   default_prompt: 'Write one vivid paragraph about a lighthouse at dawn.',
@@ -608,7 +608,7 @@ export function App() {
   return (
     <div className="min-h-screen flex flex-col">
       <Topbar
-        version={meta?.version ?? '1.55.0'}
+        version={meta?.version ?? '1.56.0'}
         hardware={defaultHardwareTag || 'local'}
         activeTab={activeTab}
         onSelectTab={(tab) => {
