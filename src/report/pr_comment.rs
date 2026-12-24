@@ -230,9 +230,9 @@ pub fn pr_comment_markdown(
                 format!("{}/{}", b.name, b.model)
             };
             out.push_str(&format!(
-                "| {} | `{}` | {} |\n",
+                "| {} | {} | {} |\n",
                 crate::util::md_escape_cell(&lane_display),
-                crate::util::md_escape_cell(&b.metric),
+                crate::util::md_code_span(&b.metric, true),
                 crate::util::md_escape_cell(&b.detail),
             ));
         }
@@ -283,8 +283,8 @@ pub fn pr_comment_markdown(
         "- **Config:** {runs} runs · max {max_tokens} tokens{sampling_note}\n"
     ));
     out.push_str(&format!(
-        "- **Prompt:** `{}`\n\n",
-        crate::util::md_escape_cell(&prompt_preview)
+        "- **Prompt:** {}\n\n",
+        crate::util::md_code_span(&prompt_preview, false)
     ));
     out.push_str("</details>\n\n");
 

@@ -68,14 +68,16 @@ pub fn redact_url(url: &str) -> String {
 /// Escapes a value for safe interpolation into a Markdown table cell.
 ///
 /// Replaces `\r`/`\n` with spaces, strips remaining control characters, and
-/// escapes `|`, `` ` ``, `<`, and `>`.
+/// escapes `\`, `|`, `` ` ``, `<`, and `>`. The backslash is escaped first so
+/// an input such as `\|` cannot cancel the pipe escape and split the cell.
 #[must_use]
 pub fn md_escape_cell(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
     for c in s.chars() {
         match c {
             '\r' | '\n' => out.push(' '),
-            c if c.is_control() => {}
+            c if is_forbidden_display_char(c) => {}
+            '\\' => out.push_str("\\\\"),
             '|' => out.push_str("\\|"),
             '`' => out.push_str("\\`"),
             '<' => out.push_str("&lt;"),
@@ -133,14 +135,15 @@ pub(crate) fn md_code_span(s: &str, in_table: bool) -> String {
 
 /// Sanitizes untrusted text for terminal display by replacing `\r`, `\n`, and
 /// `\t` with spaces and dropping all other control characters (such as ANSI
-/// escape sequences' `\x1b` and bell `\x07`).
+/// escape sequences' `\x1b` and bell `\x07`) and Unicode BiDi formatting
+/// controls that could reorder or spoof neighbouring columns.
 #[must_use]
 pub fn sanitize_control_chars(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
     for c in s.chars() {
         match c {
             '\r' | '\n' | '\t' => out.push(' '),
-            c if c.is_control() => {}
+            c if is_forbidden_display_char(c) => {}
             _ => out.push(c),
         }
     }
@@ -571,6 +574,20 @@ mod tests {
             md_escape_cell(input),
             "foo\\|bar \\`baz\\`  &lt;script&gt;[31m&lt;/script&gt;"
         );
+    }
+
+    #[test]
+    fn untrusted_text_helpers_drop_bidi_controls() {
+        let spoof = "a\u{202e}b\u{2066}c\u{200f}d";
+        assert_eq!(sanitize_control_chars(spoof), "abcd");
+        assert_eq!(md_escape_cell(spoof), "abcd");
+    }
+
+    #[test]
+    fn md_escape_cell_escapes_backslash_so_a_pipe_cannot_split_the_cell() {
+        // `\|` must not collapse into an escaped backslash followed by a live pipe.
+        assert_eq!(md_escape_cell("a\\|b"), "a\\\\\\|b");
+        assert_eq!(md_escape_cell("C:\\dir"), "C:\\\\dir");
     }
 
     #[test]
