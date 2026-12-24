@@ -706,7 +706,8 @@ impl RaceOutcome {
     }
 
     /// A standalone dark-theme SVG race card stamped with optional hardware tag
-    /// (`--tag`) and monthly ROI callout (`--monthly-requests`).
+    /// (`--tag`), monthly ROI callout (`--monthly-requests`), and optional
+    /// `--slo` breaches.
     #[must_use]
     pub fn svg_card_with_options(&self, opts: &crate::report::SvgCardOptions<'_>) -> String {
         let groups = if self.winner {
@@ -719,6 +720,7 @@ impl RaceOutcome {
             sampling: opts.sampling.or(Some(&self.bench.sampling)),
             tag: opts.tag,
             monthly_requests: opts.monthly_requests,
+            slo_breaches: opts.slo_breaches,
         };
         crate::report::svg_card_with_options(
             &self.summaries,
@@ -1329,5 +1331,16 @@ mod tests {
             .as_array()
             .expect("slo_breaches must be an array");
         assert_eq!(arr.len(), breaches.len());
+
+        let card_with_slo = outcome.svg_card_with_options(&crate::report::SvgCardOptions {
+            slo_breaches: &breaches,
+            ..crate::report::SvgCardOptions::default()
+        });
+        assert!(
+            card_with_slo.contains("class=\"slo-box\""),
+            "{card_with_slo}"
+        );
+        assert!(card_with_slo.contains(">SLO<"), "{card_with_slo}");
+        assert_eq!(card_with_slo.matches("class=\"row-win\"").count(), 0);
     }
 }
