@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- **`--repeat` terminal summary (`src/run/repeat.rs`)**: the goodput column header was two characters wider than its column, which pushed the next header out of line
+
+### Documentation
+
+- README: terminal demo recorded on real local models with the redesigned TUI and `--repeat`, a `--repeat` quick-start entry, and a noise-aware feature bullet
+
 ## [1.56.0] - 2026-12-24
 
 A redesigned live terminal race view and a fix for finished-lane numbers in it, contributed by @joshka (#184). Binary-only change: no public library API, report schema or `docs/schema.json` change.

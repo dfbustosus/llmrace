@@ -263,7 +263,7 @@ fn render_terminal(rows: &[LaneRow], completed: usize, requested: usize) -> Stri
     let mut out = format!("Repeat summary \u{2014} {completed} of {requested} runs completed\n\n");
     let _ = writeln!(
         out,
-        "{:<w$} {:>5}  {:<26} {:>10} {:>8} {:>8} {:>8}",
+        "{:<w$} {:>5}  {:<28} {:>10} {:>8} {:>8} {:>8}",
         "Lane",
         "OK",
         "Goodput tok/s median (range)",
@@ -282,7 +282,7 @@ fn render_terminal(rows: &[LaneRow], completed: usize, requested: usize) -> Stri
             .collect();
         let _ = writeln!(
             out,
-            "{label:<w$} {:>5}  {:<26} {:>10} {:>8} {:>8} {:>8}",
+            "{label:<w$} {:>5}  {:<28} {:>10} {:>8} {:>8} {:>8}",
             ok,
             goodput,
             latency,

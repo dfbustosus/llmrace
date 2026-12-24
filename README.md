@@ -41,6 +41,14 @@ Send the exact same streaming request to **26+ cloud and local providers** simul
   </a>
 </p>
 
+### Live terminal race, on real local models
+
+<p align="center">
+  <img src="docs/demo-tui.gif" alt="llmrace live terminal UI racing llama3.2:3b and qwen2.5:3b on Ollama, then repeating the race to show run-to-run spread" width="100%" />
+</p>
+
+<sub>A real run on an Apple M5 Pro with Ollama (`llama3.2:3b` vs `qwen2.5:3b`, built-in `coding` preset). The second half is `--repeat 3`: one lane was faster in every run, the other passed every check. Recorded with [`docs/demo-tui.tape`](docs/demo-tui.tape); your numbers will differ.</sub>
+
 ## Install
 
 ```bash
@@ -85,7 +93,12 @@ llmrace --import-workload promptfooconfig.yaml --out workload.jsonl
 
 # 5. Export recorded benchmark history straight into a LiteLLM router config
 llmrace --recommend --export litellm --out litellm_config.yaml
+
+# 6. Is that speed gap real? Repeat the whole race and see the run-to-run spread
+llmrace ollama=llama3.2:3b ollama=qwen2.5:3b --preset coding -n 5 --repeat 5
 ```
+
+> **Why `--repeat`?** One run can be an outlier. In a real [local benchmark](https://dev.to/dfbustosus/my-5-run-llm-benchmark-picked-the-wrong-model-ollama-on-an-m5-pro-1ha2), a single run showed one model almost 2x faster; twelve repeats showed about 10%, and the real difference was that one model failed half the correctness checks. `--repeat N` (2 to 20) prints each lane's median and min-max range, task pass totals, and how often each lane was fastest. It is descriptive, not a significance test, and it multiplies API spend by N.
 
 ## Why llmrace
 
@@ -94,6 +107,7 @@ llmrace --recommend --export litellm --out litellm_config.yaml
 - **Statistical verdicts, not vibes:** Student-t 95% CIs, 3σ outlier detection, and **Welch's t-test** between the top two lanes (`p < 0.05`).
 - **Reasoning & KV-cache honesty:** Splits hidden reasoning tokens from visible decode and measures cold-vs-warm prefix caching (`--prompt-cache 5m|1h --warmup-mode probe`) with net `cache_savings_usd`.
 - **Quality + cost in one pass:** Grades `exact`, `contains`, `regex`, `json_schema`, multi-tool selection across all 7 native streaming wires, and post-measurement `--judge` rubrics to compute true **`$/pass`** and quality-honest `--monthly-requests` ROI.
+- **Noise-aware (`--repeat N`):** Repeats the full race and reports median and min-max spread per lane, so a lucky first run does not pick your model.
 - **Real load curves:** Closed-loop `--ramp 1,2,4,8` and open-loop Poisson `--rps` / `--ramp-rps` scheduling avoiding coordinated omission.
 
 ## How it compares
