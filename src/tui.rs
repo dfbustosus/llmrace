@@ -134,6 +134,11 @@ impl Lane {
     /// Computes generation throughput in tokens/s from the final averages, or
     /// from the latest progress snapshot while the lane is still racing,
     /// falling back to the most recent finite sampled rate.
+    ///
+    /// Like the report, the generation window is widened to the
+    /// server-reported processing time when that is longer. The engine sends
+    /// the median of that time rather than each round's, so a multi-round lane
+    /// can still differ slightly from the report.
     fn live_tps(&self) -> f64 {
         let (tokens, elapsed_ms, ttfb_ms) = match self.result {
             Some(r) => (r.tokens, r.total_ms, Some(r.ttfb_ms)),
@@ -143,7 +148,9 @@ impl Lane {
             let ttfb = ttfb_ms
                 .filter(|t| t.is_finite() && *t >= 0.0)
                 .unwrap_or(0.0);
-            let gen_ms = (elapsed_ms - ttfb).max(1.0);
+            let gen_ms = (elapsed_ms - ttfb)
+                .max(self.server_ms.unwrap_or(0.0))
+                .max(1.0);
             let tps = (tokens as f64) / gen_ms * 1000.0;
             if tps.is_finite() && tps > 0.0 {
                 return tps;
@@ -742,7 +749,7 @@ impl Tui {
         };
         let tiles = [
             (
-                "Fastest tok/s",
+                "Fastest raw tok/s",
                 p.emerald,
                 best(|l, _| Some(-l.live_tps())).map(|(l, v)| (l, format!("{:.1} tok/s", -v))),
             ),
@@ -778,20 +785,23 @@ impl Tui {
 
     fn standings(&self, area: Rect, buf: &mut Buffer) {
         let p = &self.palette;
-        let inner = p.panel(area, "Standings by tok/s", p.blue, buf);
+        let inner = p.panel(area, "Standings by raw tok/s", p.blue, buf);
         let order = self.leader_order();
         let best = order
             .iter()
             .map(|i| self.state.lanes[*i].live_tps())
             .fold(1.0, f64::max);
-        let stride = if inner.height >= order.len() as u16 * 3 {
+        let count = u16::try_from(order.len()).unwrap_or(u16::MAX);
+        let stride = if inner.height >= count.saturating_mul(3) {
             3
         } else {
             2
         };
         for (slot, idx) in order.iter().enumerate() {
-            let top = slot as u16 * stride;
-            if top + 1 >= inner.height {
+            let top = u16::try_from(slot)
+                .unwrap_or(u16::MAX)
+                .saturating_mul(stride);
+            if top.saturating_add(1) >= inner.height {
                 break;
             }
             let lane = &self.state.lanes[*idx];
@@ -1330,6 +1340,25 @@ mod tests {
             assert!(text.contains(expected), "missing {expected}: {text}");
         }
         assert!(!text.contains("900 tok"), "{text}");
+    }
+
+    /// Reasoning models can think for seconds and then stream in one burst, so
+    /// the report widens the generation window to the server-reported time.
+    #[test]
+    fn finished_lane_rate_uses_server_time_when_longer_than_the_stream() {
+        let rate = |server_ms| {
+            let mut tui = Tui::new(vec![(Arc::from("a"), None, "m1".into())], "hi".into(), 1);
+            let mut average = sample_update("a", true);
+            average.tokens = 500;
+            average.elapsed_ms = 2100.0;
+            average.ttfb_ms = Some(2000.0);
+            average.server_ms = server_ms;
+            tui.update(average);
+            tui.state.lanes[0].live_tps()
+        };
+        assert!((rate(Some(2000.0)) - 250.0).abs() < 1e-9);
+        assert!((rate(Some(50.0)) - 5000.0).abs() < 1e-9);
+        assert!((rate(None) - 5000.0).abs() < 1e-9);
     }
 
     /// Any lane count, state, palette and terminal size must draw without panicking.

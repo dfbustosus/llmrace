@@ -9,11 +9,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
-- **Live TUI (`src/tui.rs`)**: restyled after the web Studio, with TTFT/generation bars on a shared time axis, summary tiles, standings, and a TTFT vs tok/s chart on terminals with room for them; falls back to the terminal's 16 colors when truecolor is not advertised
+- **Live TUI (`src/tui.rs`)**: restyled after the web Studio, with TTFT/generation bars on a shared time axis, summary tiles, standings by raw tok/s, and a TTFT vs tok/s chart on terminals with room for them; falls back to the terminal's 16 colors when truecolor is not advertised
 
 ### Fixed
 
-- **Finished lanes in the live TUI (`src/tui.rs`)**: show the average tokens, TTFT and tok/s of all rounds, matching the report; previously the average latency was shown beside the last round's values, which leader-first sorting also used
+- **Finished lanes in the live TUI (`src/tui.rs`)**: show the average tokens, TTFT and tok/s of all rounds, with tok/s over the same kind of generation window as the report (widened to the server-reported time when longer); previously the average latency was shown beside the last round's values, which leader-first sorting also used
 
 ## [1.55.0] - 2026-12-24
 
