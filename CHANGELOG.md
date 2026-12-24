@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- **OpenRouter built-in pricing (`src/cost.rs`)**: refreshed `openrouter/deepseek/deepseek-chat` and `openrouter/meta-llama/llama-3.3-70b-instruct` against the OpenRouter models API as of 2026-12-24 (#180); `PRICING_AS_OF` remains `2026-11-20` for first-party rows
+
 ### Fixed
 
 - **`--repeat` terminal summary (`src/run/repeat.rs`)**: the goodput column header was two characters wider than its column, which pushed the next header out of line
