@@ -71,6 +71,60 @@ pub fn svg_card_with_sampling(
     )
 }
 
+/// Horizontal layout of the card's metric columns, shared by the header and
+/// every lane row so they cannot drift apart.
+///
+/// The compact variant (used only when a dedicated PASS column is shown next
+/// to PODIUM) shrinks the goodput bar and shifts the numeric columns left to
+/// make room; all other cards keep the original positions.
+struct CardCols {
+    bar_w: f64,
+    goodput_x: f64,
+    ttft_x: f64,
+    p95_x: f64,
+    pass_x: Option<f64>,
+    cost_x: f64,
+    right_x: f64,
+}
+
+impl CardCols {
+    fn new(show_pass_col: bool) -> Self {
+        if show_pass_col {
+            Self {
+                bar_w: 140.0,
+                goodput_x: 458.0,
+                ttft_x: 566.0,
+                p95_x: 640.0,
+                pass_x: Some(716.0),
+                cost_x: 806.0,
+                right_x: 886.0,
+            }
+        } else {
+            Self {
+                bar_w: 172.0,
+                goodput_x: 490.0,
+                ttft_x: 608.0,
+                p95_x: 686.0,
+                pass_x: None,
+                cost_x: 782.0,
+                right_x: 886.0,
+            }
+        }
+    }
+}
+
+/// Task pass count for a card cell: `ok/n`, or a whole percentage once `n`
+/// would be too wide for its column. `n == 0` has no meaningful rate.
+fn pass_text(ok: usize, n: usize) -> String {
+    if n == 0 {
+        "\u{2014}".to_string()
+    } else if n <= 999 {
+        format!("{ok}/{n}")
+    } else {
+        format!("{}%", (ok.saturating_mul(100) / n).min(100))
+    }
+}
+
 /// Renders a standalone dark-theme SVG summary card with grouped podiums,
 /// optional sampling metadata, optional hardware/environment tag badge, and
 /// optional monthly ROI callout.
@@ -98,6 +152,10 @@ pub fn svg_card_with_options(
             .is_some_and(|v| v.is_finite() && v >= 0.0)
     });
     let any_podium = groups.iter().any(|(_, lanes)| !lanes.is_empty());
+    // Without a podium the right-hand column already shows PASS, so a second
+    // PASS column is only added next to PODIUM.
+    let show_pass_col = any_podium && any_task;
+    let cols = CardCols::new(show_pass_col);
 
     let max_goodput = shown
         .iter()
@@ -239,13 +297,20 @@ pub fn svg_card_with_options(
     } else {
         "FAIL"
     };
+    let pass_header = cols.pass_x.map_or_else(String::new, |x| {
+        format!(
+            "<text class=\"th\" x=\"{x:.0}\" y=\"{head_y:.1}\" text-anchor=\"end\">PASS</text>\n"
+        )
+    });
     out.push_str(&format!(
         "<text class=\"th\" x=\"32\" y=\"{head_y:.1}\">LANE</text>\n\
 <text class=\"th\" x=\"308\" y=\"{head_y:.1}\">GOODPUT (TOK/S)</text>\n\
-<text class=\"th\" x=\"608\" y=\"{head_y:.1}\" text-anchor=\"end\">TTFT</text>\n\
-<text class=\"th\" x=\"686\" y=\"{head_y:.1}\" text-anchor=\"end\">P95</text>\n\
-<text class=\"th\" x=\"782\" y=\"{head_y:.1}\" text-anchor=\"end\">{cost_header}</text>\n\
-<text class=\"th\" x=\"886\" y=\"{head_y:.1}\" text-anchor=\"end\">{right_header}</text>\n"
+<text class=\"th\" x=\"{:.0}\" y=\"{head_y:.1}\" text-anchor=\"end\">TTFT</text>\n\
+<text class=\"th\" x=\"{:.0}\" y=\"{head_y:.1}\" text-anchor=\"end\">P95</text>\n\
+{pass_header}\
+<text class=\"th\" x=\"{:.0}\" y=\"{head_y:.1}\" text-anchor=\"end\">{cost_header}</text>\n\
+<text class=\"th\" x=\"{:.0}\" y=\"{head_y:.1}\" text-anchor=\"end\">{right_header}</text>\n",
+        cols.ttft_x, cols.p95_x, cols.cost_x, cols.right_x
     ));
 
     // Lane rows
@@ -295,7 +360,7 @@ pub fn svg_card_with_options(
 
             if s.successful() {
                 let goodput = finite_nonneg(s.goodput_tokens_per_sec());
-                let bar_max = 172.0;
+                let bar_max = cols.bar_w;
                 let bar_w = ((goodput / max_goodput).clamp(0.0, 1.0) * bar_max).max(6.0);
                 let bar_fill = if i == 0 {
                     "url(#bar-win)"
@@ -322,32 +387,52 @@ pub fn svg_card_with_options(
                         .map(|score| format!("{score:.1}"))
                         .unwrap_or_else(|| "\u{2014}".to_string())
                 } else if any_task {
-                    match s.task_pass() {
-                        Some((ok, n)) => format!("{ok}/{n}"),
-                        None => "\u{2014}".to_string(),
-                    }
+                    s.task_pass()
+                        .map_or_else(|| "\u{2014}".to_string(), |(ok, n)| pass_text(ok, n))
                 } else {
                     format!("{}/{}", s.failed_rounds(), s.measured_rounds())
                 };
                 let tps_cls = if i == 0 { "win" } else { "num" };
+                let pass_cell = match cols.pass_x {
+                    Some(x) => {
+                        let (text, cls) = match s.task_pass() {
+                            Some((ok, n)) => {
+                                (pass_text(ok, n), if ok < n { "fail" } else { "num" })
+                            }
+                            None => ("\u{2014}".to_string(), "num"),
+                        };
+                        format!(
+                            "<text class=\"{cls}\" x=\"{x:.0}\" y=\"{:.1}\" text-anchor=\"end\">{}</text>\n",
+                            y + 28.0,
+                            crate::util::xml_escape(&text)
+                        )
+                    }
+                    None => String::new(),
+                };
 
                 out.push_str(&format!(
                     "<rect class=\"track\" x=\"308\" y=\"{:.1}\" width=\"{bar_max:.0}\" height=\"12\" rx=\"6\"/>\n\
 <rect fill=\"{bar_fill}\" x=\"308\" y=\"{:.1}\" width=\"{bar_w:.1}\" height=\"12\" rx=\"6\"/>\n\
-<text class=\"{tps_cls}\" x=\"490\" y=\"{:.1}\">{goodput:.1}</text>\n\
-<text class=\"ttft\" x=\"608\" y=\"{:.1}\" text-anchor=\"end\">{} ms</text>\n\
-<text class=\"num\" x=\"686\" y=\"{:.1}\" text-anchor=\"end\">{}</text>\n\
-<text class=\"num\" x=\"782\" y=\"{:.1}\" text-anchor=\"end\">{}</text>\n\
-<text class=\"{tps_cls}\" x=\"886\" y=\"{:.1}\" text-anchor=\"end\">{}</text>\n",
+<text class=\"{tps_cls}\" x=\"{:.0}\" y=\"{:.1}\">{goodput:.1}</text>\n\
+<text class=\"ttft\" x=\"{:.0}\" y=\"{:.1}\" text-anchor=\"end\">{} ms</text>\n\
+<text class=\"num\" x=\"{:.0}\" y=\"{:.1}\" text-anchor=\"end\">{}</text>\n\
+{pass_cell}\
+<text class=\"num\" x=\"{:.0}\" y=\"{:.1}\" text-anchor=\"end\">{}</text>\n\
+<text class=\"{tps_cls}\" x=\"{:.0}\" y=\"{:.1}\" text-anchor=\"end\">{}</text>\n",
                     y + 18.0,
                     y + 18.0,
+                    cols.goodput_x,
                     y + 28.0,
+                    cols.ttft_x,
                     y + 28.0,
                     crate::util::xml_escape(&ttfb_str),
+                    cols.p95_x,
                     y + 28.0,
                     crate::util::xml_escape(&p95_str),
+                    cols.cost_x,
                     y + 28.0,
                     crate::util::xml_escape(&cost_str),
+                    cols.right_x,
                     y + 28.0,
                     crate::util::xml_escape(&right_str),
                 ));
@@ -952,6 +1037,81 @@ mod tests {
         assert!(!svg.contains("<M4>"), "{svg}");
         assert!(svg.contains("class=\"roi-box\""), "{svg}");
         assert!(svg.contains("ROI at 1M req/mo:"), "{svg}");
+    }
+
+    fn task_lane(name: &str, passed: usize, total: usize) -> LaneSummary {
+        LaneSummary {
+            name: name.into(),
+            model: "m".into(),
+            concurrency: 1,
+            runs: (0..total)
+                .map(|i| RunMetrics {
+                    ttfb_ms: 100.0,
+                    total_ms: 300.0 + i as f64,
+                    tokens: 100,
+                    task_ok: Some(i < passed),
+                    ..RunMetrics::default()
+                })
+                .collect(),
+            ..LaneSummary::default()
+        }
+    }
+
+    fn podium_groups(lanes: &[LaneSummary]) -> Vec<(Option<String>, Vec<crate::score::Scored>)> {
+        let weights = crate::score::applied_weights(lanes, &crate::score::Weights::default());
+        crate::score::score_groups(lanes, &weights)
+    }
+
+    #[test]
+    fn card_shows_pass_column_next_to_podium_and_marks_partial_passes() {
+        let lanes = [task_lane("qwen", 20, 20), task_lane("llama", 9, 20)];
+        let groups = podium_groups(&lanes);
+        assert!(groups.iter().any(|(_, g)| !g.is_empty()), "needs a podium");
+        let svg = svg_card_with_options(&lanes, "p", 20, 256, &groups, &SvgCardOptions::default());
+        assert_eq!(svg.matches(">PASS<").count(), 1, "{svg}");
+        assert_eq!(svg.matches(">PODIUM<").count(), 1, "{svg}");
+        assert!(svg.contains(">20/20<"), "{svg}");
+        assert!(svg.contains(">9/20<"), "{svg}");
+        // Only the partial pass is flagged red.
+        assert!(
+            svg.contains("class=\"fail\" x=\"716\"") && svg.contains(">9/20<"),
+            "{svg}"
+        );
+        assert!(svg.contains("class=\"num\" x=\"716\""), "{svg}");
+    }
+
+    #[test]
+    fn card_without_podium_keeps_a_single_pass_column_and_original_layout() {
+        let lanes = [task_lane("a", 3, 4), task_lane("b", 4, 4)];
+        let svg = svg_card(&lanes, "p", 4, 256, &[]);
+        assert_eq!(svg.matches(">PASS<").count(), 1, "{svg}");
+        assert_eq!(svg.matches(">PODIUM<").count(), 0, "{svg}");
+        assert!(svg.contains(">3/4<") && svg.contains(">4/4<"), "{svg}");
+        // Original (non-compact) layout: 172px goodput track, no PASS at x=716.
+        assert!(svg.contains("width=\"172\""), "{svg}");
+        assert!(!svg.contains("x=\"716\""), "{svg}");
+    }
+
+    #[test]
+    fn card_without_task_data_has_no_pass_column() {
+        let lanes = [
+            sample_lane("a", "m", 80.0, 200.0, 120),
+            sample_lane("b", "m", 90.0, 260.0, 100),
+        ];
+        let groups = podium_groups(&lanes);
+        let svg = svg_card_with_options(&lanes, "p", 2, 128, &groups, &SvgCardOptions::default());
+        assert_eq!(svg.matches(">PASS<").count(), 0, "{svg}");
+    }
+
+    #[test]
+    fn pass_text_falls_back_to_a_percentage_for_wide_counts() {
+        assert_eq!(pass_text(20, 20), "20/20");
+        assert_eq!(pass_text(999, 999), "999/999");
+        assert_eq!(pass_text(3000, 6000), "50%");
+        assert_eq!(pass_text(100_000, 100_000), "100%");
+        assert_eq!(pass_text(0, 0), "\u{2014}");
+        // Never exceeds 100% even for inconsistent inputs.
+        assert_eq!(pass_text(5000, 1000), "100%");
     }
 
     #[test]
