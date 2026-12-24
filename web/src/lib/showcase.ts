@@ -13,7 +13,7 @@ import type {
  */
 export const SHOWCASE_REPORT: RaceReport = {
   tool: 'llmrace',
-  version: '1.55.0',
+  version: '1.56.0',
   prompt: 'preset:coding',
   runs: 4,
   max_tokens: 256,
