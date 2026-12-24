@@ -13,8 +13,8 @@ pub fn markdown(summaries: &[LaneSummary], prompt: &str, runs: usize, max_tokens
     let mut out = String::new();
     out.push_str("# 🏁 llmrace report\n\n");
     out.push_str(&format!(
-        "- **Prompt**: `\"{}\"`\n",
-        crate::util::md_escape_cell(prompt)
+        "- **Prompt**: {}\n",
+        crate::util::md_code_span(&format!("\"{prompt}\""), false)
     ));
     out.push_str(&format!("- **Measured rounds per provider**: {}\n", runs));
     out.push_str(&format!("- **Max tokens**: {}\n", max_tokens));
@@ -28,8 +28,8 @@ pub fn markdown(summaries: &[LaneSummary], prompt: &str, runs: usize, max_tokens
                 .map(|v| v.description)
                 .unwrap_or("custom variant (llmrace.toml)");
             out.push_str(&format!(
-                "\n## variant: `{}` — {desc}\n",
-                crate::util::md_escape_cell(name)
+                "\n## variant: {} — {desc}\n",
+                crate::util::md_code_span(name, false)
             ));
         }
         out.push_str(&variant_table(&lanes));
@@ -72,8 +72,8 @@ pub fn markdown(summaries: &[LaneSummary], prompt: &str, runs: usize, max_tokens
                 .map(|v| format!(" ({})", crate::util::md_escape_cell(v)))
                 .unwrap_or_default();
             out.push_str(&format!(
-                "- `{}{}` — {}\n",
-                crate::util::md_escape_cell(&s.name),
+                "- {}{} — {}\n",
+                crate::util::md_code_span(&s.name, false),
                 variant,
                 crate::util::md_escape_cell(s.error.as_deref().unwrap_or("no successful rounds"))
             ));
@@ -619,7 +619,15 @@ mod tests {
         assert!(md.contains("m\\`1"), "{md}");
         assert!(md.contains("id\\|1"), "{md}");
         assert!(md.contains("&lt;script&gt;\\|x"), "{md}");
-        assert!(md.contains("prompt \\`with\\` \\| &lt;tag&gt;"), "{md}");
+        // Code spans take text literally: a longer fence contains the backticks.
+        assert!(md.contains("``\"prompt `with` | <tag>\"``"), "{md}");
+    }
+
+    #[test]
+    fn markdown_prompt_code_span_keeps_backslashes_literal() {
+        let md = markdown(&[], "C:\\dir a`b", 1, 32);
+        assert!(md.contains("\"C:\\dir a`b\""), "{md}");
+        assert!(!md.contains("C:\\\\dir"), "{md}");
     }
 
     #[test]
