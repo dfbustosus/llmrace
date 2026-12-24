@@ -803,6 +803,155 @@ fn ramp_runs_phases_and_writes_curve() {
 }
 
 #[test]
+fn repeat_runs_n_times_and_writes_a_markdown_summary() {
+    let dir = unique_temp_dir("repeat");
+    let out_path = dir.join("repeat.md");
+    let out = Command::new(env!("CARGO_BIN_EXE_llmrace"))
+        .args([
+            "mock", "--repeat", "3", "--no-tui", "-n", "2", "--warmup", "0",
+        ])
+        .arg("--out")
+        .arg(&out_path)
+        .output()
+        .expect("spawn llmrace");
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let md = std::fs::read_to_string(&out_path).unwrap();
+    assert!(md.contains("Repeat summary"), "{md}");
+    assert!(md.contains("3 of 3"), "{md}");
+    let lane = md
+        .lines()
+        .find(|l| l.starts_with("| mock"))
+        .unwrap_or_else(|| panic!("no mock lane row in {md}"));
+    assert!(lane.contains("| 3/3 |"), "{lane}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn repeat_refuses_to_overwrite_non_markdown_files_and_caps_planned_requests() {
+    let dir = unique_temp_dir("repeat-guard");
+    for name in ["llmrace.toml", "history.jsonl", "baseline"] {
+        let path = dir.join(name);
+        std::fs::write(&path, "precious").unwrap();
+        let out = Command::new(env!("CARGO_BIN_EXE_llmrace"))
+            .args([
+                "mock", "--repeat", "2", "--no-tui", "-n", "1", "--warmup", "0",
+            ])
+            .arg("--out")
+            .arg(&path)
+            .output()
+            .expect("spawn llmrace");
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        assert_eq!(
+            std::fs::read_to_string(&path).unwrap(),
+            "precious",
+            "{name}"
+        );
+    }
+    let capped = Command::new(env!("CARGO_BIN_EXE_llmrace"))
+        .args([
+            "mock", "--repeat", "20", "--no-tui", "-n", "20000", "--warmup", "0",
+        ])
+        .output()
+        .expect("spawn llmrace");
+    assert!(!capped.status.success());
+    assert!(
+        String::from_utf8_lossy(&capped.stderr).contains("limit 50000"),
+        "{}",
+        String::from_utf8_lossy(&capped.stderr)
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn repeat_never_overwrites_a_structured_out_path() {
+    let dir = unique_temp_dir("repeat-out");
+    let json_path = dir.join("keep.json");
+    std::fs::write(&json_path, "{\"keep\":true}").unwrap();
+    let out = Command::new(env!("CARGO_BIN_EXE_llmrace"))
+        .args([
+            "mock", "--repeat", "2", "--no-tui", "-n", "1", "--warmup", "0",
+        ])
+        .arg("--out")
+        .arg(&json_path)
+        .output()
+        .expect("spawn llmrace");
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert_eq!(
+        std::fs::read_to_string(&json_path).unwrap(),
+        "{\"keep\":true}"
+    );
+    let md = std::fs::read_to_string(dir.join("keep.md")).unwrap();
+    assert!(md.contains("Repeat summary"), "{md}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn repeat_rejects_out_of_range_and_conflicting_options() {
+    for args in [
+        vec!["--repeat", "1"],
+        vec!["--repeat", "21"],
+        vec!["--repeat", "2", "--json"],
+        vec!["--repeat", "2", "--max-ttfb", "1"],
+        vec!["--repeat", "2", "--duration", "5"],
+        vec!["--repeat", "2", "--baseline", "x.json"],
+    ] {
+        let out = Command::new(env!("CARGO_BIN_EXE_llmrace"))
+            .arg("mock")
+            .args(&args)
+            .arg("--no-tui")
+            .output()
+            .unwrap();
+        assert!(!out.status.success(), "{args:?} must be rejected");
+    }
+}
+
+#[test]
+fn repeat_exits_nonzero_when_every_lane_fails() {
+    let dir = unique_temp_dir("repeat-dead");
+    let out = Command::new(env!("CARGO_BIN_EXE_llmrace"))
+        .args([
+            "--endpoint",
+            "http://127.0.0.1:9/v1/chat/completions",
+            "--provider-name",
+            "dead",
+            "--repeat",
+            "2",
+            "--no-tui",
+            "-n",
+            "1",
+            "--warmup",
+            "0",
+            "--timeout",
+            "2",
+            "--retries",
+            "0",
+        ])
+        .arg("--out")
+        .arg(dir.join("dead.md"))
+        .output()
+        .expect("spawn llmrace");
+    assert_eq!(
+        out.status.code(),
+        Some(1),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn ramp_conflicts_and_validation() {
     let conflict = Command::new(env!("CARGO_BIN_EXE_llmrace"))
         .arg("mock")
@@ -1091,6 +1240,7 @@ fn cli_contract_every_documented_flag_exists() {
         "--timeout",
         "--retries",
         "--ramp",
+        "--repeat",
         "--endpoint",
         "--provider-name",
         "--api-key-env",
