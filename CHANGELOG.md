@@ -7,6 +7,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- **Additive public library API (semver minor notice):**
+  - `report::SvgCardOptions::slo_breaches` (forwards evaluated `--slo` breaches onto `--card` SVGs in CLI, library `RaceOutcome`, and Web Studio)
+
+### Changed
+
+- **Share card podium & SLO reconciliation (`src/report/svg.rs`, `src/report/pr_comment.rs`, `src/score.rs`, `src/gates.rs`, `src/race.rs`, `src/run/reports.rs`, `src/ui/runner.rs`)** (#191):
+  - Single-variant `--winner --card` SVGs now rank successful rows by composite PODIUM score (`PODIUM ▼`) so row `#1` never contradicts a higher PODIUM score on row `#2`; multi-variant `--sweep` cards keep goodput ordering (`PODIUM`)
+  - Lanes breaching `--slo` (such as `min_task_pass_rate`) are demoted below SLO-compliant lanes, marked with a red `SLO` badge (never highlighted green), and accompanied by a sanitized card-level SLO failure banner covering global and omitted-lane breaches
+  - Fixed `find_score_for_lane` so partial provider failures and sweeps never drop a lane's podium score, and filtered non-finite podium scores before sorting
+
 ### Fixed
 
 - **`--repeat` terminal summary (`src/run/repeat.rs`)**: the goodput column header was two characters wider than its column, which pushed the next header out of line
