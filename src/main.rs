@@ -103,6 +103,30 @@ pub(crate) struct Cli {
     #[arg(help_heading = "Race", long)]
     duration: Option<u64>,
 
+    /// Run the whole race N times (2..=20), one after another, and report each
+    /// lane's median and min-max spread across runs. Multiplies API spend by
+    /// N. Writes a Markdown summary to --out (default llmrace-report.md,
+    /// overwritten); gates, judging, --record, --duration and the JSON, CSV,
+    /// HTML, card and CI report formats are not supported with it.
+    #[arg(
+        help_heading = "Race",
+        long,
+        value_name = "N",
+        value_parser = clap::value_parser!(u8).range(2..=20),
+        conflicts_with_all = [
+            "ramp", "ramp_rps", "watch", "suite", "compare", "merge", "ui", "mcp",
+            "recommend", "trend", "dashboard", "models", "doctor", "list",
+            "list_presets", "init", "init_ci", "import_workload", "alert_test",
+            "version_json", "completions", "man", "schema", "duration", "winner",
+            "weights", "json", "csv", "html", "card", "pr_comment", "junit",
+            "sarif", "baseline", "require_significance", "fail_on_inconclusive",
+            "max_ttfb", "slo", "record", "push_gateway", "prom_output",
+            "alert_webhook", "notify_desktop", "monthly_requests", "judge",
+            "rubric", "histogram", "region", "gate"
+        ]
+    )]
+    repeat: Option<u8>,
+
     /// Concurrent requests per provider per round.
     #[arg(help_heading = "Race", short = 'c', long, default_value_t = 1)]
     concurrency: usize,
@@ -809,6 +833,36 @@ fn merge_config_pricing(
     Ok(book)
 }
 
+/// First option that cannot be combined with `--repeat`, checked after the
+/// profile is applied (profile values bypass clap's `conflicts_with_all`).
+fn repeat_conflict(cli: &Cli, slo_set: bool) -> Option<&'static str> {
+    let flags: [(bool, &'static str); 22] = [
+        (slo_set, "--slo / profile slo"),
+        (cli.duration.is_some(), "--duration"),
+        (cli.winner, "--winner"),
+        (cli.weights.is_some(), "--weights"),
+        (cli.json, "--json"),
+        (cli.csv, "--csv"),
+        (cli.html, "--html"),
+        (cli.card, "--card"),
+        (cli.pr_comment.is_some(), "--pr-comment"),
+        (cli.junit, "--junit"),
+        (cli.sarif, "--sarif"),
+        (cli.baseline.is_some(), "--baseline"),
+        (cli.require_significance, "--require-significance"),
+        (cli.fail_on_inconclusive, "--fail-on-inconclusive"),
+        (cli.max_ttfb.is_some(), "--max-ttfb"),
+        (cli.record, "--record"),
+        (cli.judge.is_some(), "--judge"),
+        (cli.rubric.is_some(), "--rubric"),
+        (cli.histogram, "--histogram"),
+        (cli.push_gateway.is_some(), "--push-gateway"),
+        (cli.prom_output.is_some(), "--prom-output"),
+        (cli.watch, "--watch"),
+    ];
+    flags.iter().find(|(set, _)| *set).map(|(_, name)| *name)
+}
+
 async fn dispatch(
     cli: Cli,
     config: Option<llmrace::config::Config>,
@@ -818,6 +872,11 @@ async fn dispatch(
     let _ = sampling_from_cli(&cli)?;
     let _ = resolve_arrival_from_cli(&cli)?;
     let slo = resolve_slo_from_cli(&cli)?;
+    if cli.repeat.is_some() {
+        if let Some(flag) = repeat_conflict(&cli, slo.is_some()) {
+            anyhow::bail!("--repeat cannot be combined with {flag}");
+        }
+    }
     let cli_prices = build_cli_price_overrides(cli.price_file.as_deref(), &cli.prices)?;
     if cli.gate && cli.compare.is_empty() {
         anyhow::bail!("--gate requires --compare <baseline.json,current.json>");
@@ -955,8 +1014,11 @@ async fn dispatch(
         return modes::trend(cli.days, &cli.providers, &cli.storage).map(|_| 0);
     }
 
+    let repeat = cli.repeat;
     let cfg = build_run_config_with_prices(cli, config.as_ref(), Some(&cli_prices))?;
-    if let Some(spec) = &cfg.ramp {
+    if let Some(n) = repeat {
+        run::repeat_race(cfg, usize::from(n)).await
+    } else if let Some(spec) = &cfg.ramp {
         let levels = run::parse_ramp_levels(spec)?;
         run::ramp_race(cfg, &levels).await
     } else if let Some(spec) = &cfg.ramp_rps {
@@ -1708,6 +1770,72 @@ fn apply_profile(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn repeat_flag_is_bounded_and_conflicts_with_gates_and_other_modes() {
+        let ok = Cli::try_parse_from(["llmrace", "mock", "--repeat", "5"]).unwrap();
+        assert_eq!(ok.repeat, Some(5));
+        assert!(Cli::try_parse_from(["llmrace", "mock"])
+            .unwrap()
+            .repeat
+            .is_none());
+        for bad in ["0", "1", "21", "256", "x"] {
+            assert!(
+                Cli::try_parse_from(["llmrace", "mock", "--repeat", bad]).is_err(),
+                "--repeat {bad} must be rejected"
+            );
+        }
+        for conflict in [
+            ["--ramp", "1,2"],
+            ["--duration", "5"],
+            ["--max-ttfb", "100"],
+            ["--baseline", "b.json"],
+            ["--judge", "mock"],
+            ["--slo", "max_error_rate=0.1"],
+            ["--weights", "speed=1"],
+        ] {
+            assert!(
+                Cli::try_parse_from(["llmrace", "mock", "--repeat", "2", conflict[0], conflict[1]])
+                    .is_err(),
+                "--repeat must conflict with {}",
+                conflict[0]
+            );
+        }
+        for conflict in [
+            "--json",
+            "--record",
+            "--card",
+            "--watch",
+            "--doctor",
+            "--require-significance",
+        ] {
+            assert!(
+                Cli::try_parse_from(["llmrace", "mock", "--repeat", "2", conflict]).is_err(),
+                "--repeat must conflict with {conflict}"
+            );
+        }
+        // Options that do not change what is repeated stay allowed.
+        assert!(Cli::try_parse_from([
+            "llmrace", "mock", "--repeat", "2", "-n", "3", "--tag", "m5", "-c", "2"
+        ])
+        .is_ok());
+    }
+
+    #[test]
+    fn repeat_conflict_catches_profile_supplied_options() {
+        let mut cli = Cli::try_parse_from(["llmrace", "mock", "--repeat", "2"]).unwrap();
+        assert_eq!(repeat_conflict(&cli, false), None);
+        assert_eq!(repeat_conflict(&cli, true), Some("--slo / profile slo"));
+        // A profile can set these after clap has already validated the CLI.
+        cli.json = true;
+        assert_eq!(repeat_conflict(&cli, false), Some("--json"));
+        cli.json = false;
+        cli.max_ttfb = Some(100.0);
+        assert_eq!(repeat_conflict(&cli, false), Some("--max-ttfb"));
+        cli.max_ttfb = None;
+        cli.duration = Some(5);
+        assert_eq!(repeat_conflict(&cli, false), Some("--duration"));
+    }
 
     #[test]
     fn read_response_schema_file_rejects_directories_and_oversized_files() {
