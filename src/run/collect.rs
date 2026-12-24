@@ -252,16 +252,19 @@ pub(super) async fn collect_with_tui(
 }
 
 pub(super) fn print_lane_progress(s: &LaneSummary, cfg: &RunConfig) {
+    // Lane names and error bodies can originate from remote endpoints: strip
+    // terminal control sequences before they reach the TTY.
+    let name = llmrace::util::sanitize_control_chars(&s.name);
     if let Some(e) = &s.error {
-        cfg.status(format!("  \u{2717} {:<14} {}", s.name, e));
+        let err = llmrace::util::sanitize_control_chars(e);
+        cfg.status(format!("  \u{2717} {name:<14} {err}"));
     } else {
         let ci = match s.ci95_total_ms() {
             Some((lo, hi)) => format!("\u{b1}{:.0}", (hi - lo) / 2.0),
             None => "—".to_string(),
         };
         cfg.status(format!(
-            "  \u{2713} {:<14} {:>6.1} tok/s   {:>6.0} ms {}   TTFB {:>4} ms",
-            s.name,
+            "  \u{2713} {name:<14} {:>6.1} tok/s   {:>6.0} ms {}   TTFB {:>4} ms",
             s.mean_tokens_per_sec(),
             s.mean_total_ms(),
             ci,
