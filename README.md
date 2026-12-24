@@ -18,6 +18,8 @@
 [![MSRV](https://img.shields.io/badge/MSRV-1.88-f59e0b?style=flat-square&logo=rust)](Cargo.toml)
 [![License](https://img.shields.io/crates/l/llmrace?style=flat-square&color=64748b)](#license)
 
+[![Indexed on TensorBlock MCP Index](https://mcp-index.tensorblock.co/v1/servers/github-dfbustosus-llmrace-93919a65/badge.svg)](https://www.tensorblock.co/mcp/servers/github-dfbustosus-llmrace-93919a65)
+
 <p>
   <a href="https://dfbustosus.github.io/llmrace/studio/"><strong>Live Playground (No Install)</strong></a> ·
   <a href="https://dfbustosus.github.io/llmrace/leaderboard/"><strong>Open Leaderboard</strong></a> ·
