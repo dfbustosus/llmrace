@@ -347,6 +347,30 @@ fn score_group(lanes: &[&LaneSummary], w: &Weights) -> Vec<Scored> {
     scored
 }
 
+/// Looks up a lane's finite composite podium score within its prompt-variant group.
+///
+/// Matches either the disambiguated `label` (`provider/model`) or `(lane.name,
+/// lane.model)` directly so partial failures or multi-variant sweeps never lose
+/// a lane's score when `score_group` deduplicates within one variant's
+/// successful lanes while callers disambiguate globally. Non-finite scores are
+/// ignored.
+pub(crate) fn find_score_for_lane(
+    groups: &[(Option<String>, Vec<Scored>)],
+    lane: &LaneSummary,
+    label: &str,
+) -> Option<f64> {
+    groups
+        .iter()
+        .filter(|(variant, _)| *variant == lane.variant)
+        .flat_map(|(_, lanes)| lanes.iter())
+        .find(|scored| {
+            (scored.name == label && (scored.model == lane.model || scored.model.is_empty()))
+                || (scored.name == lane.name && scored.model == lane.model)
+        })
+        .map(|scored| scored.score)
+        .filter(|score| score.is_finite())
+}
+
 /// Renders the podium as a terminal/markdown-friendly block. For sweep
 /// runs, use [`podiums`] — one podium per variant.
 #[must_use]
@@ -520,5 +544,47 @@ mod tests {
         assert_eq!(scored_free[0].name, "local");
         assert!(scored_free[0].score > scored_free[1].score);
         assert!(scored_free.iter().all(|s| s.score.is_finite()));
+    }
+
+    #[test]
+    fn find_score_for_lane_handles_partial_provider_failure_sweeps_and_nan() {
+        let ok_openai = sample_lane("openai", "gpt-4o-mini", Some(true));
+        let mut failed_openai = sample_lane("openai", "bad-model", None);
+        failed_openai.runs.clear();
+        failed_openai.error = Some("404".into());
+        let ok_anthropic = sample_lane("anthropic", "claude-haiku", Some(true));
+
+        let summaries = [ok_openai.clone(), failed_openai, ok_anthropic];
+        let groups = score_groups(&summaries, &Weights::default());
+        // Globally disambiguated label is "openai/gpt-4o-mini", whereas
+        // `score_group` saw only one successful openai lane so `Scored.name` is "openai".
+        let score = find_score_for_lane(&groups, &ok_openai, "openai/gpt-4o-mini");
+        assert!(score.is_some(), "must match despite global disambiguation");
+
+        // Non-finite scores injected by callers are filtered out.
+        let nan_groups = vec![(
+            None,
+            vec![
+                Scored {
+                    name: "openai".into(),
+                    model: "gpt-4o-mini".into(),
+                    score: f64::NAN,
+                },
+                Scored {
+                    name: "anthropic".into(),
+                    model: "claude-haiku".into(),
+                    score: f64::INFINITY,
+                },
+            ],
+        )];
+        assert_eq!(find_score_for_lane(&nan_groups, &ok_openai, "openai"), None);
+
+        // Variant scoping prevents cross-variant matches.
+        let mut sweep_lane = ok_openai.clone();
+        sweep_lane.variant = Some("short".into());
+        assert_eq!(
+            find_score_for_lane(&groups, &sweep_lane, "openai/gpt-4o-mini"),
+            None
+        );
     }
 }
