@@ -122,7 +122,7 @@ pub fn pr_comment_markdown(
             let base = lane_label(s, summaries);
             let display_lane = match &s.variant {
                 Some(v) => format!("{base} [{v}]"),
-                None => base,
+                None => base.clone(),
             };
             let lane_cell = crate::util::md_escape_cell(&display_lane);
             let model_cell = crate::util::md_escape_cell(&s.model);
@@ -163,7 +163,7 @@ pub fn pr_comment_markdown(
                     out.push_str(&format!(" | {cpp}"));
                 }
                 if any_podium {
-                    let score = find_podium_score(opts.scored, s, summaries)
+                    let score = crate::score::find_score_for_lane(opts.scored, s, &base)
                         .map(|v| format!("{v:.1}"))
                         .unwrap_or_else(|| "\u{2014}".to_string());
                     out.push_str(&format!(" | {score}"));
@@ -294,21 +294,6 @@ pub fn pr_comment_markdown(
     ));
 
     out
-}
-
-fn find_podium_score(
-    groups: &[(Option<String>, Vec<crate::score::Scored>)],
-    summary: &LaneSummary,
-    all: &[LaneSummary],
-) -> Option<f64> {
-    let label = lane_label(summary, all);
-    groups
-        .iter()
-        .filter(|(variant, _)| *variant == summary.variant)
-        .flat_map(|(_, lanes)| lanes.iter())
-        .find(|scored| scored.name == label)
-        .map(|scored| scored.score)
-        .filter(|score| score.is_finite())
 }
 
 fn finite_nonneg(v: f64) -> f64 {
