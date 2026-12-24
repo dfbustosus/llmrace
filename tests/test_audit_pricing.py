@@ -74,8 +74,8 @@ class PricingAuditTests(unittest.TestCase):
                 {
                     "id": "deepseek/deepseek-chat",
                     "pricing": {
-                        "prompt": "0.00000032",
-                        "completion": "0.00000089",
+                        "prompt": "0.0000002574",
+                        "completion": "0.0000010287",
                     },
                 },
                 # Dynamic/invalid rows ignored cleanly without crashing
@@ -128,7 +128,7 @@ class PricingAuditTests(unittest.TestCase):
                 },
                 {
                     "id": "deepseek/deepseek-chat",
-                    "pricing": {"prompt": "0.00000032", "completion": "0.00000089"},
+                    "pricing": {"prompt": "0.0000002574", "completion": "0.0000010287"},
                 },
             ]
         )
