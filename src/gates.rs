@@ -307,6 +307,21 @@ pub struct SloBreach {
     pub detail: String,
 }
 
+/// Returns `true` when any breach in `breaches` applies to `lane`.
+///
+/// Matches exact `(name, model)` (or empty `model` for unscoped provider-level
+/// breaches) plus global policy/race breaches (`name` in `{"slo", "race"}` with
+/// empty `model`, or `name == "slo" && metric == "policy"`).
+/// Because [`SloBreach`] carries no `variant` field under `docs/schema.json`,
+/// multi-variant sweeps sharing `(name, model)` are treated fail-closed.
+pub(crate) fn lane_breached(lane: &LaneSummary, breaches: &[SloBreach]) -> bool {
+    breaches.iter().any(|b| {
+        (matches!(b.name.as_str(), "slo" | "race") && b.model.is_empty())
+            || (b.name == "slo" && b.metric == "policy")
+            || (b.name == lane.name && (b.model == lane.model || b.model.is_empty()))
+    })
+}
+
 #[derive(Clone, Copy)]
 enum SloUnit {
     Ms,
@@ -875,5 +890,61 @@ mod tests {
             "{}",
             verdict.message()
         );
+    }
+
+    #[test]
+    fn lane_breached_distinguishes_models_and_handles_global_policy_breaches() {
+        let model_a = LaneSummary {
+            name: "openrouter".into(),
+            model: "model-a".into(),
+            ..LaneSummary::default()
+        };
+        let model_b = LaneSummary {
+            name: "openrouter".into(),
+            model: "model-b".into(),
+            ..LaneSummary::default()
+        };
+        let breach_a = SloBreach {
+            name: "openrouter".into(),
+            model: "model-a".into(),
+            metric: "min_task_pass_rate".into(),
+            observed: Some(0.5),
+            threshold: 1.0,
+            detail: "50.0% < 100.0%".into(),
+        };
+        assert!(lane_breached(&model_a, std::slice::from_ref(&breach_a)));
+        assert!(!lane_breached(&model_b, std::slice::from_ref(&breach_a)));
+
+        let policy_breach = SloBreach {
+            name: "slo".into(),
+            model: String::new(),
+            metric: "policy".into(),
+            observed: None,
+            threshold: 0.0,
+            detail: "invalid slo".into(),
+        };
+        assert!(lane_breached(&model_b, &[policy_breach]));
+
+        let global_race_breach = SloBreach {
+            name: "race".into(),
+            model: String::new(),
+            metric: "availability".into(),
+            observed: None,
+            threshold: 0.0,
+            detail: "race aborted".into(),
+        };
+        assert!(lane_breached(&model_b, &[global_race_breach]));
+
+        // A custom provider literally named "race" with a non-empty model
+        // must not taint unrelated lanes.
+        let custom_race_breach = SloBreach {
+            name: "race".into(),
+            model: "custom-m1".into(),
+            metric: "max_total_p95_ms".into(),
+            observed: Some(900.0),
+            threshold: 500.0,
+            detail: "900.0 ms exceeds max 500.0 ms".into(),
+        };
+        assert!(!lane_breached(&model_b, &[custom_race_breach]));
     }
 }
