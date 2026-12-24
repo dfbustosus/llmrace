@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.56.0] - 2026-12-24
+
+A redesigned live terminal race view and a fix for finished-lane numbers in it, contributed by @joshka (#184). Binary-only change: no public library API, report schema or `docs/schema.json` change.
+
 ### Changed
 
 - **Live TUI (`src/tui.rs`)**: restyled after the web Studio, with TTFT/generation bars on a shared time axis, summary tiles, standings by raw tok/s, and a TTFT vs tok/s chart on terminals with room for them; falls back to the terminal's 16 colors when truecolor is not advertised
@@ -1265,7 +1269,8 @@ First stable release. The surface is frozen: CLI flags are a contract, library c
 
 - Initial release: race OpenAI, Anthropic, Groq, OpenRouter and local Ollama with a live TUI and markdown/JSON reports.
 
-[Unreleased]: https://github.com/dfbustosus/llmrace/compare/v1.55.0...HEAD
+[Unreleased]: https://github.com/dfbustosus/llmrace/compare/v1.56.0...HEAD
+[1.56.0]: https://github.com/dfbustosus/llmrace/compare/v1.55.0...v1.56.0
 [1.55.0]: https://github.com/dfbustosus/llmrace/compare/v1.54.0...v1.55.0
 [1.54.0]: https://github.com/dfbustosus/llmrace/compare/v1.53.0...v1.54.0
 [1.53.0]: https://github.com/dfbustosus/llmrace/compare/v1.52.0...v1.53.0
