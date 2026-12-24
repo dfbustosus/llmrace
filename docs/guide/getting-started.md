@@ -192,6 +192,16 @@ llmrace openai groq --ramp-rps 0.5,1,2,5 --arrival poisson --max-in-flight 32 -n
 
 > **Memory note:** Time-bounded runs retain per-round and per-request telemetry in memory for statistics. For long-horizon monitoring use `--watch --record`, which persists each round immediately and keeps bounded windows.
 
+#### Is that gap real? Repeat the race
+
+A single run can be an outlier (model cold start, thermal state, a noisy neighbour). `--repeat N` runs the whole race N times (2..=20), one after another, and reports each lane's median and min-max spread across runs, how often each lane was fastest, and task pass totals:
+
+```bash
+llmrace ollama=llama3.2:3b ollama=qwen2.5:3b --preset coding -n 5 --repeat 5
+```
+
+The summary is written to `--out` (default `llmrace-report.md`, overwritten; a `.json`/`.html`/`.csv` path is redirected to a `.md` sibling). It is descriptive, not a significance test, and it multiplies API spend by N, so llmrace prints the planned request count before it starts. Gates, `--judge`, `--record`, `--duration` and the structured report formats are not supported with `--repeat`; run those on a single race.
+
 ### 6. Diagnosing Your Setup
 
 ```bash
