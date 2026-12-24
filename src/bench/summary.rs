@@ -585,7 +585,7 @@ impl LaneSummary {
                 }
             }
         });
-        (checked > 0).then(|| ok as f64 / checked as f64)
+        (checked > 0).then_some(ok as f64 / checked as f64)
     }
 
     /// Mean LLM-as-judge quality score (`0.0..=1.0`) across graded requests
@@ -606,7 +606,7 @@ impl LaneSummary {
                 count += 1;
             }
         });
-        (count > 0).then(|| sum / count as f64)
+        (count > 0).then_some(sum / count as f64)
     }
 
     /// Fraction of judge-graded requests that passed (`judge_pass == Some(true)`),
@@ -625,7 +625,7 @@ impl LaneSummary {
                 }
             }
         });
-        (checked > 0).then(|| ok as f64 / checked as f64)
+        (checked > 0).then_some(ok as f64 / checked as f64)
     }
 
     /// `false` when the lane reported cache tokens and the price table has
