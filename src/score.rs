@@ -100,6 +100,21 @@ impl Weights {
     fn total(&self) -> f64 {
         self.ttfb + self.tps + self.p95 + self.cost + self.task + self.cost_per_pass
     }
+
+    /// Returns `true` when every weight is finite, non-negative, and has a
+    /// strictly positive sum.
+    pub(crate) fn is_valid(&self) -> bool {
+        let vals = [
+            self.ttfb,
+            self.tps,
+            self.p95,
+            self.cost,
+            self.task,
+            self.cost_per_pass,
+        ];
+        let sum = self.total();
+        vals.iter().all(|v| v.is_finite() && *v >= 0.0) && sum.is_finite() && sum > 0.0
+    }
 }
 
 /// Weights actually used for this race. Task is dropped unless every eligible
