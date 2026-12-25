@@ -40,6 +40,7 @@ fn upd(
         server_ms: None,
         last_token: None,
         ratelimit: Some("2999".into()),
+        summary: None,
     }
 }
 
@@ -148,6 +149,7 @@ fn long_ttfb_shows_thinking_state() {
         server_ms: None,
         last_token: None,
         ratelimit: None,
+        summary: None,
     });
     let buf = draw(&tui, 100, 12);
     assert!(buf.contains("thinking"), "{buf}");
@@ -176,4 +178,309 @@ fn finished_reasoning_lane_shows_brain() {
     );
     let buf2 = draw(&classic, 100, 12);
     assert!(!buf2.contains('🧠'), "{buf2}");
+}
+
+#[test]
+fn post_race_summary_renders_verdict_podium_value_scatter_and_slo_sanitized() {
+    use llmrace::bench::{LaneSummary, RunMetrics};
+    use llmrace::cost::{PriceBook, TokenRates};
+    use llmrace::gates::SloPolicy;
+
+    let mut book = PriceBook::new();
+    book.insert(
+        "fast/m1",
+        TokenRates {
+            input: 1.0,
+            output: 2.0,
+            cache_read: None,
+            cache_write: None,
+            cache_write_1h: None,
+        },
+    );
+    book.insert(
+        "accurate/m2",
+        TokenRates {
+            input: 0.5,
+            output: 1.0,
+            cache_read: None,
+            cache_write: None,
+            cache_write_1h: None,
+        },
+    );
+
+    let make_summary =
+        |name: &str, model: &str, ttfb: f64, total: f64, tok: u64, passed: usize| LaneSummary {
+            name: name.into(),
+            model: model.into(),
+            concurrency: 1,
+            price_book: Some(book.clone()),
+            runs: (0..4)
+                .map(|i| RunMetrics {
+                    ttfb_ms: ttfb,
+                    total_ms: total + i as f64 * 2.0,
+                    tokens: tok,
+                    prompt_tokens: 100,
+                    task_ok: Some(i < passed),
+                    ..RunMetrics::default()
+                })
+                .collect(),
+            ..LaneSummary::default()
+        };
+
+    let s_fast = make_summary("fast", "m1", 80.0, 240.0, 120, 2);
+    let s_acc = make_summary("accurate", "m2", 140.0, 360.0, 100, 4);
+
+    let mut tui = Tui::new(
+        vec![
+            (Arc::from("fast"), None, "m1".into()),
+            (Arc::from("accurate"), None, "m2".into()),
+        ],
+        "coding".into(),
+        4,
+    )
+    .with_price_book(Some(&book))
+    .with_slo(Some(SloPolicy {
+        min_task_pass_rate: Some(0.9),
+        ..Default::default()
+    }));
+
+    let mut u1 = upd("fast", "m1", 120, true, None);
+    u1.summary = Some(Arc::new(s_fast));
+    tui.update(u1);
+    let mut u2 = upd("accurate", "m2", 100, true, None);
+    u2.summary = Some(Arc::new(s_acc));
+    tui.update(u2);
+
+    let screen = draw(&tui, 140, 42);
+    assert!(screen.contains("Verdict:"), "missing verdict: {screen}");
+    assert!(
+        screen.contains("Podium (Balanced)"),
+        "missing podium: {screen}"
+    );
+    assert!(screen.contains("Best Goodput"), "{screen}");
+    assert!(screen.contains("Top Accuracy"), "{screen}");
+    assert!(screen.contains("Best $/pass"), "{screen}");
+    assert!(screen.contains("TTFT vs Goodput"), "{screen}");
+    assert!(
+        screen.contains("SLO FAILED"),
+        "missing SLO banner: {screen}"
+    );
+    assert!(screen.contains("pass 4/4"), "{screen}");
+    assert!(screen.contains("pass 2/4"), "{screen}");
+
+    // Interactive weight preset cycling (w)
+    assert_eq!(tui.active_weight_label(), "Balanced");
+    tui.cycle_weights();
+    assert_eq!(tui.active_weight_label(), "Speed");
+    let speed_screen = draw(&tui, 140, 42);
+    assert!(speed_screen.contains("Podium (Speed)"), "{speed_screen}");
+
+    // Interactive scatter plot toggle (p) switches to $/pass vs Accuracy
+    assert_eq!(tui.scatter_mode_label(), "TTFT");
+    assert!(tui.toggle_scatter_mode());
+    assert_eq!(tui.scatter_mode_label(), "$/pass");
+    let value_screen = draw(&tui, 140, 42);
+    assert!(
+        value_screen.contains("$/pass vs Accuracy"),
+        "missing value scatter: {value_screen}"
+    );
+    assert!(!value_screen.contains("NaN"), "{value_screen}");
+
+    // Untrusted control + BiDi chars in LaneSummary never leak into cells.
+    let evil_name = "evil\x1b]52;c;abc\x07\u{202e}";
+    let mut evil_tui = Tui::new(
+        vec![
+            (Arc::from(evil_name), None, "m\u{202e}1".into()),
+            (Arc::from("clean"), None, "m2".into()),
+        ],
+        "p".into(),
+        2,
+    );
+    let s_evil = make_summary(evil_name, "m\u{202e}1", 50.0, 150.0, 90, 2);
+    let s_clean = make_summary("clean", "m2", 100.0, 250.0, 80, 2);
+    let mut ue = upd(evil_name, "m\u{202e}1", 90, true, None);
+    ue.summary = Some(Arc::new(s_evil));
+    evil_tui.update(ue);
+    let mut uc = upd("clean", "m2", 80, true, None);
+    uc.summary = Some(Arc::new(s_clean));
+    evil_tui.update(uc);
+
+    let mut terminal = Terminal::new(TestBackend::new(140, 42)).unwrap();
+    terminal.draw(|f| evil_tui.render(f)).unwrap();
+    for cell in terminal.backend().buffer().content() {
+        assert!(
+            !cell
+                .symbol()
+                .chars()
+                .any(|c| c.is_control() || c == '\u{202e}'),
+            "unsafe char leaked into post-race TUI cell: {:?}",
+            cell.symbol()
+        );
+    }
+}
+
+#[test]
+fn tui_handles_failed_summary_sweeps_custom_weights_invalid_slo_and_non_finite_floats() {
+    use llmrace::bench::{LaneSummary, RunMetrics};
+    use llmrace::gates::SloPolicy;
+    use llmrace::score::Weights;
+
+    let ok_summary = |name: &str, variant: Option<&str>, ttfb: f64, total: f64| LaneSummary {
+        name: name.into(),
+        model: "m1".into(),
+        variant: variant.map(str::to_string),
+        concurrency: 1,
+        runs: vec![
+            RunMetrics {
+                ttfb_ms: ttfb,
+                total_ms: total,
+                tokens: 100,
+                ..RunMetrics::default()
+            },
+            RunMetrics {
+                ttfb_ms: ttfb + 5.0,
+                total_ms: total + 10.0,
+                tokens: 100,
+                ..RunMetrics::default()
+            },
+        ],
+        ..LaneSummary::default()
+    };
+
+    // 1. Failed summary sent with error=None must still reconcile to failed
+    //    and never win Lowest TTFT = 0 ms.
+    let failed_summary = LaneSummary {
+        name: "dead".into(),
+        model: "m1".into(),
+        error: Some("503 upstream".into()),
+        ..LaneSummary::default()
+    };
+    let mut tui = Tui::new(
+        vec![
+            (Arc::from("dead"), None, "m1".into()),
+            (Arc::from("alive"), None, "m1".into()),
+        ],
+        "p".into(),
+        2,
+    );
+    let mut u_dead = upd("dead", "m1", 0, true, None);
+    u_dead.elapsed_ms = 50.0;
+    u_dead.summary = Some(Arc::new(failed_summary));
+    tui.update(u_dead);
+    let mut u_alive = upd("alive", "m1", 100, true, None);
+    u_alive.summary = Some(Arc::new(ok_summary("alive", None, 120.0, 300.0)));
+    tui.update(u_alive);
+    let screen = draw(&tui, 140, 36);
+    assert!(screen.contains("503 upstream"), "{screen}");
+    assert!(screen.contains("122 ms"), "{screen}");
+    assert!(!screen.contains("0 ms\n"), "{screen}");
+    // Unpriced / ungraded race must not switch to $/pass scatter.
+    assert!(!tui.toggle_scatter_mode());
+    assert_eq!(tui.scatter_mode_label(), "TTFT");
+
+    // 2. Multi-variant sweep must never flash a single-variant Podium mid-race or post-race.
+    let mut sweep = Tui::new(
+        vec![
+            (Arc::from("a"), Some(Arc::from("short")), "m1".into()),
+            (Arc::from("b"), Some(Arc::from("short")), "m1".into()),
+            (Arc::from("a"), Some(Arc::from("long")), "m1".into()),
+        ],
+        "sweep".into(),
+        2,
+    );
+    for prov in ["a", "b"] {
+        let mut u = upd(prov, "m1", 100, true, None);
+        u.variant = Some(Arc::from("short"));
+        u.summary = Some(Arc::new(ok_summary(prov, Some("short"), 80.0, 220.0)));
+        sweep.update(u);
+    }
+    let mid_sweep = draw(&sweep, 140, 36);
+    assert!(
+        !mid_sweep.contains("Podium ("),
+        "sweep must not show single-variant podium mid-race: {mid_sweep}"
+    );
+    assert!(mid_sweep.contains("Standings by goodput"), "{mid_sweep}");
+
+    // 3. Custom weights with zero effective weight on unpriced race stays cycleable via w,
+    //    and NaN custom weights fall back to Balanced.
+    let cost_only = Weights {
+        ttfb: 0.0,
+        tps: 0.0,
+        p95: 0.0,
+        cost: 100.0,
+        task: 0.0,
+        cost_per_pass: 0.0,
+    };
+    let mut custom = Tui::new(
+        vec![
+            (Arc::from("a"), None, "m1".into()),
+            (Arc::from("b"), None, "m1".into()),
+        ],
+        "p".into(),
+        2,
+    )
+    .with_weights(cost_only);
+    assert_eq!(custom.active_weight_label(), "Custom");
+    for (prov, total) in [("a", 200.0), ("b", 300.0)] {
+        let mut u = upd(prov, "m1", 100, true, None);
+        u.summary = Some(Arc::new(ok_summary(prov, None, 80.0, total)));
+        custom.update(u);
+    }
+    let before_cycle = draw(&custom, 140, 36);
+    assert!(
+        before_cycle.contains("weights (Custom)"),
+        "w hint must remain visible when custom weights drop out: {before_cycle}"
+    );
+    custom.cycle_weights();
+    assert_eq!(custom.active_weight_label(), "Balanced");
+    let after_cycle = draw(&custom, 140, 36);
+    assert!(after_cycle.contains("Podium (Balanced)"), "{after_cycle}");
+
+    let nan_tui =
+        Tui::new(vec![(Arc::from("a"), None, "m1".into())], "p".into(), 1).with_weights(Weights {
+            ttfb: f64::NAN,
+            ..Weights::default()
+        });
+    assert_eq!(nan_tui.active_weight_label(), "Balanced");
+
+    // 4. Invalid SLO policy fails closed with a banner, and NaN/Inf/f64::MAX inputs
+    //    never render "NaN" or "inf".
+    let mut hostile = Tui::new(
+        vec![
+            (Arc::from("a"), None, "m1".into()),
+            (Arc::from("b"), None, "m1".into()),
+        ],
+        "p".into(),
+        2,
+    )
+    .with_slo(Some(SloPolicy {
+        max_error_rate: Some(2.0), // invalid (> 1.0)
+        ..Default::default()
+    }));
+    let mut inf_stream = upd("a", "m1", 0, false, None);
+    inf_stream.elapsed_ms = f64::INFINITY;
+    inf_stream.ttfb_ms = Some(f64::NAN);
+    inf_stream.server_ms = Some(f64::INFINITY);
+    hostile.update(inf_stream);
+    let mid_hostile = draw(&hostile, 140, 36);
+    assert!(
+        !mid_hostile.contains("NaN") && !mid_hostile.contains("inf"),
+        "{mid_hostile}"
+    );
+
+    let mut huge = ok_summary("a", None, f64::MAX, f64::MAX);
+    huge.runs[0].ttfb_ms = f64::INFINITY;
+    let mut u_huge = upd("a", "m1", 100, true, None);
+    u_huge.summary = Some(Arc::new(huge));
+    hostile.update(u_huge);
+    let mut u_ok = upd("b", "m1", 100, true, None);
+    u_ok.summary = Some(Arc::new(ok_summary("b", None, 80.0, 220.0)));
+    hostile.update(u_ok);
+
+    let end_hostile = draw(&hostile, 140, 36);
+    assert!(end_hostile.contains("SLO policy error"), "{end_hostile}");
+    assert!(
+        !end_hostile.contains("NaN") && !end_hostile.contains("inf ms"),
+        "{end_hostile}"
+    );
 }
