@@ -18,6 +18,9 @@
 [![MSRV](https://img.shields.io/badge/MSRV-1.88-f59e0b?style=flat-square&logo=rust)](Cargo.toml)
 [![License](https://img.shields.io/crates/l/llmrace?style=flat-square&color=64748b)](#license)
 
+[![Install MCP in Cursor](https://img.shields.io/badge/Cursor-Install_MCP-111827?style=flat-square&logo=cursor&logoColor=white)](https://cursor.com/install-mcp?name=llmrace&config=eyJjb21tYW5kIjoidXZ4IiwiYXJncyI6WyJsbG1yYWNlIiwiLS1tY3AiXX0%3D)
+[![Install MCP in VS Code](https://img.shields.io/badge/VS_Code-Install_MCP-0098FF?style=flat-square&logo=visualstudiocode&logoColor=white)](https://vscode.dev/redirect/mcp/install?name=llmrace&config=%7B%22type%22%3A%22stdio%22%2C%22command%22%3A%22uvx%22%2C%22args%22%3A%5B%22llmrace%22%2C%22--mcp%22%5D%7D)
+[![Official MCP Registry](https://img.shields.io/badge/MCP_Registry-io.github.dfbustosus%2Fllmrace-0ea5e9?style=flat-square)](https://registry.modelcontextprotocol.io/v0/servers?search=llmrace)
 [![Indexed on TensorBlock MCP Index](https://mcp-index.tensorblock.co/v1/servers/github-dfbustosus-llmrace-93919a65/badge.svg)](https://www.tensorblock.co/mcp/servers/github-dfbustosus-llmrace-93919a65)
 
 <p>
@@ -41,13 +44,13 @@ Send the exact same streaming request to **26+ cloud and local providers** simul
   </a>
 </p>
 
-### Live terminal race, on real local models
+### Live Studio terminal race, on real local models
 
 <p align="center">
-  <img src="docs/demo-tui.gif" alt="llmrace live terminal UI racing llama3.2:3b and qwen2.5:3b on Ollama, then repeating the race to show run-to-run spread" width="100%" />
+  <img src="docs/demo-tui.gif" alt="llmrace Studio terminal UI racing llama3.2:3b and qwen2.5:3b on Ollama with Welch verdict, SLO breach badge, interactive Podium weights, Pareto scatter toggle, and repeat spread" width="100%" />
 </p>
 
-<sub>A real run on an Apple M5 Pro with Ollama (`llama3.2:3b` vs `qwen2.5:3b`, built-in `coding` preset). The second half is `--repeat 3`: one lane was faster in every run, the other passed every check. Recorded with [`docs/demo-tui.tape`](docs/demo-tui.tape); your numbers will differ.</sub>
+<sub>A real run on an Apple M5 Pro with Ollama (`llama3.2:3b` vs `qwen2.5:3b`, built-in `coding` preset + `--slo min_task_pass_rate=0.9`). When the race finishes, the Studio TUI renders the Welch t-test verdict, flags `llama3.2:3b`'s SLO breach (`2/6` pass vs `qwen2.5:3b`'s `6/6`), cycles Podium weights (`w`) alongside the `TTFT vs Goodput` Pareto scatter (priced lanes also unlock `p` for `$/pass vs Accuracy`), then runs `--repeat 3` to confirm run-to-run spread. Recorded with [`docs/demo-tui.tape`](docs/demo-tui.tape).</sub>
 
 ## Install
 
@@ -171,10 +174,14 @@ llmrace openai groq -n 5 \
 
 ## MCP, Python & Rust API
 
-Wire `llmrace` into **Claude Code**, **Cursor**, **Windsurf**, or **VS Code** (`server.json` manifest included; 4 cancel-safe stdio tools):
+Wire `llmrace` into **Cursor**, **VS Code**, **Claude Code**, or **Windsurf** in one click (`io.github.dfbustosus/llmrace` on the Official MCP Registry; 4 cancel-safe stdio tools):
+
+[![Install in Cursor](https://img.shields.io/badge/Cursor-Install_MCP-111827?style=flat-square&logo=cursor&logoColor=white)](https://cursor.com/install-mcp?name=llmrace&config=eyJjb21tYW5kIjoidXZ4IiwiYXJncyI6WyJsbG1yYWNlIiwiLS1tY3AiXX0%3D)
+[![Install in VS Code](https://img.shields.io/badge/VS_Code-Install_MCP-0098FF?style=flat-square&logo=visualstudiocode&logoColor=white)](https://vscode.dev/redirect/mcp/install?name=llmrace&config=%7B%22type%22%3A%22stdio%22%2C%22command%22%3A%22uvx%22%2C%22args%22%3A%5B%22llmrace%22%2C%22--mcp%22%5D%7D)
+[![Install in VS Code Insiders](https://img.shields.io/badge/VS_Code_Insiders-Install_MCP-24bfa5?style=flat-square&logo=visualstudiocode&logoColor=white)](https://insiders.vscode.dev/redirect/mcp/install?name=llmrace&config=%7B%22type%22%3A%22stdio%22%2C%22command%22%3A%22uvx%22%2C%22args%22%3A%5B%22llmrace%22%2C%22--mcp%22%5D%7D)
 
 ```bash
-claude mcp add llmrace -- llmrace --mcp
+claude mcp add llmrace -- uvx llmrace --mcp
 ```
 
 Or run gates directly in **Python / pytest** (`pip install llmrace`) and **Rust** (`cargo test`, [`examples/cargo_test_gate.rs`](examples/cargo_test_gate.rs)):
