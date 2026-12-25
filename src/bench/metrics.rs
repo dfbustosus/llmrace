@@ -1,6 +1,7 @@
 //! Benchmark data types: per-run measurements, lane tuning and live
 //! progress updates.
 
+use super::summary::LaneSummary;
 use std::sync::Arc;
 
 /// Measurements from an attempt or an aggregated round. A round retains its
@@ -455,4 +456,9 @@ pub struct LaneUpdate {
     pub last_token: Option<String>,
     /// Remaining rate-limit requests reported by the provider.
     pub ratelimit: Option<String>,
+    /// Full per-lane summary attached once on the terminal `finished: true`
+    /// update (`O(1)` clone via [`Arc`]), enabling live UIs to render
+    /// authoritative post-race goodput, percentiles, accuracy, `$/pass`,
+    /// composite podiums, Welch significance verdicts, and SLO indicators.
+    pub summary: Option<Arc<LaneSummary>>,
 }
