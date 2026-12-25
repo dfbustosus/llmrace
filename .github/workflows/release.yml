@@ -33,7 +33,7 @@ jobs:
           - os: macos-latest
             target: aarch64-apple-darwin
             archive: tar.gz
-          - os: macos-latest
+          - os: macos-15-intel
             target: x86_64-apple-darwin
             archive: tar.gz
           - os: windows-latest
@@ -189,6 +189,9 @@ jobs:
     name: Publish npm packages
     needs: release
     runs-on: ubuntu-latest
+    # Keep npm non-blocking when NPM_TOKEN lacks Bypass-2FA so the Release
+    # workflow concludes green and triggers Docker (ghcr.io) automatically.
+    continue-on-error: true
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-node@v4
