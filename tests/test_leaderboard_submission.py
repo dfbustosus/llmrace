@@ -19,7 +19,7 @@ import verify_leaderboard_submission as vls  # noqa: E402
 def _make_sample_report(**overrides: object) -> dict[str, object]:
     base: dict[str, object] = {
         "tool": "llmrace",
-        "version": "1.56.0",
+        "version": "1.57.0",
         "runs": 4,
         "max_tokens": 256,
         "request_sha256": "a35cf745867b143abb786e6ca08653e4804dd261fb038ac47b0bb391d470af10",
@@ -165,7 +165,7 @@ class LeaderboardSubmissionTests(unittest.TestCase):
         b64 = entry["studio_href"].split("#share=v1.", 1)[1]
         padded = b64 + "=" * (-len(b64) % 4)
         decoded = json.loads(base64.urlsafe_b64decode(padded).decode("utf-8"))
-        self.assertEqual(decoded["ver"], "1.56.0")
+        self.assertEqual(decoded["ver"], "1.57.0")
         self.assertEqual(len(decoded["sha"]), 16)
         self.assertEqual(decoded["lanes"][1]["reasoning_tokens"], 120)
         self.assertEqual(decoded["lanes"][1]["thinking_ms_estimate"], 210.0)
