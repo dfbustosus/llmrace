@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.57.0] - 2026-12-25
+
+Studio-grade post-race terminal dashboard (Welch verdict banner, interactive Podium weighting presets, `$/pass vs Accuracy` Pareto scatter toggle, and inline `--slo` breach indicators), composite Podium ranking and SLO breach badges on `--card` SVGs, refreshed OpenRouter built-in pricing, one-click Cursor/VS Code MCP install links, and CI/release workflow hardening. Additive minor library additions (`LaneUpdate::summary`, `Tui` post-race builders/toggles, `SvgCardOptions::slo_breaches`); no report schema or `docs/schema.json` change.
+
 ### Added
 
 - **Additive public library API (semver minor notice):**
@@ -32,9 +36,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - **`--repeat` terminal summary (`src/run/repeat.rs`)**: the goodput column header was two characters wider than its column, which pushed the next header out of line
 
-### Documentation
+### Documentation & CI
 
-- README: terminal demo recorded on real local models with the redesigned TUI and `--repeat`, a `--repeat` quick-start entry, and a noise-aware feature bullet
+- **README & MCP guide (`README.md`, `docs/guide/mcp-and-rust-api.md`, `docs/demo-tui.gif`, `docs/demo-tui.tape`)**: refreshed terminal demo GIF on real local Ollama models showcasing the post-race Studio TUI (Welch verdict, SLO breach badge, interactive Podium weights) plus `--repeat 3`, and added one-click **Install in Cursor** / **Install in VS Code** (+ Insiders) and **Official MCP Registry** (`io.github.dfbustosus/llmrace`) badges with zero-install `uvx llmrace --mcp` recipes (#149)
+- **GitHub Actions reliability (`.github/workflows/ci.yml`, `.github/workflows/release.yml`)**: added workflow `concurrency` cancellation on superseded PR runs and consolidated macOS CI onto a single `macos-15-intel` job (default + `--features sqlite`) plus `macos-15-intel` for `x86_64-apple-darwin` releases (#195, #196)
 
 ## [1.56.0] - 2026-12-24
 
@@ -1298,7 +1303,8 @@ First stable release. The surface is frozen: CLI flags are a contract, library c
 
 - Initial release: race OpenAI, Anthropic, Groq, OpenRouter and local Ollama with a live TUI and markdown/JSON reports.
 
-[Unreleased]: https://github.com/dfbustosus/llmrace/compare/v1.56.0...HEAD
+[Unreleased]: https://github.com/dfbustosus/llmrace/compare/v1.57.0...HEAD
+[1.57.0]: https://github.com/dfbustosus/llmrace/compare/v1.56.0...v1.57.0
 [1.56.0]: https://github.com/dfbustosus/llmrace/compare/v1.55.0...v1.56.0
 [1.55.0]: https://github.com/dfbustosus/llmrace/compare/v1.54.0...v1.55.0
 [1.54.0]: https://github.com/dfbustosus/llmrace/compare/v1.53.0...v1.54.0
