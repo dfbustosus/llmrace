@@ -2,13 +2,19 @@
 
 ## MCP Server (`llmrace --mcp`)
 
-Any MCP-capable agent (Claude Code, Cursor, Windsurf, VS Code, or your own framework) can race providers, run baseline/SLO gates, and inspect configured providers as native tool calls. Registry metadata lives in [`server.json`](https://github.com/dfbustosus/llmrace/blob/main/server.json).
+Any MCP-capable agent (Claude Code, Cursor, Windsurf, VS Code, or your own framework) can race providers, run baseline/SLO gates, and inspect configured providers as native tool calls. Official MCP Registry package: `io.github.dfbustosus/llmrace` ([`server.json`](https://github.com/dfbustosus/llmrace/blob/main/server.json)).
 
 ### Quick Editor Setup
 
-**Claude Code:**
+[![Install in Cursor](https://img.shields.io/badge/Cursor-Install_MCP-111827?style=flat-square&logo=cursor&logoColor=white)](https://cursor.com/install-mcp?name=llmrace&config=eyJjb21tYW5kIjoidXZ4IiwiYXJncyI6WyJsbG1yYWNlIiwiLS1tY3AiXX0%3D)
+[![Install in VS Code](https://img.shields.io/badge/VS_Code-Install_MCP-0098FF?style=flat-square&logo=visualstudiocode&logoColor=white)](https://vscode.dev/redirect/mcp/install?name=llmrace&config=%7B%22type%22%3A%22stdio%22%2C%22command%22%3A%22uvx%22%2C%22args%22%3A%5B%22llmrace%22%2C%22--mcp%22%5D%7D)
+[![Install in VS Code Insiders](https://img.shields.io/badge/VS_Code_Insiders-Install_MCP-24bfa5?style=flat-square&logo=visualstudiocode&logoColor=white)](https://insiders.vscode.dev/redirect/mcp/install?name=llmrace&config=%7B%22type%22%3A%22stdio%22%2C%22command%22%3A%22uvx%22%2C%22args%22%3A%5B%22llmrace%22%2C%22--mcp%22%5D%7D)
+
+**Claude Code (zero-install via `uvx`, or installed binary):**
 
 ```bash
+claude mcp add llmrace -- uvx llmrace --mcp
+# or, if installed via brew / cargo / pip:
 claude mcp add llmrace -- llmrace --mcp
 ```
 
@@ -18,8 +24,8 @@ claude mcp add llmrace -- llmrace --mcp
 {
   "mcpServers": {
     "llmrace": {
-      "command": "llmrace",
-      "args": ["--mcp"]
+      "command": "uvx",
+      "args": ["llmrace", "--mcp"]
     }
   }
 }
@@ -38,6 +44,10 @@ claude mcp add llmrace -- llmrace --mcp
   }
 }
 ```
+
+**Example prompt inside your editor:**
+
+> *"Use `llmrace_race` to compare `ollama=llama3.2:3b` and `ollama=qwen2.5:3b` on the `coding` preset (`runs: 5`, `slo: "min_task_pass_rate=0.9"`), then summarize TTFT, goodput, pass rate, and the Welch t-test verdict."*
 
 ### Exposed Tools
 
