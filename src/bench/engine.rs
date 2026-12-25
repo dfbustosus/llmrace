@@ -184,6 +184,7 @@ pub(crate) fn spawn_lane_with_sender(
                     server_ms: None,
                     last_token: None,
                     ratelimit: None,
+                    summary: Some(Arc::new(summary.clone())),
                 });
             }
             return summary;
@@ -236,6 +237,7 @@ pub(crate) fn spawn_lane_with_sender(
                     server_ms: None,
                     last_token: None,
                     ratelimit: None,
+                    summary: Some(Arc::new(summary.clone())),
                 });
             }
             return summary;
@@ -257,6 +259,7 @@ pub(crate) fn spawn_lane_with_sender(
                     .iter()
                     .rev()
                     .find_map(|r| r.ratelimit_remaining.clone()),
+                summary: Some(Arc::new(summary.clone())),
             });
         }
         summary
@@ -311,6 +314,7 @@ async fn run_warmup_rounds(
                     server_ms: None,
                     last_token: None,
                     ratelimit: None,
+                    summary: None,
                 });
             }
         }
@@ -389,6 +393,7 @@ async fn run_closed_loop_lane(
                         server_ms: None,
                         last_token: None,
                         ratelimit: None,
+                        summary: None,
                     });
                 }
                 summary.retry_attempts +=
@@ -476,6 +481,7 @@ fn record_open_loop_result(
                     server_ms: m.server_ms,
                     last_token: None,
                     ratelimit: m.ratelimit_remaining.clone(),
+                    summary: None,
                 });
             }
             Err(e) => {
@@ -491,6 +497,7 @@ fn record_open_loop_result(
                     server_ms: None,
                     last_token: None,
                     ratelimit: None,
+                    summary: None,
                 });
             }
         }
@@ -1065,6 +1072,7 @@ async fn request_with_retries(
                         server_ms: None,
                         last_token: None,
                         ratelimit: None,
+                        summary: None,
                     });
                 }
                 if !sleep_stoppable(backoff(attempts.len(), error.retry_after()), stop).await {
@@ -1251,6 +1259,7 @@ where
                     server_ms: None,
                     last_token: Some(t.clone()),
                     ratelimit: None,
+                    summary: None,
                 });
             }
         }
@@ -1421,8 +1430,15 @@ mod tests {
         assert!(summary.runs.is_empty());
         let updates: Vec<LaneUpdate> = rx.try_iter().collect();
         assert!(
-            updates.iter().any(|u| u.finished),
-            "must emit a final finished:true update: {updates:?}"
+            updates.iter().any(|u| u.finished && u.summary.is_some()),
+            "must emit a final finished:true update with summary: {updates:?}"
+        );
+        assert!(
+            updates
+                .iter()
+                .filter(|u| !u.finished)
+                .all(|u| u.summary.is_none()),
+            "non-terminal updates must not carry summary"
         );
     }
 
@@ -1502,6 +1518,15 @@ mod tests {
             1,
             "must emit finished:true exactly once"
         );
+        assert!(updates
+            .iter()
+            .find(|u| u.finished)
+            .and_then(|u| u.summary.as_ref())
+            .is_some());
+        assert!(updates
+            .iter()
+            .filter(|u| !u.finished)
+            .all(|u| u.summary.is_none()));
     }
 
     #[tokio::test]
@@ -1559,6 +1584,7 @@ mod tests {
         assert_eq!(updates.len(), 1);
         assert!(updates[0].finished);
         assert!(updates[0].error.is_some());
+        assert!(updates[0].summary.is_some());
     }
 
     #[tokio::test]

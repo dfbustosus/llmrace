@@ -196,7 +196,7 @@ fn group_by_variant(summaries: &[LaneSummary]) -> Vec<(Option<String>, Vec<&Lane
 ///
 /// Fully failed lanes drop out. With no failed rounds, goodput equals
 /// tokens/s, so a clean race keeps the previous order.
-fn rank<L: std::borrow::Borrow<LaneSummary>>(lanes: &[L]) -> Vec<&LaneSummary> {
+pub(crate) fn rank<L: std::borrow::Borrow<LaneSummary>>(lanes: &[L]) -> Vec<&LaneSummary> {
     let mut ranked: Vec<&LaneSummary> = lanes
         .iter()
         .filter(|s| s.borrow().successful())
@@ -219,7 +219,9 @@ fn rank<L: std::borrow::Borrow<LaneSummary>>(lanes: &[L]) -> Vec<&LaneSummary> {
 ///
 /// `None` when fewer than two comparable lanes or samples exist — the
 /// ranking then carries no statistical claim.
-fn top_two_significance(summaries: &[LaneSummary]) -> Option<(String, String, f64, f64, bool)> {
+pub(crate) fn top_two_significance(
+    summaries: &[LaneSummary],
+) -> Option<(String, String, f64, f64, bool)> {
     let ranked = rank(summaries);
     // compare within the leader's variant group: different prompts must
     // not be statistically compared

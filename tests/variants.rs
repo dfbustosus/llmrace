@@ -110,6 +110,7 @@ async fn tui_lanes_distinguish_variants() {
         server_ms: None,
         last_token: None,
         ratelimit: None,
+        summary: None,
     };
 
     tui.update(upd(Some("short"), 5));
@@ -151,6 +152,7 @@ async fn tui_lanes_distinguish_models_of_same_provider() {
         server_ms: None,
         last_token: None,
         ratelimit: None,
+        summary: None,
     };
 
     tui.update(upd("model-a", 5));

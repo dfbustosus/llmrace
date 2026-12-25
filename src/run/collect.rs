@@ -154,17 +154,29 @@ pub(super) async fn race_collect(
         } else {
             base_rounds
         };
-        collect_with_tui(
-            lanes,
-            handles,
-            receivers,
-            &cfg.prompt,
-            &rounds_label,
-            bench.price_book.as_ref(),
-            stop,
-        )
-        .await
+        let tui_slo = live_tui_slo(cfg.slo, cfg.judge.is_some());
+        let tui = tui::Tui::with_rounds_label(lanes, cfg.prompt.clone(), rounds_label)
+            .with_price_book(bench.price_book.as_ref())
+            .with_weights(cfg.weights)
+            .with_slo(tui_slo);
+        collect_with_tui(tui, handles, receivers, bench.price_book.as_ref(), stop).await
     }
+}
+
+/// Filters judge-graded SLO metrics (`min_task_pass_rate`,
+/// `max_cost_per_pass_usd`) out of the live TUI policy when `--judge` runs
+/// after the TUI exits, avoiding false-positive breaches before grading runs.
+fn live_tui_slo(
+    slo: Option<llmrace::gates::SloPolicy>,
+    has_judge: bool,
+) -> Option<llmrace::gates::SloPolicy> {
+    slo.and_then(|mut policy| {
+        if has_judge {
+            policy.min_task_pass_rate = None;
+            policy.max_cost_per_pass_usd = None;
+        }
+        (!policy.is_empty()).then_some(policy)
+    })
 }
 
 fn failed_lane_summary(
@@ -186,7 +198,7 @@ fn failed_lane_summary(
 
 /// Collects lane results while the live TUI renders.
 pub(super) async fn collect_with_tui(
-    lanes: Vec<(Arc<str>, Option<Arc<str>>, String)>,
+    tui: tui::Tui,
     handles: Vec<(
         String,
         String,
@@ -194,8 +206,6 @@ pub(super) async fn collect_with_tui(
         impl std::future::Future<Output = std::result::Result<LaneSummary, anyhow::Error>>,
     )>,
     receivers: Vec<std::sync::mpsc::Receiver<llmrace::bench::LaneUpdate>>,
-    prompt: &str,
-    rounds_label: &str,
     price_book: Option<&llmrace::cost::PriceBook>,
     stop: Arc<AtomicBool>,
 ) -> Result<Vec<LaneSummary>> {
@@ -211,8 +221,6 @@ pub(super) async fn collect_with_tui(
         });
     }
     drop(merged.0);
-    let tui = tui::Tui::with_rounds_label(lanes, prompt.to_string(), rounds_label.to_string())
-        .with_price_book(price_book);
     let rx_final = merged.1;
     let tui_stop = Arc::clone(&stop);
     let tui_handle = tokio::task::spawn_blocking(move || match tui.run(rx_final) {
@@ -270,5 +278,37 @@ pub(super) fn print_lane_progress(s: &LaneSummary, cfg: &RunConfig) {
             ci,
             llmrace::stats::fmt_ms(s.mean_ttfb_ms())
         ));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use llmrace::gates::SloPolicy;
+
+    #[test]
+    fn live_tui_slo_strips_only_judge_dependent_metrics_when_judge_enabled() {
+        let policy = SloPolicy {
+            max_ttfb_p95_ms: Some(500.0),
+            min_task_pass_rate: Some(0.9),
+            max_cost_per_pass_usd: Some(0.05),
+            ..Default::default()
+        };
+        // Without a judge, all rules stay intact for deterministic workloads.
+        assert_eq!(live_tui_slo(Some(policy), false), Some(policy));
+
+        // With a judge, judge-dependent rules are omitted while latency stays.
+        let filtered = live_tui_slo(Some(policy), true).expect("latency rule remains");
+        assert_eq!(filtered.max_ttfb_p95_ms, Some(500.0));
+        assert_eq!(filtered.min_task_pass_rate, None);
+        assert_eq!(filtered.max_cost_per_pass_usd, None);
+
+        // If every rule was judge-dependent, live_tui_slo returns None.
+        let judge_only = SloPolicy {
+            min_task_pass_rate: Some(1.0),
+            max_cost_per_pass_usd: Some(0.01),
+            ..Default::default()
+        };
+        assert_eq!(live_tui_slo(Some(judge_only), true), None);
     }
 }

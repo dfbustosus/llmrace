@@ -10,9 +10,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Added
 
 - **Additive public library API (semver minor notice):**
+  - `bench::LaneUpdate::summary` (`Option<Arc<LaneSummary>>`, attached on terminal `finished: true` updates with O(1) clone)
+  - `tui::Tui::{with_weights, with_slo, cycle_weights, active_weight_label, toggle_scatter_mode, scatter_mode_label}`
   - `report::SvgCardOptions::slo_breaches` (forwards evaluated `--slo` breaches onto `--card` SVGs in CLI, library `RaceOutcome`, and Web Studio)
 
 ### Changed
+
+- **Studio-grade post-race TUI (`src/tui.rs`, `src/tui/{palette,results,render}.rs`, `src/bench/{metrics,engine}.rs`, `src/run/collect.rs`)**:
+  - Terminal `LaneUpdate` events now deliver each lane's authoritative `Arc<LaneSummary>` so finished lanes show exact goodput, `p95`, `±CI95`, `pass ok/n`, `$/pass` (or `$/run`), and reasoning thinking time inline
+  - Adds a cached post-race results view with Welch significance `Verdict:` banner, dynamic summary tiles (`Best Goodput`, `Lowest TTFT`, `Top Accuracy` / `Shortest p95`, `Best $/pass`), interactive Composite Podium (`w` cycles `Balanced`/`Speed`/`Low TTFT`/`Value` + custom `--weights`), interactive Pareto scatter plot toggle (`p` switches `TTFT vs Goodput` ↔ `$/pass vs Accuracy`), and inline `--slo` breach indicators (omitting judge-dependent SLO rules when `--judge` runs post-TUI)
+  - Hardens cross-platform key handling (`KeyEventKind::Press`) and bounds interactive post-race hold extension to a hard 5-minute ceiling
+  - Decomposes `src/tui.rs` into focused `src/tui/{palette,results,render}.rs` submodules with zero public API breaks
 
 - **Share card podium & SLO reconciliation (`src/report/svg.rs`, `src/report/pr_comment.rs`, `src/score.rs`, `src/gates.rs`, `src/race.rs`, `src/run/reports.rs`, `src/ui/runner.rs`)** (#191):
   - Single-variant `--winner --card` SVGs now rank successful rows by composite PODIUM score (`PODIUM ▼`) so row `#1` never contradicts a higher PODIUM score on row `#2`; multi-variant `--sweep` cards keep goodput ordering (`PODIUM`)
