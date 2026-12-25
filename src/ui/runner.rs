@@ -159,6 +159,8 @@ pub(crate) struct RaceSnapshot {
     report_value: serde_json::Value,
     /// Separate bounded response/judge previews for the Studio diff inspector.
     pub(crate) previews: Vec<LanePreviews>,
+    /// SLO breaches evaluated when the race completed (forwarded to SVG cards).
+    pub(crate) slo_breaches: Vec<llmrace::gates::SloBreach>,
     /// Optional non-fatal persistence warning if `--record` failed.
     pub(crate) record_warning: Option<String>,
     estimated_bytes: usize,
@@ -203,6 +205,7 @@ impl RaceSnapshot {
                 sampling: Some(&self.sampling),
                 tag,
                 monthly_requests,
+                slo_breaches: &self.slo_breaches,
             },
         )
     }
@@ -488,12 +491,13 @@ impl RaceRunner {
                             None
                         };
 
-                        let report_json = match slo.as_ref() {
+                        let (slo_breaches, report_json) = match slo.as_ref() {
                             Some(policy) => {
                                 let breaches = race_outcome.slo_breaches(policy);
-                                race_outcome.json_with_slo(&breaches)
+                                let json = race_outcome.json_with_slo(&breaches);
+                                (breaches, json)
                             }
-                            None => race_outcome.json(),
+                            None => (Vec::new(), race_outcome.json()),
                         };
                         let report_value: serde_json::Value = serde_json::from_str(&report_json)
                             .unwrap_or_else(|_| serde_json::json!({}));
@@ -520,6 +524,7 @@ impl RaceRunner {
                             sampling,
                             report_value,
                             previews,
+                            slo_breaches,
                             record_warning,
                             estimated_bytes,
                         });

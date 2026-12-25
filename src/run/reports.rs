@@ -233,6 +233,7 @@ pub(super) fn write_reports_full(
                 sampling: Some(&cfg.bench.sampling),
                 tag: cfg.tag.as_deref(),
                 monthly_requests: cfg.monthly_requests,
+                slo_breaches: slo_breaches.unwrap_or(&[]),
             },
         );
         let path = crate::report_sibling(&cfg.out, "svg");

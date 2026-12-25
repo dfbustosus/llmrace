@@ -45,6 +45,11 @@ pub struct SvgCardOptions<'a> {
     /// Optional monthly request volume (`--monthly-requests`) used to render a
     /// projected migration ROI callout bar beneath the Welch verdict.
     pub monthly_requests: Option<u64>,
+    /// Optional SLO breaches evaluated for the race (`--slo`). Breaching lanes
+    /// are marked with a red `SLO` badge, placed after SLO-compliant lanes, and
+    /// accompanied by a card-level SLO failure banner so failing gates never
+    /// render green.
+    pub slo_breaches: &'a [crate::gates::SloBreach],
 }
 
 /// Like [`svg_card`], with grouped podiums (for `--sweep`) and an optional
@@ -125,6 +130,114 @@ fn pass_text(ok: usize, n: usize) -> String {
     }
 }
 
+struct CardRow<'a> {
+    summary: &'a LaneSummary,
+    score: Option<f64>,
+    slo_failed: bool,
+}
+
+/// Orders lanes for the SVG card and reports whether single-group composite
+/// podium ordering is active.
+///
+/// Tier 0: successful SLO-compliant lanes.
+/// Tier 1: successful SLO-breaching lanes (soft-disqualified).
+/// Tier 2: failed lanes (`ERR`).
+///
+/// Within tiers 0 and 1, a single-variant race with a populated podium orders
+/// by finite podium score descending (tie-broken by goodput descending, failed
+/// rounds ascending, then original rank order) so row `#1` never contradicts a
+/// higher PODIUM score on row `#2`. Otherwise (no `--winner`, or multi-variant
+/// `--sweep` where podiums cannot be compared across prompts), goodput order
+/// from [`rank`] is preserved within each tier.
+fn order_card_lanes<'a>(
+    summaries: &'a [LaneSummary],
+    groups: &[(Option<String>, Vec<crate::score::Scored>)],
+    slo_breaches: &[crate::gates::SloBreach],
+) -> (Vec<CardRow<'a>>, bool) {
+    let single_variant = summaries
+        .first()
+        .is_some_and(|first| summaries.iter().all(|s| s.variant == first.variant));
+
+    // Built in `rank(summaries)` order (goodput desc -> failure_rate asc ->
+    // input order), then failed lanes; `slice::sort_by` is stable so ties
+    // inherit `rank()`'s exact tie-breaking without duplicating it.
+    let mut rows: Vec<CardRow<'a>> = rank(summaries)
+        .into_iter()
+        .chain(summaries.iter().filter(|s| !s.successful()))
+        .map(|summary| {
+            let label = lane_label(summary, summaries);
+            let score = crate::score::find_score_for_lane(groups, summary, &label);
+            let slo_failed = crate::gates::lane_breached(summary, slo_breaches);
+            CardRow {
+                summary,
+                score,
+                slo_failed,
+            }
+        })
+        .collect();
+
+    let podium_ordered = single_variant
+        && rows
+            .iter()
+            .any(|r| r.summary.successful() && r.score.is_some());
+
+    rows.sort_by(|a, b| {
+        let tier = |r: &CardRow<'_>| -> u8 {
+            if !r.summary.successful() {
+                2
+            } else if r.slo_failed {
+                1
+            } else {
+                0
+            }
+        };
+        let ord = tier(a).cmp(&tier(b));
+        if ord != std::cmp::Ordering::Equal {
+            return ord;
+        }
+        if podium_ordered && tier(a) < 2 {
+            return match (a.score, b.score) {
+                (Some(sa), Some(sb)) => sb.total_cmp(&sa),
+                (Some(_), None) => std::cmp::Ordering::Less,
+                (None, Some(_)) => std::cmp::Ordering::Greater,
+                (None, None) => std::cmp::Ordering::Equal,
+            };
+        }
+        std::cmp::Ordering::Equal
+    });
+
+    (rows, podium_ordered)
+}
+
+/// Builds a sanitized, pre-truncated summary banner whenever any SLO breach
+/// occurred (including omitted lane #13+ or global policy/race breaches).
+fn format_slo_banner(breaches: &[crate::gates::SloBreach]) -> Option<String> {
+    let first = breaches.first()?;
+    let name = crate::util::sanitize_control_chars(&first.name);
+    let model = crate::util::sanitize_control_chars(&first.model);
+    let metric = crate::util::sanitize_control_chars(&first.metric);
+    let detail = crate::util::sanitize_control_chars(&first.detail);
+    let target = if model.is_empty() {
+        name
+    } else {
+        format!("{name}/{model}")
+    };
+    let rule = if metric.is_empty() {
+        detail
+    } else {
+        format!("{metric}: {detail}")
+    };
+    let raw = if breaches.len() == 1 {
+        format!("SLO FAILED \u{00b7} {target} \u{2014} {rule}")
+    } else {
+        format!(
+            "SLO FAILED ({} breaches) \u{00b7} {target} \u{2014} {rule}",
+            breaches.len()
+        )
+    };
+    Some(truncate_chars(&raw, 108))
+}
+
 /// Renders a standalone dark-theme SVG summary card with grouped podiums,
 /// optional sampling metadata, optional hardware/environment tag badge, and
 /// optional monthly ROI callout.
@@ -137,18 +250,19 @@ pub fn svg_card_with_options(
     groups: &[(Option<String>, Vec<crate::score::Scored>)],
     opts: &SvgCardOptions<'_>,
 ) -> String {
-    let mut ordered: Vec<&LaneSummary> = rank(summaries);
-    ordered.extend(summaries.iter().filter(|s| !s.successful()));
-    let shown: Vec<&LaneSummary> = ordered.iter().copied().take(MAX_CARD_LANES).collect();
-    let omitted = ordered.len().saturating_sub(shown.len());
+    let (ordered, podium_ordered) = order_card_lanes(summaries, groups, opts.slo_breaches);
+    let omitted = ordered.len().saturating_sub(MAX_CARD_LANES);
+    let shown: Vec<CardRow<'_>> = ordered.into_iter().take(MAX_CARD_LANES).collect();
 
-    let any_task = shown.iter().any(|s| s.task_pass().is_some());
-    let any_cpp = shown.iter().any(|s| {
-        s.cost_per_pass_usd()
+    let any_task = shown.iter().any(|r| r.summary.task_pass().is_some());
+    let any_cpp = shown.iter().any(|r| {
+        r.summary
+            .cost_per_pass_usd()
             .is_some_and(|v| v.is_finite() && v >= 0.0)
     });
-    let any_cost = shown.iter().any(|s| {
-        s.cost_per_run_usd()
+    let any_cost = shown.iter().any(|r| {
+        r.summary
+            .cost_per_run_usd()
             .is_some_and(|v| v.is_finite() && v >= 0.0)
     });
     let any_podium = groups.iter().any(|(_, lanes)| !lanes.is_empty());
@@ -159,8 +273,8 @@ pub fn svg_card_with_options(
 
     let max_goodput = shown
         .iter()
-        .filter(|s| s.successful())
-        .map(|s| finite_nonneg(s.goodput_tokens_per_sec()))
+        .filter(|r| r.summary.successful())
+        .map(|r| finite_nonneg(r.summary.goodput_tokens_per_sec()))
         .fold(0.0_f64, f64::max)
         .max(1.0);
 
@@ -184,6 +298,7 @@ pub fn svg_card_with_options(
         .and_then(|roi| roi.headline())
         .map(|h| truncate_chars(&h, 112));
 
+    let slo_banner = format_slo_banner(opts.slo_breaches);
     let tag_badge = super::clean_tag(opts.tag).map(|s| truncate_chars(&s, 32));
 
     let row_h = 52.0;
@@ -192,10 +307,12 @@ pub fn svg_card_with_options(
     let lanes_count = shown.len().max(1);
     let lanes_h = lanes_count as f64 * row_h;
     let omitted_h = if omitted > 0 { 22.0 } else { 0.0 };
+    let slo_h = if slo_banner.is_some() { 40.0 } else { 0.0 };
     let verdict_h = if verdict.is_some() { 44.0 } else { 8.0 };
     let roi_h = if roi_line.is_some() { 40.0 } else { 0.0 };
     let footer_h = 34.0;
-    let total_h = header_h + table_head_h + lanes_h + omitted_h + verdict_h + roi_h + footer_h;
+    let total_h =
+        header_h + table_head_h + lanes_h + omitted_h + slo_h + verdict_h + roi_h + footer_h;
 
     let prompt_preview = truncate_chars(prompt, if tag_badge.is_some() { 56 } else { 82 });
     let sampling_text = opts
@@ -238,6 +355,8 @@ pub fn svg_card_with_options(
   .verdict {{ fill: #cbd5e1; font: 500 12px ui-monospace, 'SF Mono', Menlo, Consolas, monospace; }}\n\
   .roi-box {{ fill: #052e16; fill-opacity: 0.55; stroke: #10b981; stroke-opacity: 0.42; stroke-width: 1; }}\n\
   .roi {{ fill: #34d399; font: 600 12px ui-monospace, 'SF Mono', Menlo, Consolas, monospace; }}\n\
+  .slo-box {{ fill: #3b0a1a; fill-opacity: 0.65; stroke: #fb7185; stroke-opacity: 0.50; stroke-width: 1; }}\n\
+  .slo {{ fill: #fda4af; font: 600 12px ui-monospace, 'SF Mono', Menlo, Consolas, monospace; }}\n\
   .tag-pill {{ fill: #0f1d33; stroke: #38bdf8; stroke-opacity: 0.45; stroke-width: 1; }}\n\
   .tag-text {{ fill: #7dd3fc; font: 600 11px ui-monospace, 'SF Mono', Menlo, Consolas, monospace; }}\n\
   .footer {{ fill: #64748b; font: 500 11px ui-monospace, 'SF Mono', Menlo, Consolas, monospace; }}\n\
@@ -290,7 +409,9 @@ pub fn svg_card_with_options(
     } else {
         ""
     };
-    let right_header = if any_podium {
+    let right_header = if any_podium && podium_ordered {
+        "PODIUM \u{25bc}"
+    } else if any_podium {
         "PODIUM"
     } else if any_task {
         "PASS"
@@ -321,25 +442,25 @@ pub fn svg_card_with_options(
             start_y + 24.0
         ));
     } else {
-        for (i, s) in shown.iter().enumerate() {
+        for (i, row) in shown.iter().enumerate() {
+            let s = row.summary;
             let y = start_y + i as f64 * row_h;
-            let rank_badge = if s.successful() {
-                format!("#{}", i + 1)
-            } else {
+            let is_winner = i == 0 && s.successful() && !row.slo_failed;
+            let rank_badge = if !s.successful() {
                 "ERR".to_string()
+            } else if row.slo_failed {
+                "SLO".to_string()
+            } else {
+                format!("#{}", i + 1)
             };
             let (headline, subline) = card_lane_display(s, summaries);
             let name_short = truncate_chars(&headline, 28);
             let model_short = truncate_chars(&subline, 34);
 
-            let row_cls = if s.successful() && i == 0 {
-                "row-win"
-            } else {
-                "row"
-            };
-            let rank_cls = if !s.successful() {
+            let row_cls = if is_winner { "row-win" } else { "row" };
+            let rank_cls = if !s.successful() || row.slo_failed {
                 "fail"
-            } else if i == 0 {
+            } else if is_winner {
                 "win"
             } else {
                 "meta"
@@ -362,7 +483,7 @@ pub fn svg_card_with_options(
                 let goodput = finite_nonneg(s.goodput_tokens_per_sec());
                 let bar_max = cols.bar_w;
                 let bar_w = ((goodput / max_goodput).clamp(0.0, 1.0) * bar_max).max(6.0);
-                let bar_fill = if i == 0 {
+                let bar_fill = if is_winner {
                     "url(#bar-win)"
                 } else {
                     "url(#bar-lane)"
@@ -383,7 +504,7 @@ pub fn svg_card_with_options(
                     String::new()
                 };
                 let right_str = if any_podium {
-                    find_podium_score(groups, s, summaries)
+                    row.score
                         .map(|score| format!("{score:.1}"))
                         .unwrap_or_else(|| "\u{2014}".to_string())
                 } else if any_task {
@@ -392,7 +513,8 @@ pub fn svg_card_with_options(
                 } else {
                     format!("{}/{}", s.failed_rounds(), s.measured_rounds())
                 };
-                let tps_cls = if i == 0 { "win" } else { "num" };
+                let tps_cls = if is_winner { "win" } else { "num" };
+                let right_cls = if row.slo_failed { "fail" } else { tps_cls };
                 let pass_cell = match cols.pass_x {
                     Some(x) => {
                         let (text, cls) = match s.task_pass() {
@@ -418,7 +540,7 @@ pub fn svg_card_with_options(
 <text class=\"num\" x=\"{:.0}\" y=\"{:.1}\" text-anchor=\"end\">{}</text>\n\
 {pass_cell}\
 <text class=\"num\" x=\"{:.0}\" y=\"{:.1}\" text-anchor=\"end\">{}</text>\n\
-<text class=\"{tps_cls}\" x=\"{:.0}\" y=\"{:.1}\" text-anchor=\"end\">{}</text>\n",
+<text class=\"{right_cls}\" x=\"{:.0}\" y=\"{:.1}\" text-anchor=\"end\">{}</text>\n",
                     y + 18.0,
                     y + 18.0,
                     cols.goodput_x,
@@ -455,6 +577,18 @@ pub fn svg_card_with_options(
             cursor_y + 14.0
         ));
         cursor_y += omitted_h;
+    }
+
+    if let Some(banner) = &slo_banner {
+        let box_y = cursor_y + 6.0;
+        out.push_str(&format!(
+            "<rect class=\"slo-box\" x=\"26\" y=\"{box_y:.1}\" width=\"{:.0}\" height=\"30\" rx=\"8\"/>\n\
+<text class=\"slo\" x=\"40\" y=\"{:.1}\">{}</text>\n",
+            CARD_WIDTH - 52.0,
+            box_y + 19.0,
+            crate::util::xml_escape(banner),
+        ));
+        cursor_y += slo_h;
     }
 
     if let Some(v) = &verdict {
@@ -734,21 +868,6 @@ fn padded_bounds(values: impl Iterator<Item = f64>) -> (f64, f64) {
     }
 }
 
-fn find_podium_score(
-    groups: &[(Option<String>, Vec<crate::score::Scored>)],
-    summary: &LaneSummary,
-    all: &[LaneSummary],
-) -> Option<f64> {
-    let label = lane_label(summary, all);
-    groups
-        .iter()
-        .filter(|(variant, _)| *variant == summary.variant)
-        .flat_map(|(_, lanes)| lanes.iter())
-        .find(|scored| scored.name == label)
-        .map(|scored| scored.score)
-        .filter(|score| score.is_finite())
-}
-
 /// Builds concise `(headline, subline)` strings for SVG card rows, avoiding
 /// redundant `openrouter/anthropic/claud…` truncation when an aggregator
 /// provider hosts multiple vendor-prefixed models in the same race.
@@ -873,6 +992,32 @@ mod tests {
         assert!(svg.contains("FAILED"), "{svg}");
         assert!(svg.contains("HTTP 503 &lt;upstream&gt;"), "{svg}");
         assert!(!svg.contains("NaN"), "{svg}");
+
+        // All-non-finite groups must not claim PODIUM ▼ ordering.
+        let all_nan = vec![(
+            None,
+            vec![crate::score::Scored {
+                name: "a".into(),
+                model: "m".into(),
+                score: f64::NAN,
+            }],
+        )];
+        let all_nan_svg = svg_card_with_options(
+            &[
+                sample_lane("a", "m", 40.0, 120.0, 200),
+                sample_lane("b", "m", 60.0, 180.0, 100),
+            ],
+            "p",
+            2,
+            128,
+            &all_nan,
+            &SvgCardOptions::default(),
+        );
+        assert_eq!(
+            all_nan_svg.matches(">PODIUM \u{25bc}<").count(),
+            0,
+            "{all_nan_svg}"
+        );
         assert!(!svg.contains("inf"), "{svg}");
 
         let empty = svg_card(&[], "hi", 1, 32, &[]);
@@ -1030,6 +1175,7 @@ mod tests {
                 sampling: None,
                 tag: Some("Apple <M4> & 64GB"),
                 monthly_requests: Some(1_000_000),
+                ..SvgCardOptions::default()
             },
         );
         assert!(svg.contains("class=\"tag-pill\""), "{svg}");
@@ -1069,7 +1215,7 @@ mod tests {
         assert!(groups.iter().any(|(_, g)| !g.is_empty()), "needs a podium");
         let svg = svg_card_with_options(&lanes, "p", 20, 256, &groups, &SvgCardOptions::default());
         assert_eq!(svg.matches(">PASS<").count(), 1, "{svg}");
-        assert_eq!(svg.matches(">PODIUM<").count(), 1, "{svg}");
+        assert_eq!(svg.matches(">PODIUM \u{25bc}<").count(), 1, "{svg}");
         assert!(svg.contains(">20/20<"), "{svg}");
         assert!(svg.contains(">9/20<"), "{svg}");
         // Only the partial pass is flagged red.
@@ -1136,6 +1282,319 @@ mod tests {
         assert!(
             svg.contains("Welch t-test: claude-haiku-4.5 vs llama-3.3-70b-instruct"),
             "{svg}"
+        );
+    }
+
+    #[test]
+    fn card_with_podium_orders_rows_by_podium_so_row_one_matches_winner() {
+        // Faster model passes only half its checks; slower model passes all.
+        let mut fast_inaccurate = task_lane("llama", 4, 8);
+        for r in &mut fast_inaccurate.runs {
+            r.tokens = 140;
+            r.total_ms = 260.0;
+        }
+        let mut slow_accurate = task_lane("qwen", 8, 8);
+        for r in &mut slow_accurate.runs {
+            r.tokens = 100;
+            r.total_ms = 310.0;
+        }
+        let lanes = [fast_inaccurate, slow_accurate];
+        let groups = podium_groups(&lanes);
+        // Without podium, goodput puts llama first.
+        let no_podium = svg_card(&lanes, "coding", 8, 256, &[]);
+        assert!(
+            no_podium.find(">llama<").expect("llama") < no_podium.find(">qwen<").expect("qwen"),
+            "goodput card must keep llama first: {no_podium}"
+        );
+        // With podium, qwen wins the composite score and is row #1 (no contradiction).
+        let with_podium = svg_card_with_options(
+            &lanes,
+            "coding",
+            8,
+            256,
+            &groups,
+            &SvgCardOptions::default(),
+        );
+        assert!(
+            with_podium.find(">qwen<").expect("qwen") < with_podium.find(">llama<").expect("llama"),
+            "podium card must place higher-scoring qwen at #1: {with_podium}"
+        );
+        assert!(with_podium.contains(">PODIUM \u{25bc}<"), "{with_podium}");
+    }
+
+    #[test]
+    fn card_demotes_slo_breaching_lanes_and_renders_escaped_slo_banner() {
+        let fast_bad = sample_lane("openrouter", "model-a", 40.0, 120.0, 200);
+        let slow_good = sample_lane("openrouter", "model-b", 90.0, 240.0, 100);
+        let breaches = [crate::gates::SloBreach {
+            name: "openrouter".into(),
+            model: "model-a".into(),
+            metric: "min_task_pass_rate".into(),
+            observed: Some(0.5),
+            threshold: 1.0,
+            detail: "50.0% < 100.0% <script>\u{202e}\nboom".into(),
+        }];
+        let svg = svg_card_with_options(
+            &[fast_bad, slow_good],
+            "coding",
+            4,
+            256,
+            &[],
+            &SvgCardOptions {
+                slo_breaches: &breaches,
+                ..SvgCardOptions::default()
+            },
+        );
+        // Compliant model-b is promoted ahead of breaching model-a.
+        assert!(
+            svg.find(">openrouter/model-b<").expect("model-b")
+                < svg.find(">openrouter/model-a<").expect("model-a"),
+            "{svg}"
+        );
+        assert_eq!(svg.matches(">SLO<").count(), 1, "{svg}");
+        assert_eq!(svg.matches("class=\"row-win\"").count(), 1, "{svg}");
+        assert!(svg.contains("class=\"slo-box\""), "{svg}");
+        assert!(svg.contains("min_task_pass_rate"), "{svg}");
+        assert!(svg.contains("&lt;script&gt;"), "{svg}");
+        assert!(!svg.contains("<script>"), "{svg}");
+        assert!(!svg.contains('\u{202e}'), "{svg}");
+    }
+
+    #[test]
+    fn card_podium_plus_slo_demotes_higher_scoring_breaching_lane() {
+        let high_score_breach = sample_lane("fast", "m", 40.0, 120.0, 200);
+        let lower_score_ok = sample_lane("safe", "m", 90.0, 260.0, 100);
+        let lanes = [high_score_breach, lower_score_ok];
+        let groups = podium_groups(&lanes);
+        let breaches = [crate::gates::SloBreach {
+            name: "fast".into(),
+            model: "m".into(),
+            metric: "max_ttfb_p95_ms".into(),
+            observed: Some(500.0),
+            threshold: 200.0,
+            detail: "500.0 ms exceeds max 200.0 ms".into(),
+        }];
+        let svg = svg_card_with_options(
+            &lanes,
+            "coding",
+            4,
+            256,
+            &groups,
+            &SvgCardOptions {
+                slo_breaches: &breaches,
+                ..SvgCardOptions::default()
+            },
+        );
+        assert!(
+            svg.find(">safe<").expect("safe") < svg.find(">fast<").expect("fast"),
+            "SLO-compliant safe lane must precede breaching fast lane even under podium: {svg}"
+        );
+        assert_eq!(svg.matches(">SLO<").count(), 1, "{svg}");
+        assert_eq!(svg.matches("class=\"row-win\"").count(), 1, "{svg}");
+    }
+
+    #[test]
+    fn card_never_highlights_winner_when_all_lanes_breach_and_shows_omitted_or_global_breaches() {
+        let a = sample_lane("a", "m", 40.0, 120.0, 200);
+        let b = sample_lane("b", "m", 60.0, 160.0, 150);
+        let all_breached = [
+            crate::gates::SloBreach {
+                name: "a".into(),
+                model: "m".into(),
+                metric: "min_task_pass_rate".into(),
+                observed: Some(0.5),
+                threshold: 1.0,
+                detail: "failed".into(),
+            },
+            crate::gates::SloBreach {
+                name: "b".into(),
+                model: "m".into(),
+                metric: "min_task_pass_rate".into(),
+                observed: Some(0.5),
+                threshold: 1.0,
+                detail: "failed".into(),
+            },
+        ];
+        let svg = svg_card_with_options(
+            &[a, b],
+            "coding",
+            4,
+            256,
+            &[],
+            &SvgCardOptions {
+                slo_breaches: &all_breached,
+                ..SvgCardOptions::default()
+            },
+        );
+        assert_eq!(svg.matches("class=\"row-win\"").count(), 0, "{svg}");
+        assert_eq!(svg.matches(">SLO<").count(), 2, "{svg}");
+        assert!(svg.contains("SLO FAILED (2 breaches)"), "{svg}");
+
+        // Global race breach on empty summaries still emits the red SLO banner.
+        let global = [crate::gates::SloBreach {
+            name: "race".into(),
+            model: String::new(),
+            metric: "availability".into(),
+            observed: None,
+            threshold: 0.0,
+            detail: "no lanes recorded".into(),
+        }];
+        let empty_svg = svg_card_with_options(
+            &[],
+            "coding",
+            1,
+            64,
+            &[],
+            &SvgCardOptions {
+                slo_breaches: &global,
+                ..SvgCardOptions::default()
+            },
+        );
+        assert!(empty_svg.contains("class=\"slo-box\""), "{empty_svg}");
+        assert!(empty_svg.contains("no lanes recorded"), "{empty_svg}");
+
+        // Global race breach on non-empty summaries prevents any green winner row.
+        let c = sample_lane("c", "m", 40.0, 120.0, 200);
+        let global_nonempty = svg_card_with_options(
+            &[c],
+            "coding",
+            1,
+            64,
+            &[],
+            &SvgCardOptions {
+                slo_breaches: &global,
+                ..SvgCardOptions::default()
+            },
+        );
+        assert_eq!(
+            global_nonempty.matches("class=\"row-win\"").count(),
+            0,
+            "{global_nonempty}"
+        );
+        assert_eq!(
+            global_nonempty.matches(">SLO<").count(),
+            1,
+            "{global_nonempty}"
+        );
+
+        // 13 lanes where lanes 1..=12 pass and lane #13 breaches SLO (omitted from card):
+        // card-level banner must still render so the card is never false-green.
+        let mut thirteen: Vec<LaneSummary> = (0..12)
+            .map(|i| sample_lane(&format!("ok-{i:02}"), "m", 40.0, 150.0, 200 - i as u64))
+            .collect();
+        thirteen.push(sample_lane("lane-13", "m", 40.0, 150.0, 50));
+        let omitted_breach = [crate::gates::SloBreach {
+            name: "lane-13".into(),
+            model: "m".into(),
+            metric: "min_goodput_tps".into(),
+            observed: Some(10.0),
+            threshold: 50.0,
+            detail: "10.0 tok/s below min 50.0 tok/s".into(),
+        }];
+        let thirteen_svg = svg_card_with_options(
+            &thirteen,
+            "coding",
+            2,
+            128,
+            &[],
+            &SvgCardOptions {
+                slo_breaches: &omitted_breach,
+                ..SvgCardOptions::default()
+            },
+        );
+        assert!(
+            thirteen_svg.contains("+ 1 additional lane(s) omitted"),
+            "{thirteen_svg}"
+        );
+        assert_eq!(thirteen_svg.matches(">SLO<").count(), 0, "{thirteen_svg}");
+        assert!(thirteen_svg.contains("class=\"slo-box\""), "{thirteen_svg}");
+        assert!(thirteen_svg.contains("lane-13/m"), "{thirteen_svg}");
+    }
+
+    #[test]
+    fn card_ignores_nan_podium_scores_and_preserves_goodput_order_for_sweeps() {
+        let a = sample_lane("a", "m", 40.0, 120.0, 200);
+        let b = sample_lane("b", "m", 60.0, 180.0, 100);
+        let nan_groups = vec![(
+            None,
+            vec![
+                crate::score::Scored {
+                    name: "b".into(),
+                    model: "m".into(),
+                    score: f64::NAN,
+                },
+                crate::score::Scored {
+                    name: "a".into(),
+                    model: "m".into(),
+                    score: 95.0,
+                },
+            ],
+        )];
+        let svg = svg_card_with_options(
+            &[a, b],
+            "p",
+            2,
+            128,
+            &nan_groups,
+            &SvgCardOptions::default(),
+        );
+        // Finite scored lane a must beat NaN lane b.
+        assert!(
+            svg.find(">a<").expect("a") < svg.find(">b<").expect("b"),
+            "{svg}"
+        );
+        assert!(!svg.contains("NaN"), "{svg}");
+
+        // All-non-finite groups must not claim PODIUM ▼ ordering.
+        let all_nan = vec![(
+            None,
+            vec![crate::score::Scored {
+                name: "a".into(),
+                model: "m".into(),
+                score: f64::NAN,
+            }],
+        )];
+        let all_nan_svg = svg_card_with_options(
+            &[
+                sample_lane("a", "m", 40.0, 120.0, 200),
+                sample_lane("b", "m", 60.0, 180.0, 100),
+            ],
+            "p",
+            2,
+            128,
+            &all_nan,
+            &SvgCardOptions::default(),
+        );
+        assert_eq!(
+            all_nan_svg.matches(">PODIUM \u{25bc}<").count(),
+            0,
+            "{all_nan_svg}"
+        );
+
+        // Multi-variant sweep keeps plain PODIUM header (no global podium sort).
+        let mut s1 = sample_lane("a", "m", 40.0, 120.0, 200);
+        s1.variant = Some("short".into());
+        let mut s2 = sample_lane("b", "m", 50.0, 150.0, 180);
+        s2.variant = Some("short".into());
+        let mut s3 = sample_lane("a", "m", 40.0, 120.0, 100);
+        s3.variant = Some("json".into());
+        let mut s4 = sample_lane("b", "m", 50.0, 150.0, 90);
+        s4.variant = Some("json".into());
+        let sweep = [s1, s2, s3, s4];
+        let sweep_groups = podium_groups(&sweep);
+        let sweep_svg = svg_card_with_options(
+            &sweep,
+            "p",
+            2,
+            128,
+            &sweep_groups,
+            &SvgCardOptions::default(),
+        );
+        assert_eq!(sweep_svg.matches(">PODIUM<").count(), 1, "{sweep_svg}");
+        assert_eq!(
+            sweep_svg.matches(">PODIUM \u{25bc}<").count(),
+            0,
+            "{sweep_svg}"
         );
     }
 }
