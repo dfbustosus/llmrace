@@ -198,9 +198,9 @@ pub enum WarmupMode {
     SamePrompt,
     /// A minimal probe (`"ping"`, `max_tokens: 16`, stripping `system`,
     /// `json_output`, `reasoning_effort`, `thinking_budget`, `prompt_cache`,
-    /// `messages`, `tools`, `tool`, and `expect`): warms the connection without
-    /// priming the prefix cache or burning thinking tokens for any workload
-    /// prompt.
+    /// `messages`, `images`, `tools`, `tool`, and `expect`): warms the connection
+    /// without priming the prefix cache or burning thinking/vision tokens for
+    /// any workload prompt.
     ConnectionProbe,
 }
 
@@ -336,6 +336,9 @@ pub struct BenchConfig {
     /// Prompts drawn one per measured round, in order, shared by every
     /// lane. Empty means every round uses [`Self::prompt`].
     pub workload: Vec<crate::workload::WorkloadPrompt>,
+    /// Multimodal image attachments sent on every measured round of a
+    /// single-prompt race (mutually exclusive with [`Self::workload`]).
+    pub images: Vec<crate::image::ImageAttachment>,
     /// Per-race price overrides. Lanes stamped from this config price
     /// themselves from this book and the built-in table, not from the
     /// process-global override map.
@@ -419,6 +422,7 @@ impl Default for BenchConfig {
             retries: 0,
             sampling: crate::provider::Sampling::default(),
             workload: Vec::new(),
+            images: Vec::new(),
             price_book: None,
             warmup_mode: WarmupMode::SamePrompt,
             arrival_mode: ArrivalMode::ClosedLoop,
