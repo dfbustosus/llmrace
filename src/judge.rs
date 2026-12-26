@@ -414,6 +414,7 @@ async fn judge_one(
             tool_task: None,
             sampling,
             messages: &[],
+            images: &[],
             tool: None,
             tool_definitions: &[],
         };
