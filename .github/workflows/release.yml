@@ -30,7 +30,7 @@ jobs:
           - os: ubuntu-24.04-arm
             target: aarch64-unknown-linux-musl
             archive: tar.gz
-          - os: macos-latest
+          - os: macos-15-intel
             target: aarch64-apple-darwin
             archive: tar.gz
           - os: macos-15-intel
@@ -189,12 +189,9 @@ jobs:
     name: Publish npm packages
     needs: release
     runs-on: ubuntu-latest
-    # Keep npm non-blocking when NPM_TOKEN lacks Bypass-2FA so the Release
-    # workflow concludes green and triggers Docker (ghcr.io) automatically.
-    continue-on-error: true
     steps:
       - uses: actions/checkout@v7
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v7
         with:
           node-version: "22"
           registry-url: "https://registry.npmjs.org"
@@ -218,8 +215,13 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           TAG: ${{ github.ref_name }}
         run: gh release download "$TAG" --pattern 'llmrace-*' --dir dist-assets
+      # Step-level `continue-on-error` keeps both the Release workflow AND the
+      # `Publish npm packages` check-run green on the tagged commit when
+      # NPM_TOKEN lacks Bypass-2FA (job-level `continue-on-error` still marks
+      # the commit check-run as `failure`, turning the repo header icon red).
       - name: Assemble and publish npm packages
         if: steps.gate.outputs.upload == 'true'
+        continue-on-error: true
         env:
           NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
           TAG: ${{ github.ref_name }}
