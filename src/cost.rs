@@ -843,7 +843,7 @@ enum CacheSchedule {
 /// Day the OpenAI, Anthropic and Gemini rows were read from the pages
 /// named in [`pricing_sources`]. Other providers' rows were not re-read
 /// that day.
-pub const PRICING_AS_OF: &str = "2026-11-20";
+pub const PRICING_AS_OF: &str = "2026-12-26";
 
 /// Pages the dated rows were read from. `(publisher, url)`.
 #[must_use]
