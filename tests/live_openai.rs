@@ -32,6 +32,7 @@ async fn openai_streams_real_tokens() {
             tool_task: None,
             sampling: llmrace::provider::Sampling::default(),
             messages: &[],
+            images: &[],
             tool: None,
             tool_definitions: &[],
         },

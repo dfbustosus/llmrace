@@ -7,6 +7,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- **Additive public library API (semver minor notice):**
+  - `util::read_regular_bytes_bounded`
+  - `image::{ImageMediaType, ImageAttachment, validate_prompt_images, MAX_IMAGE_BYTES, MAX_BASE64_BYTES, MAX_IMAGES_PER_PROMPT, MAX_TOTAL_IMAGE_BYTES, MAX_WORKLOAD_IMAGE_BYTES}`
+  - `workload::WorkloadPrompt::{images, with_image, with_images}`
+  - `bench::BenchConfig::images`, `provider::CompletionRequest::images`, `race::Race::{image, images}`
+  - `report::request_sha256_with_images`
+- **Native Multimodal Vision Benchmarking (`src/image.rs`, `src/workload.rs`, `src/provider/request/`, `src/bench/`, `src/race.rs`, `src/report/`, `src/main.rs`, `src/mcp.rs`, `python/llmrace/api.py`, `examples/workloads/vision-ui-qa.jsonl`)** (#156):
+  - Added repeatable CLI `--image <PATH_OR_DATA_URI>` and per-prompt JSONL workload `"images"` supporting PNG, JPEG, WebP, and GIF (up to 8 images / 5 MiB each / 20 MiB per prompt / 64 MiB unique per workload) with magic-byte + positive-dimension verification, strict canonical RFC 4648 base64 validation, workload-directory containment (`O_NONBLOCK | O_NOFOLLOW` symlink-escape protection), and scheme/UNC rejection
+  - Encoded multimodal user turns natively across all 9 `Wire` variants (`OpenAiCompat` & `Cohere` `image_url`, `OpenAiResponses` plain-string `input_image`, `Anthropic` base64 `image` blocks, `Gemini`/`Vertex` `inlineData`, `Bedrock` Converse `image.source.bytes`, `Ollama` raw base64 `images`, and offline `Mock`), stripping images on `WarmupMode::ConnectionProbe` warmups and mixing image digests into OpenAI `prompt_cache_key`
+  - Preserved text-only `request_sha256` and `experiment_sha256` byte-for-byte while hashing `(media_type, raw_bytes_sha256)` on vision runs (so file paths and `data:` URIs match identically in `--baseline` CI gates) with zero base64 leakage across reports, `Debug`, errors, or history; wired Python `race()`/`gate()` `images=[...]` and data-URI-only MCP `"images"` on `llmrace_race` / `llmrace_gate`
+
 ## [1.57.0] - 2026-12-25
 
 Studio-grade post-race terminal dashboard (Welch verdict banner, interactive Podium weighting presets, `$/pass vs Accuracy` Pareto scatter toggle, and inline `--slo` breach indicators), composite Podium ranking and SLO breach badges on `--card` SVGs, refreshed OpenRouter built-in pricing, one-click Cursor/VS Code MCP install links, and CI/release workflow hardening. Additive minor library additions (`LaneUpdate::summary`, `Tui` post-race builders/toggles, `SvgCardOptions::slo_breaches`); no report schema or `docs/schema.json` change.

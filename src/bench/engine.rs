@@ -169,7 +169,20 @@ pub(crate) fn spawn_lane_with_sender(
             measured_wall_ms: None,
             judge_errors: 0,
         };
-        if let Err(msg) = config.validate_arrival() {
+        let config_check = config.validate_arrival().and_then(|()| {
+            if !config.images.is_empty() && !config.workload.is_empty() {
+                return Err(
+                    "race-level images cannot be combined with workload; attach images per WorkloadPrompt instead"
+                        .to_string(),
+                );
+            }
+            crate::image::validate_prompt_images(&config.images).map_err(|e| e.to_string())?;
+            for item in &config.workload {
+                crate::image::validate_prompt_images(&item.images).map_err(|e| e.to_string())?;
+            }
+            Ok(())
+        });
+        if let Err(msg) = config_check {
             summary.error = Some(msg.clone());
             if let Some(tx) = &tx {
                 let _ = tx.send(LaneUpdate {
@@ -806,6 +819,15 @@ fn build_request_job(
         } else {
             item.map(|item| item.messages.clone()).unwrap_or_default()
         },
+        images: if probe {
+            Vec::new()
+        } else if let Some(item) = item {
+            item.images.clone()
+        } else if config.workload.is_empty() {
+            config.images.clone()
+        } else {
+            Vec::new()
+        },
         expect: if probe {
             None
         } else {
@@ -1098,6 +1120,7 @@ struct RequestJob {
     prompt: String,
     prompt_id: String,
     messages: Vec<crate::workload::WorkloadMessage>,
+    images: Vec<crate::image::ImageAttachment>,
     expect: Option<String>,
     expect_match: crate::workload::ExpectMatch,
     max_tokens: u64,
@@ -1126,6 +1149,7 @@ async fn single_request(
         tool_task: Some(&job.tool_task),
         sampling: job.sampling.clone(),
         messages: &job.messages,
+        images: &job.images,
         tool: job.tool.as_ref(),
         tool_definitions: &job.tool_definitions,
     };
@@ -1597,6 +1621,7 @@ mod tests {
             prompt: "hi".into(),
             prompt_id: String::new(),
             messages: Vec::new(),
+            images: Vec::new(),
             expect: None,
             expect_match: crate::workload::ExpectMatch::Exact,
             max_tokens: 32,
@@ -1727,6 +1752,7 @@ mod tests {
             prompt: "What time is it?".into(),
             prompt_id: "p_time".into(),
             messages: Vec::new(),
+            images: Vec::new(),
             expect: None,
             expect_match: crate::workload::ExpectMatch::Exact,
             max_tokens: 32,
@@ -1835,6 +1861,7 @@ mod tests {
             prompt: "hi".into(),
             prompt_id: String::new(),
             messages: Vec::new(),
+            images: Vec::new(),
             expect: None,
             expect_match: crate::workload::ExpectMatch::Exact,
             max_tokens: 64,

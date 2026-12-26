@@ -1,8 +1,8 @@
 //! Machine-readable JSON report rendering and optional metadata injection.
 
 use super::{
-    citation, counted_rounds, experiment_manifest_with, hash_experiment_manifest, request_sha256,
-    top_two_significance, verdict_line, SentPrompts,
+    citation, counted_rounds, experiment_manifest_with, hash_experiment_manifest,
+    request_sha256_with_images, top_two_significance, verdict_line, SentPrompts,
 };
 use crate::bench::LaneSummary;
 
@@ -240,8 +240,13 @@ pub fn render_json_report(
             let tools = opts
                 .experiment
                 .and_then(|(cfg, _)| cfg.tools.then_some(cfg.tool_task.as_str()));
-            std::borrow::Cow::Owned(request_sha256(
+            let images = opts
+                .experiment
+                .map(|(cfg, _)| cfg.images.as_slice())
+                .unwrap_or(&[]);
+            std::borrow::Cow::Owned(request_sha256_with_images(
                 sent.prompt,
+                images,
                 sent.workload,
                 sampling,
                 max_tokens,
@@ -496,6 +501,7 @@ mod tests {
             workload: &bench.workload,
             warmup: bench.warmup,
         };
+        use crate::report::request_sha256;
         let req = request_sha256(&bench.prompt, &bench.workload, &bench.sampling, 64, None);
         let variants_owned = vec![
             ("short".to_string(), "Reply briefly.".to_string()),

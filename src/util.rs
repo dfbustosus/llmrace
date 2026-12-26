@@ -391,7 +391,7 @@ pub(crate) async fn read_body_capped(
 }
 
 #[allow(clippy::manual_is_multiple_of)]
-fn format_byte_limit(bytes: u64) -> String {
+pub(crate) fn format_byte_limit(bytes: u64) -> String {
     const MIB: u64 = 1024 * 1024;
     const KIB: u64 = 1024;
     if bytes >= MIB && bytes % MIB == 0 {
@@ -433,18 +433,20 @@ pub fn read_utf8_bounded<R: std::io::Read>(
         .map_err(|e| crate::error::Error::Config(format!("{label} is not valid UTF-8: {e}")))
 }
 
-/// Reads a regular UTF-8 file from disk with a hard `max_bytes` cap.
+/// Reads raw bytes from a regular file on disk with a hard `max_bytes` cap.
 ///
 /// On Unix, opens the path with `O_NONBLOCK` before checking `fstat`
 /// (`File::metadata`) so POSIX FIFOs, devices, sockets, and directories are
 /// rejected without blocking or TOCTOU races while symlinks to regular files
 /// remain supported. Missing files return [`crate::error::Error::Io`] with
 /// [`std::io::ErrorKind::NotFound`].
-pub fn read_regular_file_bounded(
+pub fn read_regular_bytes_bounded(
     path: &std::path::Path,
     max_bytes: usize,
     label: &str,
-) -> crate::error::Result<String> {
+) -> crate::error::Result<Vec<u8>> {
+    use std::io::Read as _;
+
     #[cfg(unix)]
     let file = {
         use std::os::unix::fs::OpenOptionsExt as _;
@@ -480,8 +482,41 @@ pub fn read_regular_file_bounded(
             format_byte_limit(limit)
         )));
     }
-    let full_label = format!("{label} '{}'", path.display());
-    read_utf8_bounded(file, limit, &full_label)
+    let initial_cap = usize::try_from(fmeta.len())
+        .unwrap_or(0)
+        .min(max_bytes)
+        .min(64 * 1024);
+    let mut buf = Vec::with_capacity(initial_cap);
+    file.take(limit.saturating_add(1)).read_to_end(&mut buf)?;
+    if (buf.len() as u64) > limit {
+        return Err(crate::error::Error::Config(format!(
+            "{label} '{}' exceeds maximum size of {}",
+            path.display(),
+            format_byte_limit(limit)
+        )));
+    }
+    Ok(buf)
+}
+
+/// Reads a regular UTF-8 file from disk with a hard `max_bytes` cap.
+///
+/// On Unix, opens the path with `O_NONBLOCK` before checking `fstat`
+/// (`File::metadata`) so POSIX FIFOs, devices, sockets, and directories are
+/// rejected without blocking or TOCTOU races while symlinks to regular files
+/// remain supported. Missing files return [`crate::error::Error::Io`] with
+/// [`std::io::ErrorKind::NotFound`].
+pub fn read_regular_file_bounded(
+    path: &std::path::Path,
+    max_bytes: usize,
+    label: &str,
+) -> crate::error::Result<String> {
+    let bytes = read_regular_bytes_bounded(path, max_bytes, label)?;
+    String::from_utf8(bytes).map_err(|e| {
+        crate::error::Error::Config(format!(
+            "{label} '{}' is not valid UTF-8: {e}",
+            path.display()
+        ))
+    })
 }
 
 /// Quotes a CSV field when it contains a comma, quote or newline
@@ -685,9 +720,15 @@ mod tests {
             "{big_err}"
         );
 
-        // Invalid UTF-8 file is rejected.
+        // Invalid UTF-8 file is rejected by read_regular_file_bounded, but
+        // read_regular_bytes_bounded reads arbitrary binary bytes cleanly.
         let bad_utf8 = dir.join("bad.bin");
         std::fs::write(&bad_utf8, [0xff, 0xfe, 0xfd]).unwrap();
+        assert_eq!(
+            read_regular_bytes_bounded(&bad_utf8, 3, "binary").unwrap(),
+            vec![0xff, 0xfe, 0xfd]
+        );
+        assert!(read_regular_bytes_bounded(&bad_utf8, 2, "binary").is_err());
         let utf8_err = read_regular_file_bounded(&bad_utf8, 64, "config").unwrap_err();
         assert!(
             utf8_err.to_string().contains("not valid UTF-8"),

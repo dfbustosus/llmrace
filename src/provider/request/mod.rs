@@ -306,6 +306,9 @@ pub struct CompletionRequest<'a> {
     pub sampling: Sampling,
     /// Conversation turns. Empty sends [`Self::prompt`] as one user turn.
     pub messages: &'a [crate::workload::WorkloadMessage],
+    /// Multimodal image attachments sent on the user turn (or final user
+    /// turn when [`Self::messages`] is non-empty).
+    pub images: &'a [crate::image::ImageAttachment],
     /// A workload-defined tool. Wins over [`Self::tool_task`] when set.
     pub tool: Option<&'a crate::tools::ToolDefinition>,
     /// Workload-defined tool list (one or more tools). Wins over [`Self::tool`]
@@ -724,10 +727,12 @@ async fn send_wire_request(
         return send_vertex(client, spec, wire_req).await;
     }
     let headers = build_completion_headers(spec, &wire_req.auth, wire_req.prompt_cache)?;
-    let resp = client
+    let request = client
         .post(&wire_req.url)
         .headers(headers)
-        .json(&wire_req.body)
+        .json(&wire_req.body);
+    drop(wire_req);
+    let resp = request
         .send()
         .await
         .map_err(|e| Error::Stream(format_reqwest_error(None, e)))?;
@@ -751,7 +756,7 @@ async fn send_wire_request(
 /// # tokio::runtime::Runtime::new().unwrap().block_on(async {
 /// let client = reqwest::Client::new();
 /// let spec = ProviderSpec::mock();
-/// let req = CompletionRequest { model: "mock-1", prompt: "hi", max_tokens: 8, tools: false, tool_task: None, sampling: llmrace::provider::Sampling::default(), messages: &[], tool: None, tool_definitions: &[] };
+/// let req = CompletionRequest { model: "mock-1", prompt: "hi", max_tokens: 8, tools: false, tool_task: None, sampling: llmrace::provider::Sampling::default(), messages: &[], images: &[], tool: None, tool_definitions: &[] };
 /// let mut stream = stream_completion(&client, &spec, &req).await.unwrap();
 /// use futures_util::StreamExt;
 /// let mut tokens = 0;
@@ -939,10 +944,16 @@ async fn send_bedrock(
     spec: &ProviderSpec,
     wire_req: WireRequest,
 ) -> Result<EventStream> {
-    let url = reqwest::Url::parse(&wire_req.url)
+    let WireRequest {
+        url: raw_url,
+        body: json_body,
+        ..
+    } = wire_req;
+    let url = reqwest::Url::parse(&raw_url)
         .map_err(|e| Error::Config(format!("invalid bedrock endpoint: {e}")))?;
-    let body = serde_json::to_vec(&wire_req.body)
+    let body = serde_json::to_vec(&json_body)
         .map_err(|e| Error::Config(format!("bedrock body encode: {e}")))?;
+    drop(json_body);
     let request = sign_bedrock_request(
         client,
         spec,
@@ -980,10 +991,12 @@ async fn send_vertex(
     let token = vertex_bearer_token(client).await?;
     let base = auth_headers(&RequestAuth::Bearer(token))?;
     let headers = merge_header_maps(base, custom);
-    let resp = client
+    let request = client
         .post(&wire_req.url)
         .headers(headers)
-        .json(&wire_req.body)
+        .json(&wire_req.body);
+    drop(wire_req);
+    let resp = request
         .send()
         .await
         .map_err(|e| Error::Stream(format_reqwest_error(Some(&spec.id), e)))?;

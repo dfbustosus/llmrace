@@ -82,7 +82,37 @@ Each JSONL line supports:
 | `match` | `exact` (default), `contains` (case-sensitive substring), `regex` (1 MiB DFA cap), or `json_schema` |
 | `tool` | Single function tool schema whose streamed arguments are validated |
 | `tools` + `expect_tool` | Multi-tool array (up to 64 schemas, mutually exclusive with `tool`) grading both tool selection (`tool_selection_rate`) and argument schema compliance |
+| `images` | Optional array of up to 8 multimodal images (relative PNG/JPEG/WebP/GIF paths inside the workload directory or inline `data:image/<png\|jpeg\|webp\|gif>;base64,...` URIs; max 5 MiB each, 20 MiB per prompt, 64 MiB unique per workload) |
 | `rubric` | Per-prompt grading criterion when `--judge` is configured (overrides CLI `--rubric`) |
+
+---
+
+## Multimodal Vision Benchmarking (`--image` & Vision Workloads)
+
+Benchmark vision prefill TTFT, throughput, cost, and accuracy head-to-head across every multimodal wire using one image format:
+
+```bash
+# Single-prompt vision race (repeatable --image: local file path or inline data: URI)
+llmrace openai anthropic gemini ollama-native=llava \
+  --image ui-screenshot.png \
+  -p "List every broken layout alignment in this screenshot." \
+  --warmup-mode probe --winner --card
+
+# Multi-image comparison (up to 8 images / 20 MiB per prompt)
+llmrace openai anthropic \
+  --image before.png --image after.png \
+  -p "Summarize the visual diff between image 1 and image 2."
+
+# Multi-prompt vision workload (runs offline on mock or live on vision models)
+llmrace mock --workload examples/workloads/vision-ui-qa.jsonl --no-tui
+llmrace openai anthropic gemini ollama=llava \
+  --workload examples/workloads/vision-ui-qa.jsonl --winner --card
+```
+
+- **Cross-wire encoding:** Automatically formats each image natively per wire — OpenAI Chat & Cohere `image_url`, OpenAI Responses `input_image` (string `image_url`), Anthropic `source.type = "base64"`, Gemini & Vertex `inlineData`, Amazon Bedrock Converse `image.source.bytes`, and native Ollama `messages[].images` (raw base64).
+- **Strict verification & zero-leakage reports:** Every attachment is magic-byte verified (PNG, JPEG, WebP, GIF with positive pixel dimensions; SVGs, remote URLs, UNC shares, and path escapes outside a workload directory are rejected). `request_sha256` hashes `(media_type, raw_bytes_sha256)` so a local file and its equivalent `data:` URI share the exact same CI baseline identity while zero raw base64 bytes ever appear in Markdown, JSON, HTML, SVG, JUnit, SARIF, or history artifacts.
+- **Warmup isolation:** `--warmup-mode probe` strips `images` on warmup rounds so connection probes never upload multi-megabyte images or prime vision KV caches.
+- **Rust, Python & MCP:** Available in Rust (`ImageAttachment::from_cli_arg` / `from_data_uri` / `from_bytes`, `Race::image` / `Race::images`, `WorkloadPrompt::with_image`), Python (`llmrace.race(..., images=["chart.png"])`), and MCP (`"images": ["data:image/png;base64,..."]` on `llmrace_race` and `llmrace_gate`; MCP strictly accepts inline `data:` URIs only).
 
 ---
 

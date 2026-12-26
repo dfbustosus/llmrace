@@ -3,8 +3,114 @@
 //! No credentials, no headers, and no network I/O happen here.
 
 use super::{CompletionRequest, JsonOutput, PromptCache, ReasoningEffort, Sampling};
+use crate::image::ImageAttachment;
 use crate::provider::spec::{ProviderSpec, Wire};
 use serde_json::{json, Value};
+
+/// Encodes a single user turn across all 9 [`Wire`] protocols.
+///
+/// When `images` is empty, preserves the historical text-only wire shape
+/// byte-for-byte. When `images` is non-empty, emits each wire's native
+/// multimodal content array (or Ollama's top-level `"images"` base64 list).
+fn encode_user_turn(wire: Wire, text: &str, images: &[ImageAttachment]) -> Value {
+    match wire {
+        Wire::Mock => json!(null),
+        Wire::OpenAiCompat | Wire::Cohere => {
+            if images.is_empty() {
+                json!({"role": "user", "content": text})
+            } else {
+                let mut parts = Vec::with_capacity(images.len() + 1);
+                for img in images {
+                    parts.push(json!({
+                        "type": "image_url",
+                        "image_url": {"url": img.to_data_uri()},
+                    }));
+                }
+                parts.push(json!({"type": "text", "text": text}));
+                json!({"role": "user", "content": parts})
+            }
+        }
+        Wire::OpenAiResponses => {
+            if images.is_empty() {
+                json!({
+                    "role": "user",
+                    "content": [{"type": "input_text", "text": text}],
+                })
+            } else {
+                let mut parts = Vec::with_capacity(images.len() + 1);
+                for img in images {
+                    parts.push(json!({
+                        "type": "input_image",
+                        "image_url": img.to_data_uri(),
+                    }));
+                }
+                parts.push(json!({"type": "input_text", "text": text}));
+                json!({"role": "user", "content": parts})
+            }
+        }
+        Wire::Anthropic => {
+            if images.is_empty() {
+                json!({"role": "user", "content": text})
+            } else {
+                let mut parts = Vec::with_capacity(images.len() + 1);
+                for img in images {
+                    parts.push(json!({
+                        "type": "image",
+                        "source": {
+                            "type": "base64",
+                            "media_type": img.media_type().as_mime(),
+                            "data": img.base64(),
+                        },
+                    }));
+                }
+                parts.push(json!({"type": "text", "text": text}));
+                json!({"role": "user", "content": parts})
+            }
+        }
+        Wire::Gemini | Wire::Vertex => {
+            if images.is_empty() {
+                json!({"role": "user", "parts": [{"text": text}]})
+            } else {
+                let mut parts = Vec::with_capacity(images.len() + 1);
+                for img in images {
+                    parts.push(json!({
+                        "inlineData": {
+                            "mimeType": img.media_type().as_mime(),
+                            "data": img.base64(),
+                        },
+                    }));
+                }
+                parts.push(json!({"text": text}));
+                json!({"role": "user", "parts": parts})
+            }
+        }
+        Wire::Bedrock => {
+            if images.is_empty() {
+                json!({"role": "user", "content": [{"text": text}]})
+            } else {
+                let mut parts = Vec::with_capacity(images.len() + 1);
+                for img in images {
+                    parts.push(json!({
+                        "image": {
+                            "format": img.media_type().bedrock_format(),
+                            "source": {"bytes": img.base64()},
+                        },
+                    }));
+                }
+                parts.push(json!({"text": text}));
+                json!({"role": "user", "content": parts})
+            }
+        }
+        Wire::Ollama => {
+            if images.is_empty() {
+                json!({"role": "user", "content": text})
+            } else {
+                let imgs: Vec<&str> = images.iter().map(ImageAttachment::base64).collect();
+                json!({"role": "user", "content": text, "images": imgs})
+            }
+        }
+    }
+}
 
 /// JSON body for one completion. Pure: no credentials, no I/O.
 pub(super) fn build_body(spec: &ProviderSpec, req: &CompletionRequest<'_>) -> serde_json::Value {
@@ -20,7 +126,7 @@ pub(super) fn build_body(spec: &ProviderSpec, req: &CompletionRequest<'_>) -> se
             };
             let mut body = json!({
                 "model": req.model,
-                "messages": [{"role": "user", "content": req.prompt}],
+                "messages": [encode_user_turn(spec.wire, req.prompt, req.images)],
                 "stream": true,
             });
             body[cap_key] = json!(req.max_tokens);
@@ -31,35 +137,32 @@ pub(super) fn build_body(spec: &ProviderSpec, req: &CompletionRequest<'_>) -> se
         }
         Wire::OpenAiResponses => json!({
             "model": req.model,
-            "input": [{
-                "role": "user",
-                "content": [{"type": "input_text", "text": req.prompt}],
-            }],
+            "input": [encode_user_turn(spec.wire, req.prompt, req.images)],
             "stream": true,
             "max_output_tokens": req.max_tokens,
         }),
         Wire::Anthropic | Wire::Cohere => json!({
             "model": req.model,
             "max_tokens": req.max_tokens,
-            "messages": [{"role": "user", "content": req.prompt}],
+            "messages": [encode_user_turn(spec.wire, req.prompt, req.images)],
             "stream": true,
         }),
         // Vertex speaks the Gemini streaming wire; the OAuth token is
         // attached at send time, not in the body.
         Wire::Gemini | Wire::Vertex => json!({
-            "contents": [{"role": "user", "parts": [{"text": req.prompt}]}],
+            "contents": [encode_user_turn(spec.wire, req.prompt, req.images)],
             "generationConfig": {"maxOutputTokens": req.max_tokens},
         }),
         // Converse is model-agnostic: one document works for Anthropic,
         // Amazon, Meta and Mistral on Bedrock. The decoder already reads
         // `contentBlockDelta` / `metadata` from this operation.
         Wire::Bedrock => json!({
-            "messages": [{"role": "user", "content": [{"text": req.prompt}]}],
+            "messages": [encode_user_turn(spec.wire, req.prompt, req.images)],
             "inferenceConfig": {"maxTokens": req.max_tokens},
         }),
         Wire::Ollama => json!({
             "model": req.model,
-            "messages": [{"role": "user", "content": req.prompt}],
+            "messages": [encode_user_turn(spec.wire, req.prompt, req.images)],
             "stream": true,
             "options": {"num_predict": req.max_tokens},
         }),
@@ -93,7 +196,19 @@ fn apply_messages(body: &mut serde_json::Value, wire: Wire, req: &CompletionRequ
     if req.messages.is_empty() {
         return;
     }
-    let turns = req.messages.iter().map(|message| {
+    let last_user_idx = req
+        .messages
+        .iter()
+        .rposition(|m| m.role == crate::workload::MessageRole::User);
+    let turns = req.messages.iter().enumerate().map(|(idx, message)| {
+        if message.role == crate::workload::MessageRole::User {
+            let turn_images = if Some(idx) == last_user_idx {
+                req.images
+            } else {
+                &[]
+            };
+            return encode_user_turn(wire, &message.content, turn_images);
+        }
         let role = message.role.as_str();
         match wire {
             Wire::Gemini | Wire::Vertex => {
@@ -104,12 +219,7 @@ fn apply_messages(body: &mut serde_json::Value, wire: Wire, req: &CompletionRequ
                 json!({"role": role, "content": [{"text": message.content}]})
             }
             Wire::OpenAiResponses => {
-                let part = if role == "assistant" {
-                    "output_text"
-                } else {
-                    "input_text"
-                };
-                json!({"role": role, "content": [{"type": part, "text": message.content}]})
+                json!({"role": role, "content": [{"type": "output_text", "text": message.content}]})
             }
             Wire::OpenAiCompat | Wire::Anthropic | Wire::Cohere | Wire::Ollama | Wire::Mock => {
                 json!({"role": role, "content": message.content})
@@ -528,12 +638,13 @@ fn apply_bedrock_prompt_cache(body: &mut Value, model: &str, cache: PromptCache)
         if let Some(messages) = body.get_mut("messages").and_then(Value::as_array_mut) {
             for msg in messages.iter_mut().rev() {
                 if let Some(content) = msg.get_mut("content").and_then(Value::as_array_mut) {
-                    let has_non_blank_text = content.iter().any(|b| {
-                        b.get("text")
-                            .and_then(Value::as_str)
-                            .is_some_and(|t| !t.trim().is_empty())
+                    let has_cacheable_block = content.iter().any(|b| {
+                        b.get("image").is_some()
+                            || b.get("text")
+                                .and_then(Value::as_str)
+                                .is_some_and(|t| !t.trim().is_empty())
                     });
-                    if has_non_blank_text {
+                    if has_cacheable_block {
                         content.push(cp);
                         break;
                     }
@@ -571,6 +682,10 @@ fn openai_prompt_cache_key(body: &Value, req: &CompletionRequest<'_>) -> String 
         push_cache_field(&mut preimage, "prefix", &first.content);
     } else {
         push_cache_field(&mut preimage, "prefix", req.prompt);
+    }
+    for img in req.images {
+        push_cache_field(&mut preimage, "image_mime", img.media_type().as_mime());
+        push_cache_field(&mut preimage, "image_sha256", img.sha256());
     }
     let digest = crate::provider::sha256_hex(preimage.as_bytes());
     let short = digest.get(..32).unwrap_or(&digest);
@@ -616,6 +731,7 @@ mod tests {
             tool_task: None,
             sampling,
             messages: &[],
+            images: &[],
             tool: None,
             tool_definitions: &[],
         }
@@ -1799,6 +1915,209 @@ mod tests {
                 .as_array()
                 .map(Vec::len),
             Some(2)
+        );
+    }
+
+    fn sample_png_and_jpeg() -> (ImageAttachment, ImageAttachment) {
+        let png = ImageAttachment::from_bytes(&[
+            0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A, 0x00, 0x00, 0x00, 0x0D, b'I', b'H',
+            b'D', b'R', 0x00, 0x00, 0x00, 0x02, 0x00, 0x00, 0x00, 0x02, 0x08, 0x02, 0x00, 0x00,
+            0x00,
+        ])
+        .expect("png");
+        let jpeg =
+            ImageAttachment::from_bytes(&[0xFF, 0xD8, 0xFF, 0xE0, 0x00, 0x10, b'J', b'F', b'I'])
+                .expect("jpeg");
+        (png, jpeg)
+    }
+
+    #[test]
+    fn multimodal_user_turn_encodes_all_nine_wires_single_and_multi_turn() {
+        use crate::workload::{MessageRole, WorkloadMessage};
+
+        let (png, jpeg) = sample_png_and_jpeg();
+        let imgs = [png.clone(), jpeg.clone()];
+        let mut r = req("m", Sampling::default());
+        r.prompt = "Compare both charts.";
+        r.images = &imgs;
+
+        // 1. OpenAiCompat & Cohere: content array [image_url..., text]
+        for spec in [ProviderSpec::openai(), ProviderSpec::cohere()] {
+            let b = build_body(&spec, &r);
+            let content = b["messages"][0]["content"].as_array().expect("array");
+            assert_eq!(content.len(), 3);
+            assert_eq!(content[0]["type"], "image_url");
+            assert_eq!(content[0]["image_url"]["url"], png.to_data_uri());
+            assert_eq!(content[1]["type"], "image_url");
+            assert_eq!(content[1]["image_url"]["url"], jpeg.to_data_uri());
+            assert_eq!(
+                content[2],
+                json!({"type": "text", "text": "Compare both charts."})
+            );
+        }
+
+        // 2. OpenAiResponses: input[0].content [input_image (plain string image_url), input_text]
+        let resp = build_body(&ProviderSpec::openai_responses(), &r);
+        let rc = resp["input"][0]["content"].as_array().expect("array");
+        assert_eq!(rc.len(), 3);
+        assert_eq!(
+            rc[0],
+            json!({"type": "input_image", "image_url": png.to_data_uri()})
+        );
+        assert!(
+            rc[0]["image_url"].is_string(),
+            "Responses wire requires plain string image_url"
+        );
+        assert_eq!(
+            rc[1],
+            json!({"type": "input_image", "image_url": jpeg.to_data_uri()})
+        );
+        assert_eq!(
+            rc[2],
+            json!({"type": "input_text", "text": "Compare both charts."})
+        );
+
+        // 3. Anthropic: content [image base64 source..., text]
+        let anth = build_body(&ProviderSpec::anthropic(), &r);
+        let ac = anth["messages"][0]["content"].as_array().expect("array");
+        assert_eq!(ac.len(), 3);
+        assert_eq!(
+            ac[0],
+            json!({
+                "type": "image",
+                "source": {"type": "base64", "media_type": "image/png", "data": png.base64()},
+            })
+        );
+        assert_eq!(
+            ac[1],
+            json!({
+                "type": "image",
+                "source": {"type": "base64", "media_type": "image/jpeg", "data": jpeg.base64()},
+            })
+        );
+        assert_eq!(
+            ac[2],
+            json!({"type": "text", "text": "Compare both charts."})
+        );
+
+        // 4 & 5. Gemini & Vertex: contents[0].parts [inlineData..., text]
+        for spec in [ProviderSpec::gemini(), ProviderSpec::vertex()] {
+            let gem = build_body(&spec, &r);
+            let parts = gem["contents"][0]["parts"].as_array().expect("parts");
+            assert_eq!(parts.len(), 3);
+            assert_eq!(
+                parts[0],
+                json!({"inlineData": {"mimeType": "image/png", "data": png.base64()}})
+            );
+            assert_eq!(
+                parts[1],
+                json!({"inlineData": {"mimeType": "image/jpeg", "data": jpeg.base64()}})
+            );
+            assert_eq!(parts[2], json!({"text": "Compare both charts."}));
+        }
+
+        // 6. Bedrock Converse: messages[0].content [image format/source.bytes..., text]
+        let br = build_body(&ProviderSpec::bedrock(), &r);
+        let bc = br["messages"][0]["content"].as_array().expect("content");
+        assert_eq!(bc.len(), 3);
+        assert_eq!(
+            bc[0],
+            json!({"image": {"format": "png", "source": {"bytes": png.base64()}}})
+        );
+        assert_eq!(
+            bc[1],
+            json!({"image": {"format": "jpeg", "source": {"bytes": jpeg.base64()}}})
+        );
+        assert_eq!(bc[2], json!({"text": "Compare both charts."}));
+
+        // 7. Ollama native: raw base64 strings (NO data: prefix) in messages[0].images
+        let ol = build_body(&ProviderSpec::ollama_native(), &r);
+        assert_eq!(ol["messages"][0]["content"], "Compare both charts.");
+        assert_eq!(
+            ol["messages"][0]["images"],
+            json!([png.base64(), jpeg.base64()])
+        );
+        assert!(!ol["messages"][0]["images"][0]
+            .as_str()
+            .expect("raw base64 string")
+            .starts_with("data:"));
+
+        // 8. Mock: null body
+        assert_eq!(build_body(&ProviderSpec::mock(), &r), json!(null));
+
+        // Multi-turn messages: images attach ONLY to the final User turn
+        let history = [
+            WorkloadMessage {
+                role: MessageRole::User,
+                content: "First turn".into(),
+            },
+            WorkloadMessage {
+                role: MessageRole::Assistant,
+                content: "Send the screenshot.".into(),
+            },
+            WorkloadMessage {
+                role: MessageRole::User,
+                content: "Here it is.".into(),
+            },
+        ];
+        r.messages = &history;
+        let oa_multi = build_body(&ProviderSpec::openai(), &r);
+        assert_eq!(oa_multi["messages"][0]["content"], "First turn");
+        assert_eq!(oa_multi["messages"][1]["content"], "Send the screenshot.");
+        assert!(oa_multi["messages"][2]["content"].is_array());
+        assert_eq!(oa_multi["messages"][2]["content"][0]["type"], "image_url");
+        assert_eq!(oa_multi["messages"][2]["content"][2]["text"], "Here it is.");
+
+        let ol_multi = build_body(&ProviderSpec::ollama_native(), &r);
+        assert!(ol_multi["messages"][0].get("images").is_none());
+        assert!(ol_multi["messages"][1].get("images").is_none());
+        assert_eq!(
+            ol_multi["messages"][2]["images"].as_array().map(Vec::len),
+            Some(2)
+        );
+    }
+
+    #[test]
+    fn multimodal_prompt_caching_handles_images_across_openai_anthropic_and_bedrock() {
+        let (png, jpeg) = sample_png_and_jpeg();
+        let sampling_5m = Sampling {
+            prompt_cache: Some(PromptCache::Ephemeral5m),
+            ..Sampling::default()
+        };
+
+        let mut r_png = req("gpt-4o-mini", sampling_5m.clone());
+        r_png.images = std::slice::from_ref(&png);
+        let mut r_jpeg = req("gpt-4o-mini", sampling_5m.clone());
+        r_jpeg.images = std::slice::from_ref(&jpeg);
+
+        let k_png = build_body(&ProviderSpec::openai(), &r_png)["prompt_cache_key"]
+            .as_str()
+            .expect("key")
+            .to_string();
+        let k_jpeg = build_body(&ProviderSpec::openai(), &r_jpeg)["prompt_cache_key"]
+            .as_str()
+            .expect("key")
+            .to_string();
+        assert_ne!(
+            k_png, k_jpeg,
+            "different attached images must produce distinct OpenAI prompt_cache_keys"
+        );
+
+        // Anthropic fallback places cache_control on trailing text block of [image, text]
+        let anth = build_body(&ProviderSpec::anthropic(), &r_png);
+        assert!(anth["messages"][0]["content"][0]
+            .get("cache_control")
+            .is_none());
+        assert_eq!(
+            anth["messages"][0]["content"][1]["cache_control"],
+            json!({"type": "ephemeral"})
+        );
+
+        // Bedrock fallback appends cachePoint after [image, text]
+        let br = build_body(&ProviderSpec::bedrock(), &r_png);
+        assert_eq!(
+            br["messages"][0]["content"][2],
+            json!({"cachePoint": {"type": "default"}})
         );
     }
 }

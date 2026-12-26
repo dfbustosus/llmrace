@@ -6,8 +6,8 @@
 
 use crate::error::{Error, Result};
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeSet;
-use std::path::Path;
+use std::collections::{BTreeSet, HashMap};
+use std::path::{Path, PathBuf};
 
 /// Maximum UTF-8 byte length of a grading rubric (8 KiB).
 pub const MAX_RUBRIC_BYTES: usize = 8_192;
@@ -91,6 +91,10 @@ pub struct WorkloadPrompt {
     /// on the wire, and it must end with a user turn.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub messages: Vec<WorkloadMessage>,
+    /// Optional multimodal image attachments sent alongside the user prompt
+    /// (or on the final user turn when [`Self::messages`] is non-empty).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub images: Vec<crate::image::ImageAttachment>,
     /// Optional expected answer. Absent means this prompt has no text check.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub expect: Option<String>,
@@ -129,6 +133,7 @@ impl WorkloadPrompt {
             prompt: prompt.into(),
             system: None,
             messages: Vec::new(),
+            images: Vec::new(),
             expect: None,
             expect_match: ExpectMatch::Exact,
             tool: None,
@@ -137,6 +142,48 @@ impl WorkloadPrompt {
             rubric: None,
         }
     }
+
+    /// Appends one multimodal image attachment to this prompt.
+    #[must_use]
+    pub fn with_image(mut self, image: crate::image::ImageAttachment) -> Self {
+        self.images.push(image);
+        self
+    }
+
+    /// Appends multiple multimodal image attachments to this prompt.
+    #[must_use]
+    pub fn with_images(
+        mut self,
+        images: impl IntoIterator<Item = crate::image::ImageAttachment>,
+    ) -> Self {
+        self.images.extend(images);
+        self
+    }
+}
+
+#[derive(Deserialize)]
+struct RawLine {
+    id: String,
+    #[serde(default)]
+    prompt: String,
+    #[serde(default)]
+    system: Option<String>,
+    #[serde(default)]
+    messages: Vec<WorkloadMessage>,
+    #[serde(default)]
+    images: Vec<String>,
+    #[serde(default)]
+    expect: Option<String>,
+    #[serde(default, rename = "match")]
+    expect_match: ExpectMatch,
+    #[serde(default)]
+    tool: Option<crate::tools::ToolDefinition>,
+    #[serde(default)]
+    tools: Vec<crate::tools::ToolDefinition>,
+    #[serde(default)]
+    expect_tool: Option<String>,
+    #[serde(default)]
+    rubric: Option<String>,
 }
 
 fn validate_tool_name(name: &str, line_no: usize, label: &str) -> Result<()> {
@@ -169,20 +216,124 @@ fn validate_tool_description(description: &str, line_no: usize) -> Result<()> {
     Ok(())
 }
 
-/// Parses a JSONL workload. Blank lines are skipped. Ids must be unique
-/// and both `id` and `prompt` must be non-empty.
+/// Parses a JSONL workload purely in memory (zero filesystem I/O).
+///
+/// Blank lines are skipped. Ids must be unique and both `id` and `prompt`
+/// (or `messages`) must be non-empty. Inline `data:image/...;base64,...`
+/// entries in `"images"` are accepted; relative file paths require
+/// [`load`] from disk.
 pub fn parse(text: &str) -> Result<Vec<WorkloadPrompt>> {
+    parse_with_base_dir(text, None)
+}
+
+fn parse_with_base_dir(text: &str, base_dir: Option<&Path>) -> Result<Vec<WorkloadPrompt>> {
     let mut prompts = Vec::new();
     let mut seen = BTreeSet::new();
     let mut workload_patterns: usize = 0;
+    let mut canonical_root: Option<PathBuf> = None;
+    let mut file_cache: HashMap<PathBuf, crate::image::ImageAttachment> = HashMap::new();
+    let mut sha_cache: HashMap<String, crate::image::ImageAttachment> = HashMap::new();
+    let mut unique_image_bytes: usize = 0;
+
     for (line_no, line) in text.lines().enumerate() {
         let line = line.trim();
         if line.is_empty() {
             continue;
         }
         let ln = line_no + 1;
-        let item: WorkloadPrompt = serde_json::from_str(line)
+        let raw: RawLine = serde_json::from_str(line)
             .map_err(|e| Error::Config(format!("workload line {ln}: {e}")))?;
+        if raw.images.len() > crate::image::MAX_IMAGES_PER_PROMPT {
+            return Err(Error::Config(format!(
+                "workload line {ln}: prompt attaches {} images (maximum {})",
+                raw.images.len(),
+                crate::image::MAX_IMAGES_PER_PROMPT
+            )));
+        }
+        let mut resolved_images = Vec::with_capacity(raw.images.len());
+        for raw_img in &raw.images {
+            if crate::image::starts_with_data_scheme(raw_img) {
+                let parsed = crate::image::ImageAttachment::from_data_uri(raw_img)
+                    .map_err(|e| Error::Config(format!("workload line {ln}: {e}")))?;
+                let img = if let Some(existing) = sha_cache.get(parsed.sha256()) {
+                    existing.clone()
+                } else {
+                    unique_image_bytes = unique_image_bytes.saturating_add(parsed.byte_len());
+                    if unique_image_bytes > crate::image::MAX_WORKLOAD_IMAGE_BYTES {
+                        return Err(Error::Config(format!(
+                            "workload line {ln}: workload exceeds {} cumulative unique image bytes",
+                            crate::util::format_byte_limit(
+                                crate::image::MAX_WORKLOAD_IMAGE_BYTES as u64
+                            )
+                        )));
+                    }
+                    sha_cache.insert(parsed.sha256().to_string(), parsed.clone());
+                    parsed
+                };
+                resolved_images.push(img);
+            } else {
+                let Some(dir) = base_dir else {
+                    return Err(Error::Config(format!(
+                        "workload line {ln}: relative image file paths require loading a workload file from disk; use a 'data:image/<png|jpeg|webp|gif>;base64,...' URI for in-memory or MCP workloads"
+                    )));
+                };
+                if canonical_root.is_none() {
+                    let root = std::fs::canonicalize(dir).map_err(|e| {
+                        Error::Config(format!(
+                            "workload line {ln}: resolving workload directory: {e}"
+                        ))
+                    })?;
+                    canonical_root = Some(root);
+                }
+                let Some(root) = canonical_root.as_deref() else {
+                    return Err(Error::Config(format!(
+                        "workload line {ln}: missing canonical workload directory"
+                    )));
+                };
+                let target = crate::image::resolve_workload_image_path(raw_img, root)
+                    .map_err(|e| Error::Config(format!("workload line {ln}: {e}")))?;
+                let img = if let Some(cached) = file_cache.get(&target) {
+                    cached.clone()
+                } else {
+                    let loaded = crate::image::load_canonical_workload_image(&target, raw_img)
+                        .map_err(|e| Error::Config(format!("workload line {ln}: {e}")))?;
+                    let deduped = if let Some(existing) = sha_cache.get(loaded.sha256()) {
+                        existing.clone()
+                    } else {
+                        unique_image_bytes = unique_image_bytes.saturating_add(loaded.byte_len());
+                        if unique_image_bytes > crate::image::MAX_WORKLOAD_IMAGE_BYTES {
+                            return Err(Error::Config(format!(
+                                "workload line {ln}: workload exceeds {} cumulative unique image bytes",
+                                crate::util::format_byte_limit(
+                                    crate::image::MAX_WORKLOAD_IMAGE_BYTES as u64
+                                )
+                            )));
+                        }
+                        sha_cache.insert(loaded.sha256().to_string(), loaded.clone());
+                        loaded
+                    };
+                    file_cache.insert(target, deduped.clone());
+                    deduped
+                };
+                resolved_images.push(img);
+            }
+        }
+        crate::image::validate_prompt_images(&resolved_images)
+            .map_err(|e| Error::Config(format!("workload line {ln}: {e}")))?;
+
+        let item = WorkloadPrompt {
+            id: raw.id,
+            prompt: raw.prompt,
+            system: raw.system,
+            messages: raw.messages,
+            images: resolved_images,
+            expect: raw.expect,
+            expect_match: raw.expect_match,
+            tool: raw.tool,
+            tools: raw.tools,
+            expect_tool: raw.expect_tool,
+            rubric: raw.rubric,
+        };
         if item.id.trim().is_empty() {
             return Err(Error::Config(format!("workload line {ln}: id is empty")));
         }
@@ -360,7 +511,8 @@ pub fn parse(text: &str) -> Result<Vec<WorkloadPrompt>> {
     Ok(prompts)
 }
 
-/// Loads a JSONL workload from disk.
+/// Loads a JSONL workload from disk, resolving any relative `"images"` file
+/// paths within the workload file's parent directory.
 pub fn load(path: &Path) -> Result<Vec<WorkloadPrompt>> {
     let text = crate::util::read_regular_file_bounded(path, 10 * 1024 * 1024, "workload").map_err(
         |e| match e {
@@ -368,7 +520,11 @@ pub fn load(path: &Path) -> Result<Vec<WorkloadPrompt>> {
             other => other,
         },
     )?;
-    parse(&text).map_err(|e| match e {
+    let base_dir = match path.parent() {
+        Some(parent) if !parent.as_os_str().is_empty() => parent,
+        _ => Path::new("."),
+    };
+    parse_with_base_dir(&text, Some(base_dir)).map_err(|e| match e {
         Error::Config(msg) => Error::Config(format!("{} ({})", msg, path.display())),
         other => other,
     })

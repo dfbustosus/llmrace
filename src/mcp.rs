@@ -432,6 +432,15 @@ fn shared_race_properties() -> serde_json::Map<String, Value> {
     );
     props.insert("prompt".into(), json!({"type": "string"}));
     props.insert(
+        "images".into(),
+        json!({
+            "type": "array",
+            "items": {"type": "string"},
+            "maxItems": llmrace::image::MAX_IMAGES_PER_PROMPT,
+            "description": "Inline base64 data URIs (data:image/<png|jpeg|webp|gif>;base64,...; max 8 images, 5 MiB each, 20 MiB total within the 1 MiB MCP JSON-RPC request-line budget; mutually exclusive with workload and preset; file paths are not allowed)"
+        }),
+    );
+    props.insert(
         "workload".into(),
         json!({"type": "string", "description": "Path to a JSONL workload file (mutually exclusive with preset)"}),
     );
@@ -857,6 +866,42 @@ fn opt_object(args: &Value, key: &str) -> Result<Option<Value>, String> {
     Ok(Some(value.clone()))
 }
 
+fn opt_images(args: &Value) -> Result<Vec<llmrace::image::ImageAttachment>, String> {
+    let Some(value) = args.get("images") else {
+        return Ok(Vec::new());
+    };
+    let Some(arr) = value.as_array() else {
+        return Err("'images' must be an array of base64 data URI strings".into());
+    };
+    if arr.len() > llmrace::image::MAX_IMAGES_PER_PROMPT {
+        return Err(format!(
+            "'images' exceeds maximum of {} entries",
+            llmrace::image::MAX_IMAGES_PER_PROMPT
+        ));
+    }
+    let mut out = Vec::with_capacity(arr.len());
+    for (idx, item) in arr.iter().enumerate() {
+        let Some(uri) = item.as_str() else {
+            return Err(format!(
+                "'images[{idx}]' must be a 'data:image/<png|jpeg|webp|gif>;base64,...' string"
+            ));
+        };
+        if !uri
+            .get(..5)
+            .is_some_and(|prefix| prefix.eq_ignore_ascii_case("data:"))
+        {
+            return Err(format!(
+                "'images[{idx}]' must be an inline 'data:image/<png|jpeg|webp|gif>;base64,...' URI (filesystem paths and remote URLs are not permitted over MCP)"
+            ));
+        }
+        let parsed = llmrace::image::ImageAttachment::from_data_uri(uri)
+            .map_err(|e| format!("'images[{idx}]': {e}"))?;
+        out.push(parsed);
+    }
+    llmrace::image::validate_prompt_images(&out).map_err(|e| e.to_string())?;
+    Ok(out)
+}
+
 async fn read_regular_file_bounded(path: &str, label: &'static str) -> Result<String, String> {
     read_regular_file_with_limit(path, label, MAX_FILE_BYTES).await
 }
@@ -940,10 +985,14 @@ async fn build_race_with_pricing(args: &Value, pricing: &McpPricing) -> Result<R
     let specs = resolve_providers(args)?;
     let providers_len = specs.len();
     let prompt = opt_str(args, "prompt")?;
+    let images = opt_images(args)?;
     let workload_path = opt_str(args, "workload")?;
     let preset_name = opt_str(args, "preset")?;
     if workload_path.is_some() && preset_name.is_some() {
         return Err("'preset' and 'workload' are mutually exclusive".into());
+    }
+    if !images.is_empty() && (workload_path.is_some() || preset_name.is_some()) {
+        return Err("'images' cannot be combined with 'workload' or 'preset'".into());
     }
     let runs = opt_usize_in_range(args, "runs", 1, 1000)?;
     let warmup = opt_usize_in_range(args, "warmup", 0, 100)?;
@@ -1028,6 +1077,9 @@ async fn build_race_with_pricing(args: &Value, pricing: &McpPricing) -> Result<R
     }
     if let Some(prompt) = prompt {
         race = race.prompt(prompt);
+    }
+    if !images.is_empty() {
+        race = race.images(images);
     }
     let mut workload_has_rubric = false;
     if let Some(path) = workload_path {
@@ -2398,5 +2450,102 @@ mod tests {
                 .expect_err("ConfigError must fail closed");
         assert!(err.contains("llmrace --doctor"), "{err}");
         assert!(!err.contains('/'), "must not leak filesystem paths: {err}");
+    }
+
+    #[tokio::test]
+    async fn mcp_images_accept_data_uris_and_strictly_reject_filesystem_paths() {
+        let png = llmrace::image::ImageAttachment::from_bytes(&[
+            0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A, 0x00, 0x00, 0x00, 0x0D, b'I', b'H',
+            b'D', b'R', 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01, 0x08, 0x02, 0x00, 0x00,
+            0x00,
+        ])
+        .unwrap();
+        let data_uri = png.to_data_uri();
+        let b64_sentinel = png.base64().to_string();
+
+        let text_race = build_race(&json!({
+            "providers": ["mock"],
+            "prompt": "Describe this image.",
+            "runs": 1,
+            "warmup": 0
+        }))
+        .await
+        .unwrap();
+        let text_out = text_race.run().await.unwrap();
+
+        let img_race = build_race(&json!({
+            "providers": ["mock"],
+            "prompt": "Describe this image.",
+            "images": [data_uri.clone()],
+            "runs": 1,
+            "warmup": 0
+        }))
+        .await
+        .unwrap();
+        let img_out = img_race.run().await.unwrap();
+
+        assert_ne!(text_out.request_sha256, img_out.request_sha256);
+        assert!(!img_out.json().contains(&b64_sentinel));
+        assert!(!img_out.markdown().contains(&b64_sentinel));
+
+        // Reject file paths, remote URLs, and secret sentinels without echoing them!
+        let sentinel_path = "/etc/llmrace-sentinel-host-path.png";
+        let path_err = build_race(&json!({
+            "providers": ["mock"],
+            "images": [sentinel_path]
+        }))
+        .await
+        .err()
+        .unwrap();
+        assert!(
+            path_err.contains("filesystem paths and remote URLs are not permitted over MCP"),
+            "{path_err}"
+        );
+        assert!(
+            !path_err.contains(sentinel_path),
+            "must not echo rejected input: {path_err}"
+        );
+
+        // Reject images + preset / workload
+        assert!(build_race(&json!({
+            "providers": ["mock"],
+            "images": [data_uri.clone()],
+            "preset": "coding"
+        }))
+        .await
+        .is_err());
+
+        // Reject > 8 images
+        let nine: Vec<String> = (0..9).map(|_| data_uri.clone()).collect();
+        assert!(build_race(&json!({
+            "providers": ["mock"],
+            "images": nine
+        }))
+        .await
+        .is_err());
+
+        // Reject workload JSONL on disk that tries to use relative image file paths over MCP
+        let dir = std::env::temp_dir().join(format!("llmrace-mcp-vision-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("local.png"), [0xFF, 0xD8, 0xFF, 0xE0]).unwrap();
+        let wl_file = dir.join("wl.jsonl");
+        std::fs::write(
+            &wl_file,
+            r#"{"id":"p1","prompt":"Describe","images":["local.png"]}"#,
+        )
+        .unwrap();
+        let wl_err = build_race(&json!({
+            "providers": ["mock"],
+            "workload": wl_file.to_str().unwrap()
+        }))
+        .await
+        .err()
+        .unwrap();
+        assert!(
+            wl_err.contains("relative image file paths require loading a workload file from disk"),
+            "{wl_err}"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

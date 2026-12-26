@@ -776,6 +776,7 @@ pub(crate) async fn run_suite(
     base_cli.rubric = None;
     base_cli.preset = None;
     base_cli.context_tokens = None;
+    base_cli.images.clear();
     base_cli.pr_comment = None;
     base_cli.slo.clear();
     base_cli.profile_slo = None;
@@ -886,6 +887,7 @@ pub(crate) async fn run_suite(
         cfg.prompt = prompt_label;
         cfg.bench.prompt = prompt;
         cfg.bench.workload = workload;
+        cfg.bench.images = Vec::new();
         cfg.bench.runs = entry.runs.max(1);
         cfg.bench.warmup = entry.warmup;
         cfg.bench.concurrency = entry.concurrency.max(1);

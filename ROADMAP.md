@@ -15,13 +15,14 @@
 - [x] **Built-in Benchmark Packs (`--preset`)** — versioned `coding`, `reasoning`, `tool-use`, `json-strict`, and `rag-cache` suites plus `--context-tokens` prefill sweeps.
 - [x] **Automated Weekly Pricing Freshness Audit & `--price-file` Overrides (#155)** — custom TOML/JSON `--price-file` and `llmrace.toml` `[pricing]` scoped via `PriceBook` across CLI, `--suite`, `--watch`, `--ui`, `--mcp`, and `--recommend`, plus weekly OpenRouter catalog drift auditing.
 - [x] **Multi-Channel Distribution** — Homebrew, PyPI (`uvx llmrace` + typed Python SDK), crates.io, `cargo-binstall`, multi-arch Docker GHCR (including 3 MB scratch image), Nix flake, and SHA-256 shell/PowerShell installers.
+- [x] **Native Multimodal Vision Benchmarking (#156)** — magic-byte verified PNG/JPEG/WebP/GIF attachments across CLI (`--image`), JSONL workloads (`"images"`), Rust `Race` API (`llmrace::image`), Python SDK (`images=[...]`), MCP (`data:` URIs), and all 9 streaming wires with deterministic `request_sha256` identity and zero base64 report leakage.
 
 ---
 
 ## Active Milestones
 
 - [ ] **npm `@dfbustosus/llmrace` Automated Release** — enable 2FA-bypass publish token so `npx @dfbustosus/llmrace` publishes on every tag.
-- [ ] **Multimodal Vision Inputs & Optional OTLP Export (#156)** — image/document token accounting and OpenTelemetry metric push.
+- [ ] **Optional OTLP Metric Export (#156)** — OpenTelemetry metric push alongside Prometheus Pushgateway.
 - [ ] **Amazon Bedrock & Google Vertex AI GA Graduation (#126, #127)** — live cross-region verification for SigV4 EventStream and GCP OAuth2 streaming.
 - [ ] **Core Module Decomposition (#158)** — split large reporting/CLI modules to keep contributor onboarding fast.
 

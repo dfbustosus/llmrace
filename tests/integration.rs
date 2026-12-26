@@ -481,6 +481,7 @@ async fn mock_stream_emits_tokens_and_usage() {
         tool_task: None,
         sampling: llmrace::provider::Sampling::default(),
         messages: &[],
+        images: &[],
         tool: None,
         tool_definitions: &[],
     };
