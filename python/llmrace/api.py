@@ -153,6 +153,7 @@ def _build_race_args(
     *,
     out_md: str,
     prompt: str | None = None,
+    images: Sequence[str | os.PathLike[str]] | None = None,
     workload: str | os.PathLike[str] | None = None,
     preset: str | None = None,
     runs: int | None = None,
@@ -183,6 +184,15 @@ def _build_race_args(
     args = [*providers, "--no-tui", "--json", "--out", out_md]
     if prompt is not None:
         args.extend(["--prompt", prompt])
+    if images is not None:
+        if isinstance(images, (str, bytes, os.PathLike)):
+            raise TypeError(
+                "images must be a sequence of file paths or data: URIs, not a single string or path"
+            )
+        for img in images:
+            if isinstance(img, bytes):
+                raise TypeError("each image entry must be a str or os.PathLike, not bytes")
+            args.extend(["--image", os.fspath(img)])
     if workload is not None:
         args.extend(["--workload", os.fspath(workload)])
     if preset is not None:
@@ -238,6 +248,7 @@ def race(
     providers: Sequence[str],
     *,
     prompt: str | None = None,
+    images: Sequence[str | os.PathLike[str]] | None = None,
     workload: str | os.PathLike[str] | None = None,
     preset: str | None = None,
     runs: int | None = None,
@@ -280,6 +291,7 @@ def race(
             providers,
             out_md=out_md,
             prompt=prompt,
+            images=images,
             workload=workload,
             preset=preset,
             runs=runs,
@@ -361,6 +373,7 @@ def gate(
     baseline: str | os.PathLike[str] | None = None,
     slo: str | Mapping[str, float] | None = None,
     prompt: str | None = None,
+    images: Sequence[str | os.PathLike[str]] | None = None,
     workload: str | os.PathLike[str] | None = None,
     preset: str | None = None,
     runs: int | None = None,
@@ -383,6 +396,7 @@ def gate(
     return race(
         providers,
         prompt=prompt,
+        images=images,
         workload=workload,
         preset=preset,
         runs=runs,
