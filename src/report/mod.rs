@@ -13,7 +13,9 @@ pub use html::{
     html_report, html_report_grouped, html_report_with_options, html_report_with_sampling,
     HtmlReportOptions,
 };
-pub use identity::{experiment_manifest, experiment_sha256, request_sha256, SentPrompts};
+pub use identity::{
+    experiment_manifest, experiment_sha256, request_sha256, request_sha256_with_images, SentPrompts,
+};
 pub use json::{
     insert_experiment_json, insert_regression_json, insert_sampling_json, json_report,
     json_report_cited, json_report_with_region, render_json_report, sampling_json,
