@@ -454,7 +454,16 @@ fn workload_file_paths_deduplicate_match_data_uri_hash_and_block_escapes() {
     );
 
     // Traversal, absolute path, scheme, UNC, and symlink escapes must all fail!
-    let mut bad_cases: Vec<String> = vec![
+    #[cfg(unix)]
+    let extra_cases: Vec<String> = {
+        let escape_link = wl_dir.join("escape-link.png");
+        std::os::unix::fs::symlink(&outside_path, &escape_link).unwrap();
+        vec!["escape-link.png".into()]
+    };
+    #[cfg(not(unix))]
+    let extra_cases: Vec<String> = Vec::new();
+
+    let bad_cases: Vec<String> = vec![
         "../outside/outside.png".into(),
         "assets/../../outside/outside.png".into(),
         "..\\outside\\outside.png".into(),
@@ -464,14 +473,8 @@ fn workload_file_paths_deduplicate_match_data_uri_hash_and_block_escapes() {
         "\\\\smb-host\\share\\ui.png".into(),
         "//smb-host/share/ui.png".into(),
     ];
-    #[cfg(unix)]
-    {
-        let escape_link = wl_dir.join("escape-link.png");
-        std::os::unix::fs::symlink(&outside_path, &escape_link).unwrap();
-        bad_cases.push("escape-link.png".into());
-    }
 
-    for bad in bad_cases {
+    for bad in bad_cases.into_iter().chain(extra_cases) {
         let bad_wl_path = wl_dir.join("bad.jsonl");
         let line = json!({"id": "bad", "prompt": "check", "images": [bad]}).to_string();
         std::fs::write(&bad_wl_path, line).unwrap();
@@ -873,10 +876,15 @@ fn mcp_stdio_accepts_data_uri_images_matches_cli_hash_and_blocks_host_paths() {
 
 #[test]
 fn python_sdk_validates_images_sequence_type_and_executes_vision_race() {
-    // Only run if python3 is available on PATH (always true in CI & dev)
-    if Command::new("python3").arg("--version").output().is_err() {
+    // Locate a working Python 3 interpreter (avoiding Windows Store exit-9009 stub).
+    let Some(python_cmd) = ["python3", "python"].into_iter().find(|cmd| {
+        Command::new(cmd)
+            .arg("--version")
+            .output()
+            .is_ok_and(|o| o.status.success())
+    }) else {
         return;
-    }
+    };
     let dir = temp_dir("python-sdk");
     let png_bytes = decode_png_fixture_bytes(RED_4X4_PNG_URI);
     let png_att = ImageAttachment::from_bytes(&png_bytes).unwrap();
@@ -906,7 +914,7 @@ assert r1.ok and r2.ok and g1.ok
 assert r1.request_sha256 == r2.request_sha256 == g1.request_sha256
 "#;
 
-    let out = Command::new("python3")
+    let out = Command::new(python_cmd)
         .arg("-c")
         .arg(script)
         .env("LLMRACE_BIN", bin())
