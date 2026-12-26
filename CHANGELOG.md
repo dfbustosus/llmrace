@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.58.0] - 2026-12-26
+
+Native Multimodal Vision Benchmarking (`--image` + JSONL `images` across CLI, Rust `Race`, Python SDK, MCP stdio, and all 9 streaming `Wire` variants, #156), Fork-to-Leaderboard contributor PR pipeline (`benchmarks/submissions/` + verified `@contributor` badges), Apple Silicon local engine shootout guide (#181), Windows Scoop manifest and `mise` install docs (#179), refreshed built-in pricing verification (#177), and automated zero-secret GitHub OIDC publishing to the Official MCP Registry. Additive minor library additions (`llmrace::image`, `WorkloadPrompt::images`, `BenchConfig::images`, `CompletionRequest::images`, `Race::{image, images}`, `report::request_sha256_with_images`, `util::read_regular_bytes_bounded`); no report schema or `docs/schema.json` change.
+
 ### Added
 
 - **Additive public library API (semver minor notice):**
@@ -15,10 +19,27 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - `workload::WorkloadPrompt::{images, with_image, with_images}`
   - `bench::BenchConfig::images`, `provider::CompletionRequest::images`, `race::Race::{image, images}`
   - `report::request_sha256_with_images`
-- **Native Multimodal Vision Benchmarking (`src/image.rs`, `src/workload.rs`, `src/provider/request/`, `src/bench/`, `src/race.rs`, `src/report/`, `src/main.rs`, `src/mcp.rs`, `python/llmrace/api.py`, `examples/workloads/vision-ui-qa.jsonl`)** (#156):
+- **Native Multimodal Vision Benchmarking (`src/image.rs`, `src/workload.rs`, `src/provider/request/`, `src/bench/`, `src/race.rs`, `src/report/`, `src/main.rs`, `src/mcp.rs`, `python/llmrace/api.py`, `examples/workloads/vision-ui-qa.jsonl`)** (#156, #203):
   - Added repeatable CLI `--image <PATH_OR_DATA_URI>` and per-prompt JSONL workload `"images"` supporting PNG, JPEG, WebP, and GIF (up to 8 images / 5 MiB each / 20 MiB per prompt / 64 MiB unique per workload) with magic-byte + positive-dimension verification, strict canonical RFC 4648 base64 validation, workload-directory containment (`O_NONBLOCK | O_NOFOLLOW` symlink-escape protection), and scheme/UNC rejection
   - Encoded multimodal user turns natively across all 9 `Wire` variants (`OpenAiCompat` & `Cohere` `image_url`, `OpenAiResponses` plain-string `input_image`, `Anthropic` base64 `image` blocks, `Gemini`/`Vertex` `inlineData`, `Bedrock` Converse `image.source.bytes`, `Ollama` raw base64 `images`, and offline `Mock`), stripping images on `WarmupMode::ConnectionProbe` warmups and mixing image digests into OpenAI `prompt_cache_key`
   - Preserved text-only `request_sha256` and `experiment_sha256` byte-for-byte while hashing `(media_type, raw_bytes_sha256)` on vision runs (so file paths and `data:` URIs match identically in `--baseline` CI gates) with zero base64 leakage across reports, `Debug`, errors, or history; wired Python `race()`/`gate()` `images=[...]` and data-URI-only MCP `"images"` on `llmrace_race` / `llmrace_gate`
+- **Fork-to-Leaderboard contributor PR workflow (`scripts/verify_leaderboard_submission.py`, `benchmarks/submissions/`, `docs/site/leaderboard/`, `CONTRIBUTING.md`)** (#202):
+  - Added `--contributor`, `--write-submission`, `--sync-leaderboard`, and `--check-leaderboard` (enforced in CI via `tests/test_leaderboard_submission.py`), verified GitHub `@contributor` badges on leaderboard cards, a Fork & Open PR call-to-action, and a real measured Apple M5 Pro 48GB Ollama coding shootout (`benchmarks/submissions/apple-m5-pro-ollama-coding.json`)
+- **Distribution & local guides (`packaging/scoop/llmrace.json`, `docs/guide/local-apple-silicon.md`, `docs/guide/getting-started.md`, `README.md`)** (#179, #181, #202):
+  - Added a Windows Scoop manifest with `autoupdate` and `mise use -g ubi:dfbustosus/llmrace` installation instructions
+  - Published the [Local Apple Silicon Shootouts](docs/guide/local-apple-silicon.md) guide covering MLX, `llama.cpp`, and Ollama setup, cold-start warmup traps, and `--repeat`
+
+### Changed
+
+- **Built-in pricing & packaging (`src/cost.rs`, `scripts/audit_pricing.py`, `Cargo.toml`)** (#177, #202):
+  - Refreshed `PRICING_AS_OF` to `2026-12-26` after first-party verification and added `FIRST_PARTY_CATALOG_EXEMPTIONS` for `openai/gpt-5-nano` cached input pricing
+  - Excluded `packaging/**` and `benchmarks/**` from crates.io tarballs and updated `tokio` (`1.55.0`), `thiserror` (`2.0.24`), and `libc` (`0.2.192`) (#199, #200, #201)
+
+### Documentation & CI
+
+- **Automated Official MCP Registry publishing & release hardening (`.github/workflows/docker.yml`, `.github/workflows/release.yml`, `.github/workflows/ci.yml`, `.github/workflows/docs.yml`)** (#198, #202, #203):
+  - Added a checksum-pinned `mcp-registry` job in `docker.yml` (`needs: [resolve, merge]`) that publishes `server.json` to the Official MCP Registry via zero-secret GitHub OIDC after each release
+  - Moved npm `continue-on-error: true` to the step level (preventing non-blocking npm 2FA failures from marking commit check-runs red), moved `aarch64-apple-darwin` release builds to `macos-15-intel`, and upgraded `actions/setup-node` to `@v7`
 
 ## [1.57.0] - 2026-12-25
 
@@ -1316,7 +1337,8 @@ First stable release. The surface is frozen: CLI flags are a contract, library c
 
 - Initial release: race OpenAI, Anthropic, Groq, OpenRouter and local Ollama with a live TUI and markdown/JSON reports.
 
-[Unreleased]: https://github.com/dfbustosus/llmrace/compare/v1.57.0...HEAD
+[Unreleased]: https://github.com/dfbustosus/llmrace/compare/v1.58.0...HEAD
+[1.58.0]: https://github.com/dfbustosus/llmrace/compare/v1.57.0...v1.58.0
 [1.57.0]: https://github.com/dfbustosus/llmrace/compare/v1.56.0...v1.57.0
 [1.56.0]: https://github.com/dfbustosus/llmrace/compare/v1.55.0...v1.56.0
 [1.55.0]: https://github.com/dfbustosus/llmrace/compare/v1.54.0...v1.55.0
