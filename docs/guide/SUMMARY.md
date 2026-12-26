@@ -5,6 +5,7 @@
 # User Guide
 
 - [Getting Started & Installation](getting-started.md)
+- [Local Apple Silicon Shootouts (MLX / Ollama / llama.cpp)](local-apple-silicon.md)
 - [Providers, Gateways & Pricing](providers.md)
 - [Workloads, Tool Evals, Judge & Caching](workloads-and-evals.md)
 - [CI Quality Gates, SLOs & Distributed Probes](ci-gates.md)

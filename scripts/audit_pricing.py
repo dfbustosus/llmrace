@@ -59,6 +59,16 @@ HOST_SPECIFIC_PROVIDERS = frozenset(
     }
 )
 
+# Built-in `(key, bucket)` pairs where the direct first-party publisher rate
+# intentionally differs from OpenRouter's routed catalog rate:
+# - `openai/gpt-5-nano` `cache_read`: OpenAI's official cached-input rate is
+#   $0.005/M (90% off $0.05/M), whereas OpenRouter lists $0.010/M.
+FIRST_PARTY_CATALOG_EXEMPTIONS: frozenset[tuple[str, str]] = frozenset(
+    {
+        ("openai/gpt-5-nano", "cache_read"),
+    }
+)
+
 CONTROL_RE = re.compile(
     r"[\x00-\x1f\x7f-\x9f\u061c\u200e\u200f\u2028\u2029\u202a-\u202e\u2066-\u2069\ufeff\ufffe\uffff]"
 )
@@ -436,6 +446,8 @@ def audit_pricing(
             ("input", row.input_usd, cat_in),
             ("output", row.output_usd, cat_out),
         ):
+            if (row.key.lower(), field) in FIRST_PARTY_CATALOG_EXEMPTIONS:
+                continue
             drifted, delta_pct = is_drifted(b_val, c_val, threshold_pct)
             if drifted:
                 drifts.append(
@@ -449,7 +461,11 @@ def audit_pricing(
                     )
                 )
 
-        if row.cache_read_usd is not None and cat_cache is not None:
+        if (
+            row.cache_read_usd is not None
+            and cat_cache is not None
+            and (row.key.lower(), "cache_read") not in FIRST_PARTY_CATALOG_EXEMPTIONS
+        ):
             drifted, delta_pct = is_drifted(row.cache_read_usd, cat_cache, threshold_pct)
             if drifted:
                 drifts.append(

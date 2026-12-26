@@ -76,6 +76,7 @@
         b.title,
         b.hardware_tag,
         b.preset,
+        b.contributor ? `@${b.contributor}` : '',
         ...lanes.map((l) => `${l.provider || ''} ${l.model || ''}`),
       ]
         .join(' ')
@@ -118,6 +119,16 @@
       }
       if (bench.date) {
         meta.appendChild(el('span', 'badge badge-muted', String(bench.date)));
+      }
+      if (
+        typeof bench.contributor === 'string' &&
+        /^[A-Za-z0-9](?:[A-Za-z0-9-]{0,37}[A-Za-z0-9])?$/.test(bench.contributor)
+      ) {
+        const contribLink = el('a', 'badge badge-muted', `@${bench.contributor}`);
+        contribLink.href = `https://github.com/${bench.contributor}`;
+        contribLink.target = '_blank';
+        contribLink.rel = 'noopener noreferrer';
+        meta.appendChild(contribLink);
       }
       left.appendChild(meta);
       head.appendChild(left);

@@ -45,6 +45,8 @@ exclude = [
   "RELEASE.md",
   "deny.toml",
   "scripts/**",
+  "packaging/**",
+  "benchmarks/**",
   "tests/*.py",
   "llmrace-report.*",
 ]

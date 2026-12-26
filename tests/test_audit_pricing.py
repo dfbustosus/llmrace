@@ -78,6 +78,16 @@ class PricingAuditTests(unittest.TestCase):
                         "completion": "0.0000010287",
                     },
                 },
+                # OpenRouter's $0.01/M cached rate on gpt-5-nano is 2x OpenAI's
+                # official $0.005/M first-party cached rate and must be exempted.
+                {
+                    "id": "openai/gpt-5-nano",
+                    "pricing": {
+                        "prompt": "0.00000005",
+                        "completion": "0.0000004",
+                        "input_cache_read": "0.00000001",
+                    },
+                },
                 # Dynamic/invalid rows ignored cleanly without crashing
                 {
                     "id": "openrouter/auto",
@@ -99,7 +109,7 @@ class PricingAuditTests(unittest.TestCase):
             threshold_pct=5.0,
             max_age_days=30,
             min_matches=5,
-            today=dt.date(2026, 11, 25),
+            today=dt.date(2026, 12, 26),
         )
         self.assertEqual(report["status"], "fresh")
         self.assertEqual(report["drifts"], [])

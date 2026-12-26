@@ -13,6 +13,26 @@ Providers live in `src/provider/spec.rs` (registry, endpoints, defaults) — req
 
 That's it — usually under 40 lines.
 
+## Submitting a hardware or cloud benchmark (Fork & PR)
+
+You can publish reproducible Apple Silicon, NVIDIA RTX/H100, AMD Ryzen/ROCm, or cloud API shootouts directly to the [Open LLM Leaderboard](https://dfbustosus.github.io/llmrace/leaderboard/) with permanent `@github_handle` credit:
+
+1. Fork this repository and run a canonical preset race (`-n 5` or more, `--json --out race.md`):
+   ```bash
+   llmrace --local --preset coding -n 8 --warmup 1 --winner --json --out race.md
+   ```
+2. Validate `request_sha256`, strip local paths/prompts, and sync the leaderboard index:
+   ```bash
+   python3 scripts/verify_leaderboard_submission.py \
+     --json-file race.json \
+     --hardware-tag "Your CPU/GPU · RAM" \
+     --category local \
+     --contributor YOUR_GITHUB_HANDLE \
+     --write-submission benchmarks/submissions/your-hardware-slug.json \
+     --sync-leaderboard
+   ```
+3. Commit `benchmarks/submissions/your-hardware-slug.json` and `docs/site/data/leaderboard.json` and open a pull request. CI verifies every submission entry automatically.
+
 ## Local checks
 
 Use Rust 1.89 or newer and Python 3.11+ for the all-feature checks below. Default features support Rust 1.88; SQLite's `rusqlite` dependency requires Rust 1.89.

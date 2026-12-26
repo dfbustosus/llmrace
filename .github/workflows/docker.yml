@@ -205,3 +205,30 @@ jobs:
             docker buildx imagetools create \
               "${sources[@]}" --tag "$IMAGE:$tag"
           done
+
+  mcp-registry:
+    name: Publish to Official MCP Registry (OIDC)
+    needs: [resolve, manifest]
+    if: needs.resolve.outputs.publish_aliases == 'true'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: "v${{ needs.resolve.outputs.version }}"
+      - name: Install checksum-verified mcp-publisher and publish via GitHub OIDC
+        continue-on-error: true
+        env:
+          MCP_PUBLISHER_VERSION: "1.8.44"
+        run: |
+          set -euo pipefail
+          base="https://github.com/modelcontextprotocol/registry/releases/download/v${MCP_PUBLISHER_VERSION}"
+          curl -fsSLO "${base}/mcp-publisher_linux_amd64.tar.gz"
+          curl -fsSLO "${base}/registry_${MCP_PUBLISHER_VERSION}_checksums.txt"
+          grep "  mcp-publisher_linux_amd64.tar.gz$" "registry_${MCP_PUBLISHER_VERSION}_checksums.txt" | sha256sum -c -
+          tar -xzf mcp-publisher_linux_amd64.tar.gz mcp-publisher
+          chmod +x mcp-publisher
+          ./mcp-publisher login github-oidc
+          ./mcp-publisher publish --skip-existing server.json

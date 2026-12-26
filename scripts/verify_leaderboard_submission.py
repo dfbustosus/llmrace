@@ -97,6 +97,11 @@ CONTROL_RE = re.compile(
 HEX_SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
 SLUG_RE = re.compile(r"[^a-z0-9]+")
 SAFE_CLI_TOKEN_RE = re.compile(r"^[a-zA-Z0-9._:=/-]+$")
+GITHUB_HANDLE_RE = re.compile(r"^[A-Za-z0-9](?:[A-Za-z0-9-]{0,37}[A-Za-z0-9])?$")
+SAFE_STUDIO_HREF_RE = re.compile(
+    r"^/llmrace/studio/(?:#(?:scenario=[a-z0-9-]+|share=v1\.[A-Za-z0-9_-]{1,12288}))?$"
+)
+ISO_DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 BACKTICK_RUN_RE = re.compile(r"`+")
 FENCE_OPEN_RE = re.compile(r"^(`{3,})(.*)$")
 SECRET_LIKE_RE = re.compile(
@@ -431,6 +436,17 @@ def synthesize_safe_cli(
     return " ".join(parts)
 
 
+def normalize_contributor(raw: str) -> str | None:
+    cleaned = strip_control(raw, 64).strip().lstrip("@")
+    if not cleaned:
+        return None
+    if not GITHUB_HANDLE_RE.fullmatch(cleaned):
+        raise ValidationError(
+            "Invalid GitHub contributor handle (expected 1-39 alphanumeric characters or single hyphens)."
+        )
+    return cleaned
+
+
 def verify_submission(
     report_text: str,
     *,
@@ -438,12 +454,14 @@ def verify_submission(
     category: str,
     title: str = "",
     cli_command: str = "",
+    contributor: str = "",
     allow_mock: bool = False,
 ) -> dict[str, Any]:
     check_byte_limit(report_text, "JSON input")
     check_byte_limit(hardware_tag, "Hardware tag")
     check_byte_limit(title, "Title")
     check_byte_limit(cli_command, "CLI command")
+    clean_contributor = normalize_contributor(contributor)
 
     for field in (report_text, cli_command, hardware_tag, title):
         if SECRET_LIKE_RE.search(field):
@@ -537,7 +555,7 @@ def verify_submission(
         welch_p = finite_nonneg(sig.get("p_value"), 1.0)
         significant = bool(sig.get("significant")) and welch_p is not None
 
-    verdict = strip_control(doc.get("verdict"), 220)
+    verdict = strip_control(doc.get("verdict"), 320).removeprefix("Verdict:").strip()
     if not verdict:
         top = ok_lanes[0]
         verdict = (
@@ -592,12 +610,143 @@ def verify_submission(
         "studio_href": studio_href,
         "lanes": entry_lanes,
     }
+    if clean_contributor:
+        entry["contributor"] = clean_contributor
     return {
         "valid": True,
         "verified_preset": verified_preset,
         "request_sha256": clean_sha,
         "entry": entry,
     }
+
+
+def validate_leaderboard_entry(entry: Any, source: str = "entry") -> dict[str, Any]:
+    """Validate a serialized leaderboard entry (from benchmarks/submissions/*.json)."""
+    if not isinstance(entry, dict):
+        raise ValidationError(f"{source}: root must be a JSON object.")
+    raw_dump = json.dumps(entry, ensure_ascii=False)
+    if SECRET_LIKE_RE.search(raw_dump) or CONTROL_RE.search(raw_dump):
+        raise ValidationError(f"{source}: contains forbidden control characters or secret-like token.")
+    entry_id = entry.get("id")
+    if not isinstance(entry_id, str) or not re.fullmatch(r"^[a-z0-9][a-z0-9-]{2,95}$", entry_id):
+        raise ValidationError(f"{source}: invalid 'id'.")
+    cat = entry.get("category")
+    if cat not in ALLOWED_CATEGORIES:
+        raise ValidationError(f"{source}: category must be one of {sorted(ALLOWED_CATEGORIES)}.")
+    if entry.get("provenance") != "measured":
+        raise ValidationError(f"{source}: community submissions must have provenance 'measured'.")
+    date_str = entry.get("date")
+    if not isinstance(date_str, str) or not ISO_DATE_RE.fullmatch(date_str):
+        raise ValidationError(f"{source}: 'date' must be YYYY-MM-DD.")
+    for str_key, max_len in (("title", 140), ("hardware_tag", 96), ("verdict", 340), ("cli_command", 320), ("preset", 64)):
+        val = entry.get(str_key)
+        if not isinstance(val, str) or not val.strip() or len(val) > max_len:
+            raise ValidationError(f"{source}: invalid or missing '{str_key}'.")
+    studio_href = entry.get("studio_href")
+    if not isinstance(studio_href, str) or not SAFE_STUDIO_HREF_RE.fullmatch(studio_href):
+        raise ValidationError(f"{source}: invalid 'studio_href'.")
+    if "contributor" in entry and entry["contributor"] is not None:
+        if not isinstance(entry["contributor"], str) or not GITHUB_HANDLE_RE.fullmatch(entry["contributor"]):
+            raise ValidationError(f"{source}: invalid 'contributor' GitHub handle.")
+    runs = entry.get("runs")
+    if not isinstance(runs, int) or isinstance(runs, bool) or runs < MIN_RUNS or runs > 10_000:
+        raise ValidationError(f"{source}: 'runs' must be an integer >= {MIN_RUNS}.")
+    lanes = entry.get("lanes")
+    if not isinstance(lanes, list) or not (2 <= len(lanes) <= MAX_LANES):
+        raise ValidationError(f"{source}: 'lanes' must contain 2..={MAX_LANES} lanes.")
+
+    synth_lanes: list[dict[str, Any]] = []
+    for idx, lane in enumerate(lanes):
+        if not isinstance(lane, dict):
+            raise ValidationError(f"{source}: lane #{idx} must be an object.")
+        prov = lane.get("provider")
+        model = lane.get("model")
+        if not isinstance(prov, str) or not prov or prov == "mock" or not isinstance(model, str):
+            raise ValidationError(f"{source}: lane #{idx} has invalid provider/model.")
+        goodput = finite_nonneg(lane.get("goodput_tps"))
+        ttfb = finite_nonneg(lane.get("ttfb_ms"))
+        p95 = finite_nonneg(lane.get("p95_ms"))
+        podium = finite_nonneg(lane.get("podium"))
+        if goodput is None or goodput <= 0 or ttfb is None or ttfb <= 0 or p95 is None or p95 <= 0 or podium is None:
+            raise ValidationError(f"{source}: lane #{idx} metrics must be positive finite numbers.")
+        pass_rate = lane.get("pass_rate")
+        if pass_rate is not None:
+            pr = finite_nonneg(pass_rate, 1.0)
+            if pr is None:
+                raise ValidationError(f"{source}: lane #{idx} pass_rate out of [0, 1].")
+        else:
+            pr = None
+        cost = lane.get("cost_per_pass_usd")
+        if cost is not None and finite_nonneg(cost) is None:
+            raise ValidationError(f"{source}: lane #{idx} cost_per_pass_usd must be finite non-negative.")
+        synth_lanes.append(
+            {
+                "provider": prov,
+                "model": model,
+                "mean_ttfb_ms": ttfb,
+                "p95_total_ms": p95,
+                "goodput_tokens_per_sec": goodput,
+                "task_pass_rate": pr,
+            }
+        )
+
+    computed = compute_default_podium(synth_lanes)
+    for lane, comp in zip(lanes, computed):
+        if abs(float(lane["podium"]) - comp) > 0.11:
+            raise ValidationError(
+                f"{source}: podium score {lane['podium']} for {lane['provider']}/{lane['model']} "
+                f"drifted from canonical {comp}."
+            )
+    return entry
+
+
+def sync_leaderboard_files(
+    submissions_dir: Path,
+    leaderboard_path: Path,
+    *,
+    check_only: bool = False,
+) -> dict[str, Any]:
+    """Validate benchmarks/submissions/*.json and sync into docs/site/data/leaderboard.json."""
+    current_raw = read_regular_file_bounded(leaderboard_path)
+    lb_doc = parse_json_strict(current_raw)
+    if not isinstance(lb_doc, dict) or not isinstance(lb_doc.get("benchmarks"), list):
+        raise ValidationError(f"{leaderboard_path}: missing 'benchmarks' array.")
+
+    submission_files = sorted(submissions_dir.glob("*.json")) if submissions_dir.exists() else []
+    community_entries: list[dict[str, Any]] = []
+    seen_ids: set[str] = set()
+    for path in submission_files:
+        entry = parse_json_strict(read_regular_file_bounded(path))
+        validated = validate_leaderboard_entry(entry, source=path.name)
+        if validated["id"] in seen_ids:
+            raise ValidationError(f"Duplicate leaderboard submission id '{validated['id']}' in {path.name}.")
+        seen_ids.add(validated["id"])
+        community_entries.append(validated)
+
+    community_entries.sort(key=lambda e: (e["date"], e["id"]), reverse=True)
+    preserved = [
+        b for b in lb_doc["benchmarks"] if isinstance(b, dict) and b.get("id") not in seen_ids
+    ]
+    merged_benchmarks = [*community_entries, *preserved]
+    latest_date = max(
+        [str(lb_doc.get("updated", "2026-12-19")), *(e["date"] for e in community_entries)]
+    )
+    updated_doc = {
+        "schema_version": lb_doc.get("schema_version", 1),
+        "updated": latest_date if merged_benchmarks != lb_doc["benchmarks"] else lb_doc.get("updated", latest_date),
+        "benchmarks": merged_benchmarks,
+    }
+    rendered = json.dumps(updated_doc, indent=2, ensure_ascii=False) + "\n"
+    in_sync = rendered == current_raw
+    if check_only:
+        if not in_sync:
+            raise ValidationError(
+                f"{leaderboard_path} is out of sync with {submissions_dir}; "
+                "run `python3 scripts/verify_leaderboard_submission.py --sync-leaderboard`."
+            )
+    elif not in_sync:
+        leaderboard_path.write_text(rendered, encoding="utf-8")
+    return {"submissions": len(community_entries), "total": len(merged_benchmarks), "in_sync": in_sync}
 
 
 def render_markdown_report(result: dict[str, Any]) -> str:
@@ -688,10 +837,17 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--category", default="local", help="Leaderboard category (local|cloud|reasoning)")
     parser.add_argument("--title", default="", help="Optional benchmark title")
     parser.add_argument("--cli-command", default="", help="Optional CLI command hint (ignored if unsafe)")
+    parser.add_argument("--contributor", default="", help="Optional GitHub handle credited on the leaderboard")
+    parser.add_argument("--write-submission", help="Write verified entry JSON to benchmarks/submissions/<slug>.json")
+    parser.add_argument("--sync-leaderboard", action="store_true", help="Sync benchmarks/submissions/*.json into docs/site/data/leaderboard.json")
+    parser.add_argument("--check-leaderboard", action="store_true", help="Verify benchmarks/submissions/*.json and leaderboard.json are in sync")
+    parser.add_argument("--submissions-dir", default="benchmarks/submissions", help="Community submissions directory")
+    parser.add_argument("--leaderboard-file", default="docs/site/data/leaderboard.json", help="Leaderboard index JSON path")
     parser.add_argument("--markdown", action="store_true", help="Emit Markdown verification comment")
     args = parser.parse_args(argv)
 
     try:
+        contributor = args.contributor
         if args.from_github_event:
             event_path = os.environ.get("GITHUB_EVENT_PATH")
             if not event_path:
@@ -709,6 +865,9 @@ def main(argv: list[str] | None = None) -> int:
             category = sections.get("leaderboard category", args.category)
             cli_cmd = sections.get("exact cli command", args.cli_command)
             title = issue.get("title") if isinstance(issue.get("title"), str) else args.title
+            user_obj = issue.get("user")
+            if not contributor and isinstance(user_obj, dict) and isinstance(user_obj.get("login"), str):
+                contributor = user_obj["login"]
         elif args.from_issue_body:
             raw_body = read_stdin_bounded()
             sections = parse_issue_form(raw_body)
@@ -725,8 +884,18 @@ def main(argv: list[str] | None = None) -> int:
             category = args.category
             cli_cmd = args.cli_command
             title = args.title
+        elif args.sync_leaderboard or args.check_leaderboard:
+            status = sync_leaderboard_files(
+                Path(args.submissions_dir),
+                Path(args.leaderboard_file),
+                check_only=args.check_leaderboard,
+            )
+            print(json.dumps(status, indent=2))
+            return 0
         else:
-            raise ValidationError("Pass --json-file <path>, --from-issue-body, or --from-github-event.")
+            raise ValidationError(
+                "Pass --json-file <path>, --from-issue-body, --from-github-event, --sync-leaderboard, or --check-leaderboard."
+            )
 
         result = verify_submission(
             report_text,
@@ -734,7 +903,20 @@ def main(argv: list[str] | None = None) -> int:
             category=category,
             title=title,
             cli_command=cli_cmd,
+            contributor=contributor,
         )
+        if args.write_submission:
+            out_path = Path(args.write_submission)
+            if out_path.suffix.lower() != ".json":
+                raise ValidationError("--write-submission path must end in .json.")
+            out_path.parent.mkdir(parents=True, exist_ok=True)
+            out_path.write_text(json.dumps(result["entry"], indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+        if args.sync_leaderboard or args.check_leaderboard:
+            sync_leaderboard_files(
+                Path(args.submissions_dir),
+                Path(args.leaderboard_file),
+                check_only=args.check_leaderboard,
+            )
         if args.markdown:
             print(render_markdown_report(result))
         else:
