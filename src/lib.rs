@@ -13,6 +13,7 @@
 //! - [`error`]: typed error surface of the `llmrace` library
 //! - [`gates`]: TTFB quality gates over race results
 //! - [`history`]: persistent run history and trend analysis
+//! - [`image`]: validated multimodal image attachments and wire-ready base64 encoding
 //! - [`import`]: importers converting Promptfoo, OpenAI Evals, HuggingFace, and CSV datasets to workloads
 //! - [`judge`]: LLM-as-judge rubric grading engine
 //! - [`merge`]: cross-region merging of distributed probe reports
@@ -82,6 +83,7 @@ pub mod doctor;
 pub mod error;
 pub mod gates;
 pub mod history;
+pub mod image;
 pub mod import;
 pub mod judge;
 pub mod merge;
