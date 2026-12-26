@@ -111,7 +111,7 @@ llmrace ollama=llama3.2:3b ollama=qwen2.5:3b --preset coding -n 5 --repeat 5
 - **Zero survivor bias:** Ranks by **goodput** (`tok/s × success_rate`) — a provider dropping half its rounds never beats a reliable lane.
 - **Statistical verdicts, not vibes:** Student-t 95% CIs, 3σ outlier detection, and **Welch's t-test** between the top two lanes (`p < 0.05`).
 - **Reasoning & KV-cache honesty:** Splits hidden reasoning tokens from visible decode and measures cold-vs-warm prefix caching (`--prompt-cache 5m|1h --warmup-mode probe`) with net `cache_savings_usd`.
-- **Quality + cost in one pass:** Grades `exact`, `contains`, `regex`, `json_schema`, multi-tool selection across all 7 native streaming wires, and post-measurement `--judge` rubrics to compute true **`$/pass`** and quality-honest `--monthly-requests` ROI.
+- **Quality, vision + cost in one pass:** Grades `exact`, `contains`, `regex`, `json_schema`, native multimodal vision (`--image` + JSONL `images`), multi-tool selection across all 7 native streaming wires, and post-measurement `--judge` rubrics to compute true **`$/pass`** and quality-honest `--monthly-requests` ROI.
 - **Noise-aware (`--repeat N`):** Repeats the full race and reports median and min-max spread per lane, so a lucky first run does not pick your model.
 - **Real load curves:** Closed-loop `--ramp 1,2,4,8` and open-loop Poisson `--rps` / `--ramp-rps` scheduling avoiding coordinated omission.
 
@@ -125,7 +125,7 @@ llmrace ollama=llama3.2:3b ollama=qwen2.5:3b --preset coding -n 5 --repeat 5
 | Welch t-test significance & `--require-significance` | ✅ | ❌ | ❌ | ❌ |
 | Reasoning token split & prefix-cache cold/warm TTFT | ✅ | ❌ | partial | partial |
 | Open-loop Poisson load curves (`--rps`, `--ramp-rps`) | ✅ | ❌ | ✅ | ❌ |
-| Prompt grading, multi-tool evals & `$/pass` ROI | ✅ | ✅ | ❌ | ❌ |
+| Prompt grading, multimodal vision, multi-tool evals & `$/pass` ROI | ✅ | ✅ | ❌ | ❌ |
 | Per-prompt CI gate + declarative `--slo` + JUnit/SARIF + MCP | ✅ | partial | ❌ | ❌ |
 
 ## Shareable benchmark cards (`--card`)
@@ -211,7 +211,7 @@ assert!(!outcome.gate(&baseline, GatePolicy::ci_default()).gate_failed(true));
 | [Getting Started & Installation](docs/guide/getting-started.md) | All install channels, profiles (`llmrace.toml`), `--local`, `--rps` load curves, `--doctor` |
 | [Local Apple Silicon Shootouts](docs/guide/local-apple-silicon.md) | MLX vs `llama.cpp` vs Ollama setup, cold-start warmup trap, `--repeat`, Fork-to-Leaderboard PRs |
 | [Providers, Gateways & Pricing](docs/guide/providers.md) | 26+ built-in cloud & local providers, Azure/custom gateways, `--price-file` overrides |
-| [Workloads, Evals, Judge & Caching](docs/guide/workloads-and-evals.md) | JSONL workloads, JSON Schema, multi-tool evals, `--judge`, `$/pass`, `--prompt-cache` |
+| [Workloads, Evals, Judge & Caching](docs/guide/workloads-and-evals.md) | JSONL workloads, multimodal vision (`--image`), JSON Schema, multi-tool evals, `--judge`, `--prompt-cache` |
 | [CI Gates, SLOs & Distributed Probes](docs/guide/ci-gates.md) | `--baseline`, `--slo`, `--compare --gate`, JUnit/SARIF, pre-commit, cross-region `--merge` |
 | [Monitoring, Trends & Prometheus](docs/guide/monitoring.md) | `--record`, `--trend`, `--recommend --export litellm`, `--watch` webhooks, OpenMetrics |
 | [Methodology, Statistics & Reports](docs/guide/methodology.md) | Welch t-test, open-loop scheduling, `request_sha256`, `docs/schema.json` |
