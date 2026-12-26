@@ -62,8 +62,10 @@ brew install dfbustosus/tap/llmrace
 uvx llmrace --ui
 pip install llmrace
 
-# Prebuilt static binary via cargo-binstall (or cargo install llmrace)
+# Prebuilt static binary via cargo-binstall, mise, or Windows Scoop
 cargo binstall llmrace
+mise use -g ubi:dfbustosus/llmrace
+scoop install https://raw.githubusercontent.com/dfbustosus/llmrace/main/packaging/scoop/llmrace.json
 
 # Shell / Nix (SHA-256 verified)
 curl -fsSL https://raw.githubusercontent.com/dfbustosus/llmrace/main/install.sh | sh
@@ -132,7 +134,7 @@ Generated straight from a real measured run (`openai` direct vs `openrouter` on 
 
 ![llmrace shareable SVG race card](docs/sample-card.svg)
 
-See the [Open LLM Benchmark Leaderboard](https://dfbustosus.github.io/llmrace/leaderboard/) to filter, inspect in Studio, or submit your own local GPU / Apple Silicon shootout.
+See the [Open LLM Benchmark Leaderboard](https://dfbustosus.github.io/llmrace/leaderboard/) to filter, inspect in Studio, or [fork & submit a pull request](CONTRIBUTING.md#submitting-a-hardware-or-cloud-benchmark-fork--pr) with your own local GPU / Apple Silicon shootout for `@handle` attribution.
 
 ## CI quality gate
 
@@ -207,6 +209,7 @@ assert!(!outcome.gate(&baseline, GatePolicy::ci_default()).gate_failed(true));
 | Guide | What's inside |
 | :--- | :--- |
 | [Getting Started & Installation](docs/guide/getting-started.md) | All install channels, profiles (`llmrace.toml`), `--local`, `--rps` load curves, `--doctor` |
+| [Local Apple Silicon Shootouts](docs/guide/local-apple-silicon.md) | MLX vs `llama.cpp` vs Ollama setup, cold-start warmup trap, `--repeat`, Fork-to-Leaderboard PRs |
 | [Providers, Gateways & Pricing](docs/guide/providers.md) | 26+ built-in cloud & local providers, Azure/custom gateways, `--price-file` overrides |
 | [Workloads, Evals, Judge & Caching](docs/guide/workloads-and-evals.md) | JSONL workloads, JSON Schema, multi-tool evals, `--judge`, `$/pass`, `--prompt-cache` |
 | [CI Gates, SLOs & Distributed Probes](docs/guide/ci-gates.md) | `--baseline`, `--slo`, `--compare --gate`, JUnit/SARIF, pre-commit, cross-region `--merge` |
