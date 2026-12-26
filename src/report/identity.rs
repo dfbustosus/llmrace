@@ -27,6 +27,24 @@ pub fn request_sha256(
     max_tokens: u64,
     tools: Option<&str>,
 ) -> String {
+    request_sha256_with_images(sent_prompt, &[], workload, sampling, max_tokens, tools)
+}
+
+/// Hex SHA-256 of a request including any race-level multimodal `images`.
+///
+/// When both `images` and every workload item's `images` are empty, emits the
+/// exact byte-for-byte digest of [`request_sha256`]. When images are attached,
+/// hashes `(media_type, raw_bytes_sha256)` so an image loaded from disk and
+/// the same image passed as a `data:` URI yield the exact same digest.
+#[must_use]
+pub fn request_sha256_with_images(
+    sent_prompt: &str,
+    images: &[crate::image::ImageAttachment],
+    workload: &[crate::workload::WorkloadPrompt],
+    sampling: &crate::provider::Sampling,
+    max_tokens: u64,
+    tools: Option<&str>,
+) -> String {
     let mut body = String::from("llmrace-request-v1\n");
     push_field(&mut body, "max_tokens", &max_tokens.to_string());
     push_field(&mut body, "temperature", &fmt_opt_f64(sampling.temperature));
@@ -60,6 +78,7 @@ pub fn request_sha256(
     push_field(&mut body, "tools", tools.unwrap_or(""));
     if workload.is_empty() {
         push_field(&mut body, "prompt", sent_prompt);
+        push_images_field(&mut body, images);
         push_field(&mut body, "workload", "");
     } else {
         push_field(&mut body, "prompt", "");
@@ -102,10 +121,23 @@ pub fn request_sha256(
             if let Some(rubric) = &item.rubric {
                 push_field(&mut blob, "rubric", rubric);
             }
+            push_images_field(&mut blob, &item.images);
         }
         push_field(&mut body, "workload", &blob);
     }
     crate::provider::sha256_hex(body.as_bytes())
+}
+
+fn push_images_field(out: &mut String, images: &[crate::image::ImageAttachment]) {
+    if images.is_empty() {
+        return;
+    }
+    let mut imgs_blob = String::new();
+    for img in images {
+        push_field(&mut imgs_blob, "media_type", img.media_type().as_mime());
+        push_field(&mut imgs_blob, "sha256", img.sha256());
+    }
+    push_field(out, "images", &imgs_blob);
 }
 
 fn push_field(out: &mut String, name: &str, value: &str) {
@@ -140,8 +172,9 @@ pub(super) fn experiment_manifest_with<S: serde::Serialize>(
     config: &crate::bench::BenchConfig,
     variants: &[(S, S)],
 ) -> serde_json::Value {
-    let request = request_sha256(
+    let request = request_sha256_with_images(
         &config.prompt,
+        &config.images,
         &config.workload,
         &config.sampling,
         config.max_tokens,
@@ -474,6 +507,84 @@ mod tests {
         assert_ne!(
             experiment_sha256(&base_cfg, &[]),
             experiment_sha256(&judge_cfg, &[])
+        );
+    }
+
+    #[test]
+    fn request_sha256_with_images_preserves_text_hash_and_matches_data_uri_vs_bytes() {
+        use crate::bench::BenchConfig;
+        use crate::image::ImageAttachment;
+        use crate::workload::WorkloadPrompt;
+
+        let text_hash = request_sha256("hi", &[], &Sampling::default(), 64, None);
+        let empty_imgs_hash =
+            request_sha256_with_images("hi", &[], &[], &Sampling::default(), 64, None);
+        assert_eq!(
+            text_hash, empty_imgs_hash,
+            "empty images must leave request_sha256 byte-for-byte unchanged"
+        );
+
+        let png_bytes = [
+            0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A, 0x00, 0x00, 0x00, 0x0D, b'I', b'H',
+            b'D', b'R', 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01, 0x08, 0x02, 0x00, 0x00,
+            0x00,
+        ];
+        let from_bytes = ImageAttachment::from_bytes(&png_bytes).expect("png");
+        let from_uri = ImageAttachment::from_data_uri(&from_bytes.to_data_uri()).expect("uri");
+        let jpeg = ImageAttachment::from_bytes(&[0xFF, 0xD8, 0xFF, 0xE0, 0x00, 0x10]).expect("jpg");
+
+        let h_bytes = request_sha256_with_images(
+            "hi",
+            std::slice::from_ref(&from_bytes),
+            &[],
+            &Sampling::default(),
+            64,
+            None,
+        );
+        let h_uri = request_sha256_with_images(
+            "hi",
+            std::slice::from_ref(&from_uri),
+            &[],
+            &Sampling::default(),
+            64,
+            None,
+        );
+        let h_jpeg = request_sha256_with_images(
+            "hi",
+            std::slice::from_ref(&jpeg),
+            &[],
+            &Sampling::default(),
+            64,
+            None,
+        );
+
+        assert_ne!(h_bytes, text_hash);
+        assert_eq!(
+            h_bytes, h_uri,
+            "raw bytes and data URI must hash identically"
+        );
+        assert_ne!(
+            h_bytes, h_jpeg,
+            "different images must produce distinct digests"
+        );
+
+        // Workload prompt images also affect request_sha256 and experiment_sha256
+        let plain_wl = vec![WorkloadPrompt::text("v1", "Describe")];
+        let img_wl = vec![WorkloadPrompt::text("v1", "Describe").with_image(from_bytes.clone())];
+        assert_ne!(
+            request_sha256("", &plain_wl, &Sampling::default(), 64, None),
+            request_sha256("", &img_wl, &Sampling::default(), 64, None)
+        );
+
+        let cfg_img = BenchConfig {
+            prompt: "hi".into(),
+            max_tokens: 64,
+            images: vec![from_bytes],
+            ..BenchConfig::default()
+        };
+        assert_eq!(
+            experiment_manifest(&cfg_img, &[])["request_sha256"].as_str(),
+            Some(h_bytes.as_str())
         );
     }
 }
