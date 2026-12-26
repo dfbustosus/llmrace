@@ -35,6 +35,12 @@ curl -fsSL https://raw.githubusercontent.com/dfbustosus/llmrace/main/install.sh 
 # Windows PowerShell (SHA-256 verified)
 irm https://raw.githubusercontent.com/dfbustosus/llmrace/main/install.ps1 | iex
 
+# Windows Scoop
+scoop install https://raw.githubusercontent.com/dfbustosus/llmrace/main/packaging/scoop/llmrace.json
+
+# mise (macOS, Linux, Windows via ubi backend)
+mise use -g ubi:dfbustosus/llmrace
+
 # Nix
 nix run github:dfbustosus/llmrace -- mock mock --no-tui -n 3 --warmup 0 --winner
 
