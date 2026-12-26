@@ -208,7 +208,7 @@ jobs:
 
   mcp-registry:
     name: Publish to Official MCP Registry (OIDC)
-    needs: [resolve, manifest]
+    needs: [resolve, merge]
     if: needs.resolve.outputs.publish_aliases == 'true'
     runs-on: ubuntu-latest
     permissions:
@@ -222,12 +222,12 @@ jobs:
         continue-on-error: true
         env:
           MCP_PUBLISHER_VERSION: "1.8.44"
+          MCP_PUBLISHER_SHA256: "960236525986bbca8621766bee374a4c10c991293656c4350490ec87633acc0d"
         run: |
           set -euo pipefail
           base="https://github.com/modelcontextprotocol/registry/releases/download/v${MCP_PUBLISHER_VERSION}"
           curl -fsSLO "${base}/mcp-publisher_linux_amd64.tar.gz"
-          curl -fsSLO "${base}/registry_${MCP_PUBLISHER_VERSION}_checksums.txt"
-          grep "  mcp-publisher_linux_amd64.tar.gz$" "registry_${MCP_PUBLISHER_VERSION}_checksums.txt" | sha256sum -c -
+          echo "${MCP_PUBLISHER_SHA256}  mcp-publisher_linux_amd64.tar.gz" | sha256sum -c -
           tar -xzf mcp-publisher_linux_amd64.tar.gz mcp-publisher
           chmod +x mcp-publisher
           ./mcp-publisher login github-oidc
