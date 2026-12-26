@@ -293,8 +293,9 @@ pub(super) async fn export_metrics(summaries: &[LaneSummary], cfg: &RunConfig) -
 
 fn race_request_sha256(cfg: &RunConfig) -> String {
     let tools = cfg.bench.tools.then_some(cfg.bench.tool_task.as_str());
-    report::request_sha256(
+    report::request_sha256_with_images(
         &cfg.bench.prompt,
+        &cfg.bench.images,
         &cfg.bench.workload,
         &cfg.bench.sampling,
         cfg.bench.max_tokens,
