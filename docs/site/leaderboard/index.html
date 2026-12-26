@@ -119,17 +119,22 @@
         <div class="bench-card" style="margin-top: 24px">
           <div class="bench-head" style="margin-bottom: 0">
             <div>
-              <h2 style="font-size: 18px; margin-bottom: 6px">Submit your Apple Silicon, RTX 5090, or H100 shootout</h2>
+              <h2 style="font-size: 18px; margin-bottom: 6px">Submit your Apple Silicon, RTX 5090, or H100 shootout (Fork &amp; PR)</h2>
               <p class="section-sub" style="font-size: 13.5px">
-                Run <code>llmrace --local --preset coding -n 5 --warmup 1 --winner --json</code>
-                and submit your <code>llmrace-report.json</code> via our verified Hardware Shootout
-                form. An automated check verifies canonical <code>request_sha256</code> digests and
-                generates a <code>#share=v1.</code> Studio preview link.
+                Fork <code>dfbustosus/llmrace</code>, run
+                <code>llmrace --local --preset coding -n 8 --warmup 1 --winner --json --out race.md</code>,
+                then add your verified entry with
+                <code>python3 scripts/verify_leaderboard_submission.py --json-file race.json --hardware-tag "Your Rig" --category local --contributor your-handle --write-submission benchmarks/submissions/your-rig.json --sync-leaderboard</code>
+                and open a PR for permanent <code>@handle</code> attribution — or paste
+                <code>race.json</code> into our 1-click Hardware Shootout issue form.
               </p>
             </div>
             <div class="bench-actions">
-              <a class="btn btn-sm btn-primary" href="https://github.com/dfbustosus/llmrace/issues/new?template=hardware-shootout.yml" target="_blank" rel="noopener noreferrer">
-                Share Hardware Run →
+              <a class="btn btn-sm btn-primary" href="https://github.com/dfbustosus/llmrace/fork" target="_blank" rel="noopener noreferrer">
+                Fork &amp; Open PR →
+              </a>
+              <a class="btn btn-sm btn-secondary" href="https://github.com/dfbustosus/llmrace/issues/new?template=hardware-shootout.yml" target="_blank" rel="noopener noreferrer">
+                Quick Issue Form
               </a>
             </div>
           </div>
