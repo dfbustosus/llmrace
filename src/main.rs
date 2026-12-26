@@ -246,6 +246,42 @@ pub(crate) struct Cli {
     )]
     prompt_cache: Option<String>,
 
+    /// Attach a local image file (PNG, JPEG, WebP, GIF; max 5 MiB) or inline
+    /// `data:image/<png|jpeg|webp|gif>;base64,...` URI to the prompt.
+    /// Repeatable up to 8 images (20 MiB total). For multi-prompt vision
+    /// benchmarks, declare `"images"` per line in a `--workload` JSONL file.
+    #[arg(
+        help_heading = "Prompt shaping",
+        long = "image",
+        value_name = "PATH_OR_DATA_URI",
+        conflicts_with_all = [
+            "workload",
+            "preset",
+            "context_tokens",
+            "suite",
+            "import_workload",
+            "mcp",
+            "ui",
+            "compare",
+            "merge",
+            "doctor",
+            "list",
+            "list_presets",
+            "init",
+            "init_ci",
+            "models",
+            "dashboard",
+            "trend",
+            "recommend",
+            "version_json",
+            "alert_test",
+            "completions",
+            "man",
+            "schema",
+        ]
+    )]
+    images: Vec<String>,
+
     /// Per-request timeout in seconds.
     #[arg(help_heading = "Race", long, default_value_t = 120)]
     timeout: u64,
@@ -877,6 +913,17 @@ async fn dispatch(
             anyhow::bail!("--repeat cannot be combined with {flag}");
         }
     }
+    if !cli.images.is_empty()
+        && (cli.workload.is_some()
+            || cli.preset.is_some()
+            || cli.context_tokens.is_some()
+            || cli.suite.is_some()
+            || cli.import_workload.is_some())
+    {
+        anyhow::bail!(
+            "--image cannot be combined with --workload, --preset, --context-tokens, --suite, or --import-workload"
+        );
+    }
     let cli_prices = build_cli_price_overrides(cli.price_file.as_deref(), &cli.prices)?;
     if cli.gate && cli.compare.is_empty() {
         anyhow::bail!("--gate requires --compare <baseline.json,current.json>");
@@ -1169,6 +1216,31 @@ pub(crate) fn build_run_config_with_prices(
     if cli.workload.is_some() && cli.preset.is_some() {
         anyhow::bail!("--preset and --workload are mutually exclusive");
     }
+    if !cli.images.is_empty()
+        && (cli.workload.is_some()
+            || cli.preset.is_some()
+            || cli.context_tokens.is_some()
+            || cli.suite.is_some()
+            || cli.import_workload.is_some())
+    {
+        anyhow::bail!(
+            "--image cannot be combined with --workload, --preset, --context-tokens, --suite, or --import-workload"
+        );
+    }
+    if cli.images.len() > llmrace::image::MAX_IMAGES_PER_PROMPT {
+        anyhow::bail!(
+            "prompt attaches {} images (maximum {})",
+            cli.images.len(),
+            llmrace::image::MAX_IMAGES_PER_PROMPT
+        );
+    }
+    let mut images = Vec::with_capacity(cli.images.len());
+    for raw_img in &cli.images {
+        let img = llmrace::image::ImageAttachment::from_cli_arg(raw_img)
+            .map_err(|e| anyhow::anyhow!("{e}"))?;
+        images.push(img);
+    }
+    llmrace::image::validate_prompt_images(&images).map_err(|e| anyhow::anyhow!("{e}"))?;
     let workload = if let Some(path) = &cli.workload {
         llmrace::workload::load(std::path::Path::new(path)).map_err(|e| anyhow::anyhow!("{e}"))?
     } else if let Some(preset_name) = &cli.preset {
@@ -1225,6 +1297,7 @@ pub(crate) fn build_run_config_with_prices(
     let bench = BenchConfig {
         prompt: bench_prompt,
         workload,
+        images,
         max_tokens: cli.max_tokens,
         runs: runs.max(1),
         warmup: cli.warmup,
@@ -1578,11 +1651,13 @@ fn apply_profile_fields(
         if let Some(prompt) = &profile.prompt {
             cli.prompt = prompt.clone();
         }
-        if let Some(workload) = &profile.workload {
-            cli.workload = Some(workload.clone());
-        }
-        if let Some(preset) = &profile.preset {
-            cli.preset = Some(preset.clone());
+        if !explicit("images") {
+            if let Some(workload) = &profile.workload {
+                cli.workload = Some(workload.clone());
+            }
+            if let Some(preset) = &profile.preset {
+                cli.preset = Some(preset.clone());
+            }
         }
     }
     if !explicit("runs") {
