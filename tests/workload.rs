@@ -34,7 +34,7 @@ fn race_json_names_the_price_date_the_workload_and_the_prompt_hash() {
         32,
     ))
     .unwrap();
-    assert_eq!(json["pricing_as_of"], "2026-11-20");
+    assert_eq!(json["pricing_as_of"], llmrace::cost::PRICING_AS_OF);
     assert_eq!(json["workload"], serde_json::json!([]));
     assert_eq!(
         json["prompt_sha256"],
