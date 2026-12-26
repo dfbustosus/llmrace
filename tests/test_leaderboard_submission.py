@@ -265,6 +265,86 @@ class LeaderboardSubmissionTests(unittest.TestCase):
         self.assertNotIn("evil.example", str(ctx.exception))
         self.assertLess(len(str(ctx.exception)), 160)
 
+    def test_community_submissions_directory_and_fork_pr_sync(self) -> None:
+        # 1. Checked-in benchmarks/submissions/*.json must stay valid and synced with leaderboard.json.
+        status = vls.sync_leaderboard_files(
+            REPO_ROOT / "benchmarks/submissions",
+            REPO_ROOT / "docs/site/data/leaderboard.json",
+            check_only=True,
+        )
+        self.assertTrue(status["in_sync"])
+        self.assertGreaterEqual(status["submissions"], 1)
+
+        # 2. Contributor normalization rejects invalid handles and accepts valid GitHub handles.
+        for bad_handle in ("../evil", "bad handle", "-leading", "trailing-", "a" * 40, "x\x1b[31m"):
+            with self.assertRaises(vls.ValidationError):
+                vls.verify_submission(
+                    json.dumps(_make_sample_report()),
+                    hardware_tag="Apple M4 Max",
+                    category="local",
+                    contributor=bad_handle,
+                )
+
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            rep_file = tmp_path / "race.json"
+            sub_dir = tmp_path / "submissions"
+            sub_file = sub_dir / "rig.json"
+            lb_file = tmp_path / "leaderboard.json"
+            rep_file.write_text(json.dumps(_make_sample_report()), encoding="utf-8")
+            lb_file.write_text(
+                (REPO_ROOT / "docs/site/data/leaderboard.json").read_text(encoding="utf-8"),
+                encoding="utf-8",
+            )
+            rc = vls.main(
+                [
+                    "--json-file",
+                    str(rep_file),
+                    "--hardware-tag",
+                    "RTX 5090 · 32GB",
+                    "--category",
+                    "local",
+                    "--contributor",
+                    "@octo-dev",
+                    "--write-submission",
+                    str(sub_file),
+                    "--submissions-dir",
+                    str(sub_dir),
+                    "--leaderboard-file",
+                    str(lb_file),
+                    "--sync-leaderboard",
+                ]
+            )
+            self.assertEqual(rc, 0)
+            written = json.loads(sub_file.read_text(encoding="utf-8"))
+            self.assertEqual(written["contributor"], "octo-dev")
+            rc_check = vls.main(
+                [
+                    "--submissions-dir",
+                    str(sub_dir),
+                    "--leaderboard-file",
+                    str(lb_file),
+                    "--check-leaderboard",
+                ]
+            )
+            self.assertEqual(rc_check, 0)
+
+            # Tampering with podium score in a submission fails --check-leaderboard.
+            written["lanes"][0]["podium"] = 1.0
+            sub_file.write_text(json.dumps(written), encoding="utf-8")
+            self.assertEqual(
+                vls.main(
+                    [
+                        "--submissions-dir",
+                        str(sub_dir),
+                        "--leaderboard-file",
+                        str(lb_file),
+                        "--check-leaderboard",
+                    ]
+                ),
+                1,
+            )
+
 
 if __name__ == "__main__":
     unittest.main()
