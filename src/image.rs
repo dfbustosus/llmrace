@@ -284,20 +284,15 @@ fn has_rejected_uri_scheme(s: &str) -> bool {
 }
 
 fn is_unc_or_network_path(raw: &str) -> bool {
-    if raw.starts_with("\\\\") || raw.starts_with("//") {
-        return true;
-    }
     for comp in Path::new(raw).components() {
         if let Component::Prefix(prefix) = comp {
-            if !matches!(
+            return !matches!(
                 prefix.kind(),
                 std::path::Prefix::Disk(_) | std::path::Prefix::VerbatimDisk(_)
-            ) {
-                return true;
-            }
+            );
         }
     }
-    false
+    raw.starts_with("\\\\") || raw.starts_with("//")
 }
 
 /// Validated, immutable multimodal image attachment ready for wire serialization.
