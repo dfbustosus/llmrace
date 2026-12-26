@@ -167,6 +167,32 @@ impl Race {
         self
     }
 
+    /// Appends one multimodal image attachment to every round of a
+    /// single-prompt race.
+    ///
+    /// Mutually exclusive with [`Self::workload`] and [`Self::preset`];
+    /// for multi-prompt vision benchmarks, attach images per [`WorkloadPrompt`].
+    #[must_use]
+    pub fn image(mut self, image: crate::image::ImageAttachment) -> Self {
+        self.bench.images.push(image);
+        self
+    }
+
+    /// Appends multiple multimodal image attachments to every round of a
+    /// single-prompt race.
+    ///
+    /// Mutually exclusive with [`Self::workload`] and [`Self::preset`];
+    /// validated against [`crate::image::MAX_IMAGES_PER_PROMPT`] and
+    /// [`crate::image::MAX_TOTAL_IMAGE_BYTES`] when the race starts.
+    #[must_use]
+    pub fn images(
+        mut self,
+        images: impl IntoIterator<Item = crate::image::ImageAttachment>,
+    ) -> Self {
+        self.bench.images.extend(images);
+        self
+    }
+
     /// A shared workload drawn one prompt per measured round, in order.
     #[must_use]
     pub fn workload(mut self, workload: Vec<WorkloadPrompt>) -> Self {
@@ -446,6 +472,16 @@ impl Race {
                 self.bench.tool_task
             )));
         }
+        if !self.bench.images.is_empty() && !self.bench.workload.is_empty() {
+            return Err(Error::Config(
+                "race-level images cannot be combined with workload or preset; attach images per WorkloadPrompt instead"
+                    .into(),
+            ));
+        }
+        crate::image::validate_prompt_images(&self.bench.images)?;
+        for item in &self.bench.workload {
+            crate::image::validate_prompt_images(&item.images)?;
+        }
         if let Some(rubric) = &self.bench.rubric {
             crate::judge::validate_rubric(rubric).map_err(Error::Config)?;
         }
@@ -505,8 +541,9 @@ impl Race {
             handles.push_back((spec.id.to_string(), model, handle));
         }
         drop(merged_tx);
-        let request = crate::report::request_sha256(
+        let request = crate::report::request_sha256_with_images(
             &self.bench.prompt,
+            &self.bench.images,
             &self.bench.workload,
             &self.bench.sampling,
             self.bench.max_tokens,
