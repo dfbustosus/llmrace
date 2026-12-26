@@ -28,6 +28,7 @@ fuzz_target!(|data: &[u8]| {
     };
 
     let _ = llmrace::workload::parse(text);
+    let _ = llmrace::image::ImageAttachment::from_data_uri(text);
 
     let (a, b) = split_utf8(text);
     if let Ok(schema) = serde_json::from_str::<serde_json::Value>(a) {
