@@ -1,0 +1,41 @@
+{
+  "id": "community-apple-m5-pro-48gb-unified-ollama-2026-12-27",
+  "title": "Apple M5 Pro · 48GB Unified · Ollama — ollama vs ollama",
+  "category": "local",
+  "category_label": "Local Hardware",
+  "provenance": "measured",
+  "date": "2026-12-27",
+  "hardware_tag": "Apple M5 Pro · 48GB Unified · Ollama",
+  "preset": "reasoning",
+  "runs": 5,
+  "welch_p": 0.1445,
+  "significant": false,
+  "verdict": "ollama/llama3.2:3b leads on goodput — 38.5 tok/s, 317 ms mean, TTFT 250 ms, 2/5 prompts passed — 5.9× faster than ollama/qwen2.5:3b in mean latency; the mean-latency difference is not significant (p=0.14) — more rounds would tell.",
+  "cli_command": "llmrace ollama=llama3.2:3b ollama=qwen2.5:3b --preset reasoning -n 5 --warmup 1 --winner --card",
+  "studio_href": "/llmrace/studio/#share=v1.eyJ2IjoxLCJyIjo1LCJtdCI6MjU2LCJ0YWciOiJBcHBsZSBNNSBQcm8gXHUwMGI3IDQ4R0IgVW5pZmllZCBcdTAwYjcgT2xsYW1hIiwidyI6eyJ0dGZiIjozMCwidHBzIjo0MCwicDk1IjozMCwidGFzayI6NDAsImNvc3QiOjAsImNvc3RfcGVyX3Bhc3MiOjB9LCJ2ZXJkIjoib2xsYW1hL2xsYW1hMy4yOjNiIGxlYWRzIG9uIGdvb2RwdXQgXHUyMDE0IDM4LjUgdG9rL3MsIDMxNyBtcyBtZWFuLCBUVEZUIDI1MCBtcywgMi81IHByb21wdHMgcGFzc2VkIFx1MjAxNCA1LjlcdTAwZDcgZmFzdGVyIHRoYW4gb2xsYW1hL3F3ZW4yLjU6M2IgaW4gbWVhbiBsYXRlbmN5OyB0aGUgbWVhbi1sYXRlbmN5IGRpZmZlcmVuY2UgaXMgbm90IHNpZ25pZmljYW50IChwPTAuMTQpIFx1MjAxNCBtb3JlIHJvdW5kcyB3IiwibGFuZXMiOlt7InByb3ZpZGVyIjoib2xsYW1hIiwibW9kZWwiOiJsbGFtYTMuMjozYiIsInN1Y2Nlc3NmdWwiOnRydWUsImNvbmN1cnJlbmN5IjoxLjAsIm1lYXN1cmVkX3JvdW5kcyI6NS4wLCJtZWFzdXJlZF9yZXF1ZXN0cyI6NS4wLCJmYWlsZWRfcmVxdWVzdHMiOjAuMCwibWVhbl90b3RhbF9tcyI6MzE3LjA2OSwicDk1X3RvdGFsX21zIjo0MTYuNTMyLCJyZXF1ZXN0X3RvdGFsX3A5OV9tcyI6NDE4LjYsIm1lYW5fdHRmYl9tcyI6MjQ5LjYsInR0ZmJfcDUwX21zIjoyNDEuNTA3LCJ0dGZiX3A5NV9tcyI6MzUwLjc0OCwiaXRsX3A5NV9tcyI6MjguMjA1NSwibWVhbl90b2tlbnNfcGVyX3NlYyI6MzguNTM2NCwiZ29vZHB1dF90b2tlbnNfcGVyX3NlYyI6MzguNTM2NCwicmVhc29uaW5nX3Rva2VucyI6MC4wLCJzdHV0dGVycyI6MC4wLCJ0YXNrX3Bhc3NfcmF0ZSI6MC40LCJmYWlsdXJlX3JhdGUiOjAuMCwiY2k5NV90b3RhbF9tcyI6WzIwMS4zNDIsNDMyLjc5Nl0sInRhc2tfcGFzcyI6WzIsNV19LHsicHJvdmlkZXIiOiJvbGxhbWEiLCJtb2RlbCI6InF3ZW4yLjU6M2IiLCJzdWNjZXNzZnVsIjp0cnVlLCJjb25jdXJyZW5jeSI6MS4wLCJtZWFzdXJlZF9yb3VuZHMiOjUuMCwibWVhc3VyZWRfcmVxdWVzdHMiOjUuMCwiZmFpbGVkX3JlcXVlc3RzIjowLjAsIm1lYW5fdG90YWxfbXMiOjE4NzguNjEsInA5NV90b3RhbF9tcyI6NDM5NS45MiwicmVxdWVzdF90b3RhbF9wOTlfbXMiOjQ3MjQuODIsIm1lYW5fdHRmYl9tcyI6MTkxLjcwNSwidHRmYl9wNTBfbXMiOjE3MC4wMTcsInR0ZmJfcDk1X21zIjozMjMuNjc3LCJpdGxfcDk1X21zIjozNC44MTgzLCJtZWFuX3Rva2Vuc19wZXJfc2VjIjozNy4yMjc4LCJnb29kcHV0X3Rva2Vuc19wZXJfc2VjIjozNy4yMjc4LCJyZWFzb25pbmdfdG9rZW5zIjowLjAsInN0dXR0ZXJzIjowLjAsInRhc2tfcGFzc19yYXRlIjowLjYsImZhaWx1cmVfcmF0ZSI6MC4wLCJ0YXNrX3Bhc3MiOlszLDVdfV0sInZlciI6IjEuNTguMCIsInNoYSI6ImFkMTkxMjMwYTY0NTMwNzMiLCJzaWciOnsiYSI6Im9sbGFtYS9sbGFtYTMuMjozYiIsImIiOiJvbGxhbWEvcXdlbjIuNTozYiIsImRlbHRhX21zIjotMTU2MS41NSwicF92YWx1ZSI6MC4xNDQ1NDYsInNpZ25pZmljYW50IjpmYWxzZX19",
+  "lanes": [
+    {
+      "provider": "ollama",
+      "model": "llama3.2:3b",
+      "goodput_tps": 38.5,
+      "ttfb_ms": 250,
+      "p95_ms": 417,
+      "pass_text": "2/5",
+      "pass_rate": 0.4,
+      "cost_per_pass_usd": null,
+      "podium": 82.8
+    },
+    {
+      "provider": "ollama",
+      "model": "qwen2.5:3b",
+      "goodput_tps": 37.2,
+      "ttfb_ms": 192,
+      "p95_ms": 4396,
+      "pass_text": "3/5",
+      "pass_rate": 0.6,
+      "cost_per_pass_usd": null,
+      "podium": 32.7
+    }
+  ],
+  "contributor": "dfbustosus"
+}
