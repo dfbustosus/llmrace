@@ -87,6 +87,28 @@ probe hygiene (`--warmup-mode probe`), post-measurement nonce-isolated LLM-as-ju
 (`--judge`), `$/pass` composite ranking, and reproducible `request_sha256` /
 `experiment_sha256` CI gates with JUnit + SARIF output.
 
+## Recurring cadence (the flywheel, not one-off launches)
+
+### Monthly themed shootout (first week of each month)
+
+1. Announce a theme in GitHub Discussions (e.g. "3B models on fanless laptops", "llama.cpp vs Ollama on RTX 4070") with the exact one-liner: `CONTRIBUTOR=<handle> HARDWARE="<rig>" scripts/submit.sh`.
+2. Maintainer runs the same theme on reference hardware and seeds the thread with a verified entry plus a 2x PNG card.
+3. Merge submission PRs within the 48h SLA; each accepted entry is credited on the leaderboard.
+4. Close the month with a summary post (fastest per hardware tier, best `$/pass`, biggest surprise failure) linking every contributor.
+
+### Launch-day race (within 24h of a notable model/engine release)
+
+1. Race the new model against the two closest incumbents on the canonical preset (`-n 5 --warmup 1 --winner --card`).
+2. Publish only measured numbers from the verified `race.json` — never vendor claims.
+3. Post the card plus a one-paragraph finding to X/Bluesky and the relevant subreddit; invite owners of other hardware to reproduce via `scripts/submit.sh`.
+
+### Maintainer-only unblockers
+
+- [ ] `gh auth refresh -h github.com`, then run `scripts/create_good_first_issues.sh` once to open the 10 curated ladder issues.
+- [ ] npm: add the 2FA-bypass publish token so `npx @dfbustosus/llmrace` ships per tag (ROADMAP).
+- [ ] AWS/GCP credentials ready for Bedrock (#126) and Vertex (#127) GA verification pairing.
+- [ ] Post Show HN + `r/LocalLLaMA` + `r/rust` from the maintainer accounts and stay in the comment threads for the first 2 hours.
+
 ## Launch checklist
 
 - [ ] Audit live public availability: crates.io, PyPI (`uvx llmrace`), `dfbustosus/homebrew-tap`, GHCR Docker, `dfbustosus/llmrace-action`
