@@ -15,7 +15,17 @@ That's it — usually under 40 lines.
 
 ## Submitting a hardware or cloud benchmark (Fork & PR)
 
-You can publish reproducible Apple Silicon, NVIDIA RTX/H100, AMD Ryzen/ROCm, or cloud API shootouts directly to the [Open LLM Leaderboard](https://dfbustosus.github.io/llmrace/leaderboard/) with permanent `@github_handle` credit:
+You can publish reproducible Apple Silicon, NVIDIA RTX/H100, AMD Ryzen/ROCm, or cloud API shootouts directly to the [Open LLM Leaderboard](https://dfbustosus.github.io/llmrace/leaderboard/) with permanent `@github_handle` credit.
+
+**One command (recommended):** fork this repository, then from the clone run:
+
+```bash
+CONTRIBUTOR=your-github-handle HARDWARE="Apple M3 Pro · 18GB · Ollama" scripts/submit.sh
+```
+
+`scripts/submit.sh` races your local engines on the canonical `coding` preset, verifies `request_sha256`, writes `benchmarks/submissions/<slug>.json`, syncs the leaderboard index, and prints the exact branch/commit/push/PR commands. No API key is needed for local providers; `scripts/submit.sh --dry-run` previews every step.
+
+**Manual path:** the same flow step by step:
 
 1. Fork this repository and run a canonical preset race (`-n 5` or more, `--json --out race.md`):
    ```bash
