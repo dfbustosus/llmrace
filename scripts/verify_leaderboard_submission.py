@@ -594,7 +594,7 @@ def verify_submission(
 
     today = dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%d")
     entry: dict[str, Any] = {
-        "id": f"community-{slugify(clean_tag)}-{today}",
+        "id": f"community-{slugify(clean_tag)}-{slugify(verified_preset or 'custom')}-{today}",
         "title": clean_title,
         "category": clean_cat,
         "category_label": CATEGORY_LABELS[clean_cat],
