@@ -182,6 +182,14 @@ class LeaderboardSubmissionTests(unittest.TestCase):
         self.assertIsNone(res_tampered["verified_preset"])
         self.assertEqual(res_tampered["entry"]["preset"], "custom")
 
+    def test_submission_id_includes_preset_so_same_day_hardware_entries_do_not_collide(self) -> None:
+        raw = json.dumps(_make_sample_report())
+        result = vls.verify_submission(raw, hardware_tag="us-east-1", category="cloud")
+        self.assertRegex(
+            result["entry"]["id"],
+            r"^community-us-east-1-coding-\d{4}-\d{2}-\d{2}$",
+        )
+
     def test_markdown_escaping_blocks_backtick_pipe_and_link_injection(self) -> None:
         rep = _make_sample_report(request_sha256="not-a-hex-sha`[evil](https://evil.example)`")
         rep["providers"][0]["model"] = "m`| [phish](https://evil.example) `"  # type: ignore[index]
