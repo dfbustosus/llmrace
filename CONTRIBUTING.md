@@ -35,7 +35,16 @@ You can publish reproducible Apple Silicon, NVIDIA RTX/H100, AMD Ryzen/ROCm, or 
 
 ## Local checks
 
-Use Rust 1.89 or newer and Python 3.11+ for the all-feature checks below. Default features support Rust 1.88; SQLite's `rusqlite` dependency requires Rust 1.89.
+One command runs the full gate (add `--fast` to skip doc/schema/contract checks while iterating):
+
+```bash
+scripts/check.sh          # full gate, same as CI
+scripts/check.sh --fast   # fmt + clippy + tests only
+```
+
+A ready-made devcontainer (`.devcontainer/devcontainer.json`, Rust 1.89 + Python 3.11) opens a green environment in minutes: in VS Code or GitHub Codespaces choose "Reopen in Container", then run `scripts/check.sh`.
+
+Use Rust 1.89 or newer and Python 3.11+ for the all-feature checks below. Default features support Rust 1.88; SQLite's `rusqlite` dependency requires Rust 1.89. The individual commands `scripts/check.sh` runs are:
 
 ```bash
 cargo fmt --all -- --check
@@ -79,8 +88,9 @@ Include the provider, model, OS, and the output of `llmrace --version` plus the 
 | `src/regression.rs` | baseline comparison, significance testing, and A/B evaluation |
 | `src/score.rs` | composite winner scoring and podiums (including `cost_per_pass`) |
 | `src/merge.rs` | cross-region probe merging |
-| `src/mcp.rs` | cancel-safe MCP stdio server (`llmrace --mcp`) |
-| `src/main.rs` / `src/modes.rs` | binary: CLI definition + dispatch / standalone modes |
+| `src/mcp.rs` + `src/mcp/` | cancel-safe MCP stdio server (`llmrace --mcp`); `schema` = tool JSON Schemas, `args` = typed argument parsing |
+| `src/main.rs` + `src/main/` | binary CLI definition + dispatch; `resolve` = provider/profile resolution and run-config building |
+| `src/modes.rs` | standalone modes |
 | `src/run/` | race execution: `config`, `collect` (lanes), `race`, `ramp`, `watch`, `reports` (writing + gates) |
 
 ## Releasing
