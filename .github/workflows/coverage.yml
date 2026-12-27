@@ -24,6 +24,24 @@ jobs:
       - uses: taiki-e/install-action@cargo-llvm-cov
       - name: Collect coverage
         run: cargo llvm-cov --locked --all-targets --all-features --lcov --output-path lcov.info
+      - name: Per-module coverage snapshot
+        # Publishes a per-file line-coverage table as a build artifact so thin
+        # modules (bench, judge, import, report) are visible before they are
+        # assigned as contributor issues. Patch coverage itself is gated by
+        # the Codecov `patch` status configured in codecov.yml (80% target).
+        run: |
+          cargo llvm-cov report --locked --summary-only > coverage-summary.txt
+          cargo llvm-cov report --locked > coverage-per-file.txt
+          grep -E "(src/(bench|judge|import|report|regression|score)|TOTAL)" coverage-per-file.txt > coverage-hotspots.txt || true
+          cat coverage-hotspots.txt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: coverage-snapshot
+          path: |
+            coverage-summary.txt
+            coverage-per-file.txt
+            coverage-hotspots.txt
+          retention-days: 30
       - uses: codecov/codecov-action@v7
         with:
           files: lcov.info
