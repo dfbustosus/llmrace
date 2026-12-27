@@ -24,7 +24,8 @@
 - [ ] **npm `@dfbustosus/llmrace` Automated Release** — enable 2FA-bypass publish token so `npx @dfbustosus/llmrace` publishes on every tag.
 - [ ] **Optional OTLP Metric Export (#156)** — OpenTelemetry metric push alongside Prometheus Pushgateway.
 - [ ] **Amazon Bedrock & Google Vertex AI GA Graduation (#126, #127)** — live cross-region verification for SigV4 EventStream and GCP OAuth2 streaming.
-- [ ] **Core Module Decomposition (#158)** — split large reporting/CLI modules to keep contributor onboarding fast.
+- [ ] **Core Module Decomposition (#158)** — split large reporting/CLI modules to keep contributor onboarding fast. Progress (v1.59): `src/main.rs` 2.6k → 1.1k lines (`src/main/resolve.rs`, `src/main/tests.rs`) and `src/mcp.rs` 2.5k → 0.9k lines (`src/mcp/schema.rs`, `src/mcp/args.rs`, `src/mcp/tests.rs`); remaining large files (`provider/request/body.rs`, `bench/summary.rs`) are rung-3 contributor slices.
+- [ ] **Community Flywheel (v1.59-v1.62)** — one-command `scripts/submit.sh` leaderboard flow, seeded canonical shootouts, contributor ladder (`docs/contributing/good-first-issues.md`) with 48h review SLA, monthly themed shootouts and launch-day races (`docs/launch/launch-kit.md`).
 
 ---
 
