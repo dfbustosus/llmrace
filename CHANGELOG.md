@@ -7,6 +7,27 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.59.0] - 2026-12-27
+
+Community flywheel and contributor-quality release: core module decomposition (#158), one-command contributor checks with devcontainer, patch-coverage gating, one-command leaderboard submission (`scripts/submit.sh`), two new real Apple M5 Pro leaderboard shootouts, and the contributor ladder with a 48h review SLA. Binary- and community-facing only; no public library API, report schema, or `docs/schema.json` change.
+
+### Changed
+
+- **Core module decomposition (#158, `src/main.rs`, `src/mcp.rs`):** extracted provider/profile resolution and run-config building into `src/main/resolve.rs`, CLI unit tests into `src/main/tests.rs` (CLI root 2,639 → 1,113 lines), and MCP tool JSON Schemas / typed argument parsing / unit tests into `src/mcp/schema.rs`, `src/mcp/args.rs`, `src/mcp/tests.rs` (MCP root 2,551 → 867 lines). Zero behavior or API change; all existing tests pass unchanged.
+
+### Added
+
+- **One-command contributor gate (`scripts/check.sh`, `.devcontainer/devcontainer.json`):** runs the exact CONTRIBUTING check list (fmt, clippy x2, tests, doctests, rustdoc, schema diff, contracts) with a `--fast` iteration mode; devcontainer provides Rust 1.89 + Python 3.11.
+- **Patch coverage (`codecov.yml`, `.github/workflows/coverage.yml`):** Codecov patch status targets 80% of changed lines; CI publishes per-module coverage snapshot/hotspot artifacts for `bench`, `judge`, `import`, `report`, `regression`, `score`.
+- **One-command leaderboard submission (`scripts/submit.sh`):** races local engines on a canonical preset, verifies `request_sha256`, writes `benchmarks/submissions/<slug>.json`, syncs the leaderboard index, and prints exact fork/branch/PR commands (`--dry-run` previews).
+- **Seeded leaderboard shootouts (`benchmarks/submissions/`):** real measured Apple M5 Pro 48GB Ollama entries for the `reasoning` and `json-strict` presets (`llama3.2:3b` vs `qwen2.5:3b`, `-n 5`), produced by dogfooding `scripts/submit.sh`; leaderboard now indexes 3 community submissions.
+- **Contributor ladder (`docs/contributing/good-first-issues.md`, `scripts/create_good_first_issues.sh`, `.github/labeler.yml`, `.github/workflows/welcome.yml`):** 10 scoped rungs (data → small code → maintainer-paired deep code) each with named acceptance tests, rung labels, path-based PR labeling, first-time-contributor welcome restating the **48h first-response SLA** now published in `CONTRIBUTING.md`.
+- **Launch cadence (`docs/launch/launch-kit.md`):** monthly themed shootout and 24h launch-day race playbooks plus the maintainer-only unblocker checklist (gh re-auth, npm token, Bedrock/Vertex credentials); launch claims refreshed to v1.59.0.
+
+### Fixed
+
+- **Leaderboard submission id collisions (`scripts/verify_leaderboard_submission.py`):** submission ids now include the preset (`community-<hardware>-<preset>-<date>`); previously two presets raced on the same hardware on the same day produced duplicate ids and failed `--sync-leaderboard`. Found by dogfooding `scripts/submit.sh`; regression test covers the id shape.
+
 ## [1.58.0] - 2026-12-26
 
 Native Multimodal Vision Benchmarking (`--image` + JSONL `images` across CLI, Rust `Race`, Python SDK, MCP stdio, and all 9 streaming `Wire` variants, #156), Fork-to-Leaderboard contributor PR pipeline (`benchmarks/submissions/` + verified `@contributor` badges), Apple Silicon local engine shootout guide (#181), Windows Scoop manifest and `mise` install docs (#179), refreshed built-in pricing verification (#177), and automated zero-secret GitHub OIDC publishing to the Official MCP Registry. Additive minor library additions (`llmrace::image`, `WorkloadPrompt::images`, `BenchConfig::images`, `CompletionRequest::images`, `Race::{image, images}`, `report::request_sha256_with_images`, `util::read_regular_bytes_bounded`); no report schema or `docs/schema.json` change.
