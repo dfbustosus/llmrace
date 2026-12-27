@@ -1,0 +1,28 @@
+# Path-based PR labels for actions/labeler (see .github/workflows/labeler.yml).
+leaderboard:
+  - changed-files:
+      - any-glob-to-any-file: ["benchmarks/submissions/**", "docs/site/data/leaderboard.json"]
+provider:
+  - changed-files:
+      - any-glob-to-any-file: ["src/provider/**", "src/cost.rs"]
+bench:
+  - changed-files:
+      - any-glob-to-any-file: ["src/bench/**", "src/stats.rs", "src/score.rs", "src/regression.rs"]
+report:
+  - changed-files:
+      - any-glob-to-any-file: ["src/report/**", "src/schema.rs", "docs/schema.json"]
+mcp:
+  - changed-files:
+      - any-glob-to-any-file: ["src/mcp.rs", "src/mcp/**", "server.json"]
+tui-ui:
+  - changed-files:
+      - any-glob-to-any-file: ["src/tui.rs", "src/tui/**", "src/ui/**", "web/**"]
+docs:
+  - changed-files:
+      - any-glob-to-any-file: ["docs/**", "*.md"]
+ci:
+  - changed-files:
+      - any-glob-to-any-file: [".github/**", "scripts/**"]
+good-first-issue:
+  - changed-files:
+      - any-glob-to-any-file: ["benchmarks/submissions/**"]
