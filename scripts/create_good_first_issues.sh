@@ -6,6 +6,13 @@ set -eu
 
 create() {
     title="$1"; rung="$2"
+    # Skip titles that already exist (open or closed) so re-runs never duplicate.
+    # Note: the Bedrock/Vertex/refactor/OTLP rungs already live as #126/#127/#158/#156;
+    # those are tagged with rung labels by the maintainer instead of re-created.
+    if [ -n "$(gh issue list --state all --search "$title in:title" --json title --jq ".[] | select(.title == \"$title\") | .title" 2>/dev/null)" ]; then
+        echo "skip (exists): $title"
+        return
+    fi
     gh issue create --title "$title" --label "good first issue" --label "$rung" \
         --body "Scoped contributor-ladder task. Acceptance tests and file pointers: see https://github.com/dfbustosus/llmrace/blob/main/docs/contributing/good-first-issues.md
 
