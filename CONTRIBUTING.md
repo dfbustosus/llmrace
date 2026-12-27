@@ -72,6 +72,16 @@ python3 tests/contracts.py
 
 The consumer contract suite validates real reports, strict gate output, single-worker terminal execution, watch persistence, and offline wheel installation without provider credentials. A useful first contribution is a new OpenAI-compatible provider, a bounded protocol fixture, or a failure-path regression test; native cloud authentication integrations should be split into smaller issues.
 
+## Contributor ladder & review SLA
+
+New here? Start at the lowest rung that interests you — full list with acceptance tests in [`docs/contributing/good-first-issues.md`](docs/contributing/good-first-issues.md):
+
+- **Rung 1 (data, no Rust):** a leaderboard shootout via `scripts/submit.sh`.
+- **Rung 2 (small code):** a pricing row, an OpenAI-compatible provider (<40 lines), a failure-path fixture, or an importer edge case.
+- **Rung 3 (deep code):** Bedrock/Vertex GA verification (#126, #127) or a #158 module-extraction slice, paired with a maintainer.
+
+Maintainers aim for a **first response within 48 hours** on every issue and PR. Claim an issue by commenting "I'd like to take this"; two weeks without a PR frees the claim. Contributors are credited by handle in the leaderboard and release notes.
+
 ## Bug reports
 
 Include the provider, model, OS, and the output of `llmrace --version` plus the error line from the lane.
