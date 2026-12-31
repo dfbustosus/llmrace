@@ -23,7 +23,7 @@ You can publish reproducible Apple Silicon, NVIDIA RTX/H100, AMD Ryzen/ROCm, or 
 CONTRIBUTOR=your-github-handle HARDWARE="Apple M3 Pro · 18GB · Ollama" scripts/submit.sh
 ```
 
-`scripts/submit.sh` races your local engines on the canonical `coding` preset, verifies `request_sha256`, writes `benchmarks/submissions/<slug>.json`, syncs the leaderboard index, and prints the exact branch/commit/push/PR commands. No API key is needed for local providers; `scripts/submit.sh --dry-run` previews every step.
+`scripts/submit.sh` races your local engines on the canonical `coding` preset (`-n 5` minimum), auto-stamps chip + RAM when you omit `HARDWARE`, verifies `request_sha256`, writes `benchmarks/submissions/<slug>.json`, syncs the leaderboard index, and prints the exact branch/commit/push/PR commands. No API key is needed for local providers; `scripts/submit.sh --dry-run` previews every step. Community submissions with fewer than 5 measured rounds are rejected.
 
 **Manual path:** the same flow step by step:
 
