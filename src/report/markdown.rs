@@ -39,7 +39,10 @@ pub fn markdown(summaries: &[LaneSummary], prompt: &str, runs: usize, max_tokens
         let a = crate::util::md_escape_cell(&a);
         let b = crate::util::md_escape_cell(&b);
         let verdict = if significant {
-            format!("statistically significant (p = {p:.3})")
+            format!(
+                "statistically significant ({})",
+                crate::stats::significant_p(p)
+            )
         } else {
             format!("**not** statistically significant (p = {p:.2}) — the gap could be noise")
         };
@@ -468,7 +471,7 @@ pub fn terminal_table(summaries: &[LaneSummary]) -> String {
     }
     if let Some((a, b, delta, p, significant)) = top_two_significance(summaries) {
         let verdict = if significant {
-            format!("significant (p={p:.3})")
+            format!("significant ({})", crate::stats::significant_p(p))
         } else {
             format!("NOT significant (p={p:.2}) — the gap could be noise")
         };
