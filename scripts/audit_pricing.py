@@ -29,7 +29,17 @@ from pathlib import Path
 from typing import Any
 
 OPENROUTER_CATALOG_URL = "https://openrouter.ai/api/v1/models"
-ALLOWED_HOSTS = frozenset({"openrouter.ai"})
+# Providers that publish their model list without an API key. A default model
+# missing from its own provider's list fails on every request.
+PUBLIC_MODEL_LISTS = {
+    "cerebras": "https://api.cerebras.ai/public/v1/models",
+    "deepinfra": "https://api.deepinfra.com/v1/openai/models",
+    "sambanova": "https://api.sambanova.ai/v1/models",
+}
+ALLOWED_HOSTS = frozenset(
+    {"openrouter.ai"} | {urllib.parse.urlparse(url).hostname for url in PUBLIC_MODEL_LISTS.values()}
+)
+DEFAULT_MODEL_NOTICE_DAYS = 60
 MAX_RESPONSE_BYTES = 10 * 1024 * 1024  # 10 MiB
 MAX_SOURCE_BYTES = 4 * 1024 * 1024     # 4 MiB
 MAX_FEED_MODELS = 20_000
@@ -78,6 +88,11 @@ TABLE_ROW_RE = re.compile(
     r'\(\s*"([^"]+)"\s*,\s*([0-9]+(?:\.[0-9]+)?)\s*,\s*([0-9]+(?:\.[0-9]+)?)\s*,\s*'
     r'CacheSchedule::(None|Anthropic|Read\(\s*([0-9]+(?:\.[0-9]+)?)\s*\))\s*,?\s*\)',
     re.DOTALL,
+)
+# `spec("id", "url" | &endpoint, Some("KEY"), "model", Wire::X` in src/provider/spec.rs.
+# Keyless local servers and the mock provider have no hosted model to retire.
+DEFAULT_MODEL_RE = re.compile(
+    r'\bspec\(\s*"([a-z0-9-]+)",\s*(?:"[^"]*"|&endpoint),\s*Some\("[A-Z0-9_]+"\),\s*"([^"]+)",\s*Wire::'
 )
 ANTHROPIC_HYPHEN_VER_RE = re.compile(r"^(claude-[a-z]+)-(\d+)-(\d+)$")
 
@@ -510,6 +525,77 @@ def audit_pricing(
     }
 
 
+def parse_default_models(spec_rs_text: str) -> dict[str, str]:
+    """Extract {provider: default model} for hosted providers in src/provider/spec.rs."""
+    defaults = dict(DEFAULT_MODEL_RE.findall(spec_rs_text))
+    if len(defaults) < 15:
+        raise AuditError(f"src/provider/spec.rs parser drift: found only {len(defaults)} default models")
+    return defaults
+
+
+def parse_model_ids(raw_json: str) -> set[str]:
+    """Model IDs from an OpenAI-shaped `{"data": [{"id": ...}]}` list."""
+    try:
+        doc = json.loads(raw_json, parse_constant=_reject_json_constant)
+    except (json.JSONDecodeError, RecursionError, ValueError) as exc:
+        raise AuditError(f"invalid model list JSON: {exc}") from exc
+    items = doc.get("data") if isinstance(doc, dict) else None
+    ids = {i["id"] for i in items or [] if isinstance(i, dict) and isinstance(i.get("id"), str)}
+    if not ids:
+        raise AuditError("model list contained no model IDs")
+    return ids
+
+
+def fetch_public_model_lists() -> dict[str, set[str]]:
+    """Fetch each public list. One provider's outage must not fail the audit."""
+    lists: dict[str, set[str]] = {}
+    for provider, url in PUBLIC_MODEL_LISTS.items():
+        try:
+            lists[provider] = parse_model_ids(fetch_openrouter_catalog(url))
+        except AuditError as exc:
+            sys.stderr.write(f"pricing-audit warning: {provider} model list skipped: {exc}\n")
+    return lists
+
+
+def audit_default_models(
+    spec_rs_text: str,
+    catalog_json: str,
+    public_lists: dict[str, set[str]],
+    today: dt.date,
+) -> dict[str, Any]:
+    """Find default models that are gone, or that OpenRouter says will expire soon.
+
+    Absence from OpenRouter is not evidence of retirement, because it renames
+    models. Those defaults are reported as unchecked.
+    """
+    expirations: dict[str, str | None] = {}
+    for item in json.loads(catalog_json).get("data", []):
+        if isinstance(item, dict) and isinstance(item.get("id"), str):
+            raw = item.get("expiration_date")
+            expirations[item["id"].lower()] = raw if isinstance(raw, str) else None
+
+    problems: list[dict[str, str]] = []
+    unchecked: list[str] = []
+    for provider, model in sorted(parse_default_models(spec_rs_text).items()):
+        key = f"{provider}/{model}"
+        if provider in public_lists:
+            if model not in public_lists[provider]:
+                problems.append({"key": key, "reason": "not in the provider's model list"})
+            continue
+        candidates = candidate_catalog_ids(key) or []
+        matched = next((cid for cid in candidates if cid in expirations), None)
+        if matched is None:
+            unchecked.append(key)
+            continue
+        try:
+            expires = dt.date.fromisoformat((expirations[matched] or "")[:10])
+        except ValueError:
+            continue
+        if (expires - today).days <= DEFAULT_MODEL_NOTICE_DAYS:
+            problems.append({"key": key, "reason": f"expires {expires.isoformat()}"})
+    return {"problems": problems, "unchecked": unchecked}
+
+
 def render_markdown(report: dict[str, Any]) -> str:
     """Render a sanitized Markdown report safe for GitHub Issues."""
     lines = [
@@ -526,6 +612,20 @@ def render_markdown(report: dict[str, Any]) -> str:
         lines.append(
             f"> **Staleness notice:** `PRICING_AS_OF` (`{report['pricing_as_of']}`) is older than {report['max_age_days']} days. Review first-party pricing pages and refresh `src/cost.rs`."
         )
+        lines.append("")
+
+    defaults = report.get("default_models")
+    if defaults is not None:
+        if defaults["problems"]:
+            lines.extend(["### Default models to replace", "", "| Default | Problem |", "| :--- | :--- |"])
+            lines.extend(
+                f"| {md_code_span(p['key'])} | {sanitize_text(p['reason'])} |" for p in defaults["problems"]
+            )
+        else:
+            lines.append("No default model is known to be retired or about to expire.")
+        if defaults["unchecked"]:
+            listed = ", ".join(md_code_span(key) for key in defaults["unchecked"])
+            lines.extend(["", f"Not checked automatically: {listed}"])
         lines.append("")
 
     drifts = report["drifts"]
@@ -576,6 +676,7 @@ def render_markdown(report: dict[str, Any]) -> str:
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Audit src/cost.rs pricing freshness against OpenRouter.")
     parser.add_argument("--cost-rs", type=Path, default=Path("src/cost.rs"))
+    parser.add_argument("--spec-rs", type=Path, default=None, help="Also audit default models in this registry file")
     parser.add_argument("--fixture", type=Path, default=None, help="Offline OpenRouter JSON catalog fixture")
     parser.add_argument("--threshold-pct", type=float, default=5.0)
     parser.add_argument("--max-age-days", type=int, default=30)
@@ -606,6 +707,15 @@ def main(argv: list[str] | None = None) -> int:
             min_matches=args.min_matches,
             today=ref_today,
         )
+        if args.spec_rs is not None:
+            report["default_models"] = audit_default_models(
+                read_regular_file_bounded(args.spec_rs, MAX_SOURCE_BYTES, "src/provider/spec.rs"),
+                catalog_json,
+                {} if args.fixture is not None else fetch_public_model_lists(),
+                ref_today or dt.datetime.now(dt.timezone.utc).date(),
+            )
+            if report["default_models"]["problems"]:
+                report["status"] = "drift"
         markdown = render_markdown(report)
         if args.md_out is not None:
             args.md_out.write_text(markdown, encoding="utf-8")
