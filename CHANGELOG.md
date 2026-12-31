@@ -12,6 +12,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **`llmrace -h`** lists the common options with examples, about 60 lines instead of 155. `--help` still lists every option.
 - **Missing API keys:** when no lane has its key, the race stops at once and names each variable, instead of printing an empty table and writing a report. Runs that write JSON, JUnit, SARIF or other report files still write them. When only some keys are missing, a note says which lanes will fail before the race starts.
 
+### Fixed
+
+- **Correct answers marked wrong:** `exact`, `contains` and `regex` checks now accept Unicode spaces such as U+202F where a plain space is expected. gpt-oss-120b writes `O(log n)` that way and failed the `coding` preset's Big-O prompt every time.
+
 ## [1.61.0] - 2026-12-31
 
 First-run and trust release: `llmrace --demo` runs a race with no key, retired default models are replaced, and simulated numbers are no longer presented as reference results.
