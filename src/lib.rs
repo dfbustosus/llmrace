@@ -79,6 +79,7 @@ pub mod config;
 pub mod context;
 pub mod cost;
 pub mod dashboard;
+pub mod demo;
 pub mod doctor;
 pub mod error;
 pub mod gates;
