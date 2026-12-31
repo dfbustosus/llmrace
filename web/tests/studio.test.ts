@@ -13,6 +13,7 @@ import {
   buildCompletedLiveLanes,
   SHOWCASE_SCENARIO_LIST,
   SHOWCASE_SCENARIOS,
+  trackShares,
 } from '../src/lib/scenarios';
 import {
   compareReports,
@@ -290,7 +291,7 @@ test('share permalinks round-trip metrics, strip private text/errors, rewrite lo
   const hostileDecoded = decodeShareHash(`${SHARE_HASH_PREFIX}${hostileB64}`);
   assert.ok(hostileDecoded !== null);
   assert.equal(({} as Record<string, unknown>).polluted, undefined);
-  assert.equal(hostileDecoded.report.verdict?.length, 220);
+  assert.equal(hostileDecoded.report.verdict?.length, 320);
   const hl = hostileDecoded.report.providers[0] as unknown as Record<string, unknown>;
   assert.equal(Object.prototype.hasOwnProperty.call(hl, '__proto__'), false);
   assert.equal(hl.failures, undefined);
@@ -367,6 +368,24 @@ test('Studio ROI module & SVG card banner match Rust quality, concurrency, open-
   const olRoi = computeMonthlyRoi(openLoop, 1_000_000);
   assert.ok(olRoi !== null);
   assert.ok(Math.abs(olRoi.cheapest.monthlyUsd - 1_000) < 1e-6, `got ${olRoi.cheapest.monthlyUsd}`);
+});
+
+test('trackShares keeps the real TTFT share and scales finished lanes to the slowest one', () => {
+  const lane = {
+    provider: 'p', model: 'm', tokens: 10, elapsed_ms: 500, ttfb_ms: 450, server_ms: null,
+    live_tps: 100, rounds_done: 4, expected_rounds: 4, finished: true, error: null,
+    ratelimit: null, preview: '',
+  };
+  // 90% of the time went to the first token: no cap hides it.
+  assert.deepEqual(trackShares(lane, 1000), { ttfb: 45, gen: 5 });
+  assert.deepEqual(trackShares({ ...lane, elapsed_ms: 1000, ttfb_ms: 200 }, 1000), { ttfb: 20, gen: 80 });
+  // Other lanes still running: a finished lane fills its track.
+  assert.deepEqual(trackShares(lane, null), { ttfb: 90, gen: 10 });
+  // A streaming lane shows progress, and bad input never leaves 0..100.
+  const live = trackShares({ ...lane, finished: false, rounds_done: 1 }, null);
+  assert.ok(live.ttfb + live.gen > 0 && live.ttfb + live.gen <= 96);
+  const bad = trackShares({ ...lane, elapsed_ms: Number.NaN, ttfb_ms: 9e9 }, Number.NaN);
+  assert.ok(bad.ttfb === 0 && bad.gen === 100);
 });
 
 test('buildCompletedLiveLanes materializes timing telemetry and aggregator SVG labels avoid prefix truncation', () => {
