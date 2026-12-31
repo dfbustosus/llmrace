@@ -9,7 +9,7 @@ use super::spec::{
 };
 use super::stream::{BedrockStream, EventStream, MockStream, SseStream};
 use crate::error::{Error, Result};
-use body::{build_body, requires_completion_tokens};
+use body::{build_body, is_adaptive_claude, requires_completion_tokens};
 use std::time::Duration;
 
 pub use models::list_models;
@@ -772,6 +772,9 @@ pub async fn stream_completion(
     req: &CompletionRequest<'_>,
 ) -> Result<EventStream> {
     if spec.wire == Wire::Mock {
+        if let Some(reply) = crate::demo::reply(req.model, req.prompt) {
+            return Ok(EventStream::Mock(MockStream::scripted(reply)));
+        }
         return Ok(EventStream::Mock(MockStream::new(
             Duration::from_millis(12),
             24,
@@ -792,12 +795,23 @@ pub fn split_model_override(entry: &str) -> Option<(String, String)> {
     Some((provider.to_string(), model.to_string()))
 }
 
-/// `true` for reasoning models (gpt-5 family, o-series): they think before
-/// the first visible token and reject `max_tokens` in favor of
+/// `true` for OpenAI reasoning models (gpt-5 and later, o-series): they
+/// think before the first visible token and reject `max_tokens` in favor of
 /// `max_completion_tokens`.
 #[must_use]
 pub fn is_reasoning_model(model: &str) -> bool {
     requires_completion_tokens(model)
+}
+
+/// `true` for models that think by default, so hidden tokens count toward
+/// the output cap: every [`is_reasoning_model`], gpt-oss, and Claude 5 and
+/// later.
+///
+/// Broader than [`is_reasoning_model`], which also licenses inferring hidden
+/// token counts from stream chunks. That inference is only valid for OpenAI.
+#[must_use]
+pub fn thinks_by_default(model: &str) -> bool {
+    is_reasoning_model(model) || is_adaptive_claude(model) || model.contains("gpt-oss")
 }
 
 pub(in crate::provider) fn parse_retry_after(
