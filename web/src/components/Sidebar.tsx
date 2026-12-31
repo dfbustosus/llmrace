@@ -185,7 +185,7 @@ export function Sidebar({
               {isStandalone
                 ? activeScenario.tagline
                 : configuredLiveCount > 0
-                  ? `${configuredLiveCount} live provider(s) ready below — or replay a reference preset.`
+                  ? `${configuredLiveCount} live provider(s) ready below — or replay a simulated example.`
                   : activeScenario.tagline}
             </p>
           </div>
