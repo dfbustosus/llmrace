@@ -5,8 +5,8 @@
 | Metric | Definition |
 |--------|------------|
 | **TTFT** | Time to first streamed content or tool-call delta (includes DNS, TCP/TLS, queueing, and reasoning prefill). Usage-only chunks never start the TTFT clock. JSON keeps `mean_ttfb_ms` and `ttft_ms`. |
-| **TPOT** | Time per output token: effective generation window divided by completion tokens (`tpot_p50_ms`, `tpot_p95_ms`). |
-| **Tokens/s & Goodput** | Completion tokens divided by the effective generation window `max(total − TTFB, server_ms)`. Table ranking uses **goodput** (`tokens/s × success_rate`) so error-prone lanes cannot win on surviving rounds. |
+| **TPOT** | Time per output token: effective generation window divided by the tokens generated in it (`tpot_p50_ms`, `tpot_p95_ms`). |
+| **Tokens/s & Goodput** | Tokens generated in the effective window divided by that window, `max(total − TTFB, server_ms)`. When the provider reports no server time, hidden reasoning tokens are left out because they were generated before the window opened. Table ranking uses **goodput** (`tokens/s × success_rate`) so error-prone lanes cannot win on surviving rounds. |
 | **ITL p50 / p95 / p99 & Stutters** | Distribution of inter-token arrival gaps during streaming (including tool-call argument chunks). Gaps > 250 ms count as visible stutters. Compare ITL across lanes measured in the *same* race. |
 | **Latency p50 / p95 & Per-Request Tails** | Linear-interpolation percentiles across rounds plus per-request tails (`request_ttfb_p{50,95,99}_ms`, `request_total_p{50,95,99}_ms`) and `achieved_rps` / `wall_tokens_per_sec` under `--concurrency` and `--rps`. |
 | **Mean ± 95% CI & Welch's t-test** | Student-t 95% confidence interval on mean latency, 3σ outlier flagging (`†`), and Welch's t-test between top two lanes (`p < 0.05`). |
@@ -17,7 +17,7 @@
 ## Measurement Integrity Guarantees
 
 1. **Warmup isolation:** One warmup round per lane absorbs TCP/TLS handshakes. Use `--warmup-mode probe` to prevent warmup from priming your workload's KV prefix cache; mixed cache samples are labeled `Cache mix`.
-2. **Reasoning model honesty:** Hidden reasoning time stays in TTFT, and effective generation window uses `max(total − TTFB, server_ms)` so burst delivery after thinking cannot inflate tok/s. Gemini `thoughtsTokenCount` is billed on top of `candidatesTokenCount`; OpenAI `completion_tokens` already includes `reasoning_tokens` and is never double-counted.
+2. **Reasoning model honesty:** Hidden reasoning time stays in TTFT, and effective generation window uses `max(total − TTFB, server_ms)` so burst delivery after thinking cannot inflate tok/s. Without `server_ms`, reported reasoning tokens are excluded from tok/s for the same reason. They still count toward cost. Gemini `thoughtsTokenCount` is billed on top of `candidatesTokenCount`; OpenAI `completion_tokens` already includes `reasoning_tokens` and is never double-counted.
 3. **Every attempt retained:** Concurrent rounds record every request outcome. Partial failures count in both round and request failure rates; retries reissue only failed requests while round wall time includes retry latency and `Retry-After` backoff (capped at 30s).
 4. **Open-loop arrival scheduling:** `--rps` / `--ramp-rps` (`--arrival constant|poisson`) dispatches requests on an independent wall-clock schedule (deterministic SplitMix64 Poisson Common Random Numbers across lanes) bounded by `--max-in-flight`, avoiding coordinated omission.
 5. **Deterministic identity hashes:**
