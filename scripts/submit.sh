@@ -41,10 +41,40 @@ while [ $# -gt 0 ]; do
 done
 
 BIN="${LLMRACE_BIN:-llmrace}"
+
+detect_hardware() {
+    os="$(uname -s)"
+    arch="$(uname -m)"
+    cores="$(getconf _NPROCESSORS_ONLN 2>/dev/null || echo 1)"
+    chip=""
+    ram=""
+    case "$os" in
+        Darwin)
+            chip="$(sysctl -n machdep.cpu.brand_string 2>/dev/null | tr -d '\n')"
+            bytes="$(sysctl -n hw.memsize 2>/dev/null || true)"
+            if [ -n "$bytes" ]; then
+                ram="$(( (bytes + 536870912) / 1073741824 ))GB"
+            fi
+            ;;
+        Linux)
+            chip="$(awk -F: '/model name|Model/ {gsub(/^[ \t]+/, "", $2); print $2; exit}' /proc/cpuinfo 2>/dev/null)"
+            kb="$(awk '/MemTotal:/ {print $2; exit}' /proc/meminfo 2>/dev/null)"
+            if [ -n "$kb" ]; then
+                ram="$(( (kb * 1024 + 536870912) / 1073741824 ))GB"
+            fi
+            ;;
+    esac
+    if [ -n "$chip" ] && [ -n "$ram" ]; then
+        printf '%s · %s · %s cores' "$chip" "$ram" "$cores"
+    elif [ -n "$chip" ]; then
+        printf '%s · %s cores' "$chip" "$cores"
+    else
+        printf '%s %s · %s cores' "$os" "$arch" "$cores"
+    fi
+}
+
 if [ -z "$HARDWARE" ]; then
-    # The race itself stamps the precise host hardware tag into race.json;
-    # this coarse default is only the leaderboard label fallback.
-    HARDWARE="$(uname -s) $(uname -m) · local"
+    HARDWARE="$(detect_hardware)"
 fi
 if [ -z "$CONTRIBUTOR" ]; then
     CONTRIBUTOR="$(git config user.name 2>/dev/null || echo your-github-handle)"
@@ -56,9 +86,9 @@ SUBMISSION="benchmarks/submissions/${SLUG}.json"
 
 if [ -n "$PROVIDERS" ]; then
     # shellcheck disable=SC2086
-    RACE_CMD="$BIN $PROVIDERS --preset $PRESET -n $RUNS --warmup 1 --winner --json --out race.md"
+    RACE_CMD="$BIN $PROVIDERS --preset $PRESET -n $RUNS --warmup 1 --winner --json --out race.md --tag \"$HARDWARE\""
 else
-    RACE_CMD="$BIN --local --preset $PRESET -n $RUNS --warmup 1 --winner --json --out race.md"
+    RACE_CMD="$BIN --local --preset $PRESET -n $RUNS --warmup 1 --winner --json --out race.md --tag \"$HARDWARE\""
 fi
 VERIFY_CMD="python3 scripts/verify_leaderboard_submission.py --json-file race.json --hardware-tag \"$HARDWARE\" --category $CATEGORY --contributor $CONTRIBUTOR --write-submission $SUBMISSION --sync-leaderboard"
 
@@ -76,8 +106,12 @@ if [ "$DRY_RUN" = "1" ]; then
     exit 0
 fi
 
-# shellcheck disable=SC2086
-$RACE_CMD
+if [ -n "$PROVIDERS" ]; then
+    # shellcheck disable=SC2086
+    $BIN $PROVIDERS --preset "$PRESET" -n "$RUNS" --warmup 1 --winner --json --out race.md --tag "$HARDWARE"
+else
+    $BIN --local --preset "$PRESET" -n "$RUNS" --warmup 1 --winner --json --out race.md --tag "$HARDWARE"
+fi
 python3 scripts/verify_leaderboard_submission.py \
     --json-file race.json \
     --hardware-tag "$HARDWARE" \
