@@ -1,0 +1,14 @@
+# yaml-language-server: $schema=https://aka.ms/winget-manifest.installer.1.6.0.schema.json
+PackageIdentifier: dfbustosus.llmrace
+PackageVersion: 1.59.0
+InstallerType: zip
+NestedInstallerType: portable
+NestedInstallerFiles:
+  - RelativeFilePath: llmrace-v1.59.0-x86_64-pc-windows-msvc\bin\llmrace.exe
+    PortableCommandAlias: llmrace
+Installers:
+  - Architecture: x64
+    InstallerUrl: https://github.com/dfbustosus/llmrace/releases/download/v1.59.0/llmrace-v1.59.0-x86_64-pc-windows-msvc.zip
+    InstallerSha256: 0A1F673CCFB6AA2807C73C59FC31CD3569602A23E09EC3C48DFC1FE225942313
+ManifestType: installer
+ManifestVersion: 1.6.0
