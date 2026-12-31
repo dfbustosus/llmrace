@@ -7,6 +7,26 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.60.0] - 2026-12-31
+
+Leaderboard data-quality and install-channel release: `--local` now stamps chip + RAM onto hardware tags, community submissions require 5 measured rounds, podium scores are computed from the same rounded card metrics CI recomputes, a real Ollama vs llama.cpp M5 Pro seed landed, Scoop tracks 1.59.0, and a winget manifest is published in-repo. Binary- and community-facing only; no public library API, report schema, or `docs/schema.json` change.
+
+### Changed
+
+- **Host hardware auto-tag (`src/main/resolve.rs`):** `--local` and Studio `/api/meta` now prefer `Apple M5 Pro · 48GB · 18 cores` (chip + RAM + cores) over the previous `macos aarch64 · 18 cores` fallback. macOS reads `sysctl`; Linux reads `/proc/cpuinfo` and `/proc/meminfo`; other platforms keep the OS/arch/cores fallback. Labels stay within the 80-character `--tag` cap.
+- **Leaderboard submission bar (`scripts/verify_leaderboard_submission.py`, `.github/ISSUE_TEMPLATE/hardware-shootout.yml`):** community entries now require at least 5 measured rounds (was 3), matching the README warning that a short run can pick the wrong model.
+
+### Added
+
+- **Windows winget manifest (`packaging/winget/`)** (#179): version/installer/locale manifests for the official `x86_64-pc-windows-msvc` zip, installable with `winget install --manifest …`.
+- **Engine-vs-engine leaderboard seed (`benchmarks/submissions/apple-m5-pro-48gb-ollama-vs-llama-cpp-coding.json`):** real measured `llama3.2:3b` race, llama.cpp vs Ollama, on Apple M5 Pro 48GB, produced by `scripts/submit.sh`.
+
+### Fixed
+
+- **Leaderboard podium rounding (`scripts/verify_leaderboard_submission.py`):** submission scores are now computed from the same rounded TTFT/p95/goodput values stored on the card. A real Ollama vs llama.cpp race previously stored `69.0` and failed CI recompute at `68.8`.
+- **Scoop manifest (`packaging/scoop/llmrace.json`):** bumped from stale 1.57.0 to 1.59.0 with the matching release SHA-256.
+- **`scripts/submit.sh`:** auto-detects chip + RAM when `HARDWARE` is omitted and stamps `--tag` onto the race so the card and leaderboard label match.
+
 ## [1.59.0] - 2026-12-27
 
 Community flywheel and contributor-quality release: core module decomposition (#158), one-command contributor checks with devcontainer, patch-coverage gating, one-command leaderboard submission (`scripts/submit.sh`), two new real Apple M5 Pro leaderboard shootouts, and the contributor ladder with a 48h review SLA. Binary- and community-facing only; no public library API, report schema, or `docs/schema.json` change.
