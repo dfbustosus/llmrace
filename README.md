@@ -44,6 +44,25 @@ Send the exact same streaming request to **26+ cloud and local providers** simul
   </a>
 </p>
 
+### Try it in 10 seconds: no API key, no network
+
+```bash
+uvx llmrace --demo
+```
+
+```text
+#    Model             p95     TTFT    Pass   Tok/s
+1    demo-fast       221ms    121ms    6/12   122.9
+2    demo-balanced   252ms    141ms   12/12   110.6
+3    demo-slow       520ms    322ms   12/12    61.5
+
+  🥇 demo-balanced     score 91.2
+  🥈 demo-fast         score 77.8
+  🥉 demo-slow         score 51.9
+```
+
+The lanes are simulated, but the timing, grading, and scoring code is the same one that races real models. `demo-fast` wins on raw speed and breaks the requested JSON Schema on half the prompts. A speed-only benchmark would have picked it.
+
 ### Live Studio terminal race, on real local models
 
 <p align="center">
@@ -62,15 +81,14 @@ brew install dfbustosus/tap/llmrace
 uvx llmrace --ui
 pip install llmrace
 
-# Prebuilt static binary via cargo-binstall, mise, Windows Scoop, or winget
+# Prebuilt static binary via cargo-binstall, mise, or Windows Scoop
 cargo binstall llmrace
 mise use -g ubi:dfbustosus/llmrace
 scoop install https://raw.githubusercontent.com/dfbustosus/llmrace/main/packaging/scoop/llmrace.json
-winget install --manifest https://raw.githubusercontent.com/dfbustosus/llmrace/main/packaging/winget/dfbustosus.llmrace.installer.yaml
 
 # Shell / Nix (SHA-256 verified)
 curl -fsSL https://raw.githubusercontent.com/dfbustosus/llmrace/main/install.sh | sh
-nix run github:dfbustosus/llmrace -- mock mock --no-tui -n 3 --warmup 0 --winner
+nix run github:dfbustosus/llmrace -- --demo
 
 # Multi-arch Docker (3 MB FROM-scratch image also available)
 docker run --rm -e OPENAI_API_KEY ghcr.io/dfbustosus/llmrace openai -n 5 --card
@@ -90,7 +108,7 @@ llmrace --local --winner --card
 
 # 3. Race cloud models on a built-in benchmark pack, rank by $/pass, project monthly ROI
 llmrace openai anthropic gemini groq \
-  --preset coding --winner --card --html \
+  --preset coding --max-tokens 1024 --winner --card --html \
   --tag "us-east-1" --monthly-requests 1m \
   --weights ttfb=20,tps=20,task=30,cost_per_pass=30
 
@@ -162,14 +180,14 @@ llmrace openai groq -n 5 \
 ```
 
 <details>
-<summary>Preview: sticky PR comment posted automatically on pull requests</summary>
+<summary>Preview: sticky PR comment posted automatically on pull requests (illustrative numbers)</summary>
 
 > ### ✅ llmrace CI Gate — Passed
 >
 > | Rank | Lane | Goodput | TTFT | p95 | Pass | $/pass |
 > |---:|---|---:|---:|---:|---:|---:|
-> | 🥇 | `groq` (`llama-3.3-70b-versatile`) | **284.2 tok/s** | 142 ms | 318 ms | 5/5 | $0.00004 |
-> | 🥈 | `openai` (`gpt-4o-mini`) | 94.8 tok/s | 310 ms | 612 ms | 5/5 | $0.00002 |
+> | 🥇 | `groq` (`openai/gpt-oss-120b`) | **284.2 tok/s** | 142 ms | 318 ms | 5/5 | $0.00004 |
+> | 🥈 | `openai` (`gpt-6-luna`) | 94.8 tok/s | 310 ms | 612 ms | 5/5 | $0.00002 |
 >
 > ⚖ **Welch t-test:** `groq` vs `openai` — Δ −294 ms, statistically significant (`p = 0.002`)
 
