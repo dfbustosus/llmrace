@@ -1,6 +1,6 @@
 # External Distribution & Directory Submissions Kit
 
-Ready-to-paste launch posts and submissions for Show HN, Reddit (`r/LocalLLaMA`, `r/rust`), X/Bluesky, newsletters, curated awesome-lists, MCP registries, GitHub Marketplace, and model-launch-day benchmarks. Every claim below is verified against `llmrace` `v1.59.0+`.
+Ready-to-paste launch posts and submissions for Show HN, Reddit (`r/LocalLLaMA`, `r/rust`), X/Bluesky, newsletters, curated awesome-lists, MCP registries, GitHub Marketplace, and model-launch-day benchmarks. Every claim below is verified against `llmrace` `v1.60.0+`.
 
 ---
 
@@ -33,7 +33,7 @@ Ready-to-paste launch posts and submissions for Show HN, Reddit (`r/LocalLLaMA`,
 ### `r/LocalLLaMA` (Attach native 1440×900 demo video)
 - **Title:** `I built a single-binary local Web Studio + CLI (`llmrace --local`) to race MLX, Ollama, llama.cpp, vLLM & cloud models side-by-side with Welch t-tests and 2x PNG shootout cards`
 - **Body:**
-  > Tired of squinting at hand-copied `tok/s` numbers across local engines? `llmrace v1.59.0` auto-detects running local servers (`mlx`, `ollama`, `llamacpp`, `vllm`, `sglang`, `lmstudio`) and races them head-to-head against each other or cloud APIs in a live local browser Studio (`llmrace --ui`) or terminal TUI — and auto-stamps your host hardware (`--tag`) onto a shareable card.
+  > Tired of squinting at hand-copied `tok/s` numbers across local engines? `llmrace v1.60.0` auto-detects running local servers (`mlx`, `ollama`, `llamacpp`, `vllm`, `sglang`, `lmstudio`) and races them head-to-head against each other or cloud APIs in a live local browser Studio (`llmrace --ui`) or terminal TUI — and auto-stamps your host hardware (`--tag`) onto a shareable card.
   >
   > - **Try the Apple Silicon shootout right in your browser (zero install):** https://dfbustosus.github.io/llmrace/studio/#scenario=local-apple-silicon
   > - **Open Hardware Leaderboard (submit your own verified `race.json`):** https://dfbustosus.github.io/llmrace/leaderboard/
