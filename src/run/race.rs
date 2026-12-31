@@ -9,12 +9,66 @@ use super::reports::{
 use anyhow::Result;
 use llmrace::bench::LaneSummary;
 use llmrace::report;
+use std::collections::BTreeMap;
 use std::io::IsTerminal as _;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
+/// API key variables that are not set, each with the lanes that need it.
+fn missing_keys(cfg: &RunConfig) -> BTreeMap<&str, Vec<&str>> {
+    let mut missing: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
+    for lane in &cfg.providers {
+        if let Some(env) = lane.api_key_env.as_deref() {
+            if std::env::var(env).is_err() {
+                let lanes = missing.entry(env).or_default();
+                if !lanes.contains(&lane.id.as_ref()) {
+                    lanes.push(lane.id.as_ref());
+                }
+            }
+        }
+    }
+    missing
+}
+
+/// `true` when something downstream reads this run's files or metrics, so a
+/// race that cannot start must still write them.
+fn has_report_consumer(cfg: &RunConfig) -> bool {
+    cfg.json
+        || cfg.csv
+        || cfg.html
+        || cfg.card
+        || cfg.junit
+        || cfg.sarif
+        || cfg.record
+        || cfg.pr_comment.is_some()
+        || cfg.push_gateway.is_some()
+        || cfg.prom_output.is_some()
+        || cfg.baseline.is_some()
+        || cfg.out != crate::DEFAULT_REPORT_PATH
+}
+
+fn print_missing_keys(missing: &BTreeMap<&str, Vec<&str>>) {
+    for env in missing.keys() {
+        eprintln!("  {env} is not set: export {env}=... and run again");
+    }
+    eprintln!(
+        "  hint: run `llmrace --doctor` to check keys & local servers, or `llmrace --demo` to try offline"
+    );
+}
+
 /// Runs one full race (or sweep) and returns the process exit code and summaries.
 pub(crate) async fn run_race(cfg: RunConfig) -> Result<(i32, Vec<LaneSummary>)> {
+    let missing = missing_keys(&cfg);
+    let no_lane_can_start = cfg.providers.iter().all(|lane| {
+        lane.api_key_env
+            .as_deref()
+            .is_some_and(|env| missing.contains_key(env))
+    });
+    if no_lane_can_start && !cfg.providers.is_empty() && !has_report_consumer(&cfg) {
+        eprintln!("\u{2717} nothing to race: no API key is set for these providers");
+        print_missing_keys(&missing);
+        return Ok((1, Vec::new()));
+    }
     let stop = Arc::new(AtomicBool::new(false));
     let _signal_guard = (cfg.no_tui || !std::io::stdout().is_terminal()).then(|| {
         SignalGuard::with_flag(
@@ -43,12 +97,14 @@ pub(crate) async fn run_race_with_stop(
         };
         let rounds_desc = match cfg.bench.duration_secs {
             Some(secs) => format!("{secs}s"),
+            None if cfg.bench.runs == 1 => "1 round".to_string(),
             None => format!("{} rounds", cfg.bench.runs),
         };
         cfg.status(format!(
-            "\u{1f3c1} llmrace v{} — {} providers × {} ({} warmup, {})",
+            "\u{1f3c1} llmrace v{} — {} provider{} × {} ({} warmup, {})",
             env!("CARGO_PKG_VERSION"),
             cfg.providers.len(),
+            if cfg.providers.len() == 1 { "" } else { "s" },
             rounds_desc,
             cfg.bench.warmup,
             load_label,
@@ -65,6 +121,11 @@ pub(crate) async fn run_race_with_stop(
                 "   prompt: \"{}\"\n",
                 cfg.prompt.replace('\n', " ")
             ));
+        }
+    }
+    if !cfg.quiet {
+        for (env, lanes) in missing_keys(&cfg) {
+            eprintln!("note: {env} is not set, so {} will fail", lanes.join(", "));
         }
     }
     if cfg.bench.tools {
@@ -180,18 +241,7 @@ pub(crate) async fn run_race_with_stop(
     if llmrace::gates::all_lanes_failed(&summaries) {
         eprintln!("\n✗ every provider failed — no metrics were measured");
         if !cfg.quiet {
-            let missing: std::collections::BTreeSet<&str> = cfg
-                .providers
-                .iter()
-                .filter(|p| !p.is_available())
-                .filter_map(|p| p.api_key_env.as_deref())
-                .collect();
-            for env in missing {
-                eprintln!("  {env} is not set: export {env}=... and run again");
-            }
-            eprintln!(
-                "  hint: run `llmrace --doctor` to check keys & local servers, or `llmrace --demo` to try offline"
-            );
+            print_missing_keys(&missing_keys(&cfg));
         }
         gate_failed = true;
     }
