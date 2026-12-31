@@ -11,7 +11,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - **Short answer warning:** when answers end within 150 ms of the first token, the terminal and Markdown report say tok/s is not reliable and to compare latency. Ranking is unchanged.
 - Built-in prices for `openrouter/openai/gpt-oss-120b` and `openrouter/x-ai/grok-4.20`.
-- **Additive public library API (semver minor notice):** `report::{short_answer_warning, short_answer_note}`.
+- **Additive public library API (semver minor notice):** `report::{short_answer_warning, short_answer_note}` and `doctor::Status::Info`.
+
+### Changed
+
+- **`llmrace --doctor`** lists providers without a key and local servers that are not running under "Not set up (optional)" instead of marking each one as a warning. `--doctor --json` keeps the same status values.
+
+### Fixed
+
+- `--doctor` no longer offers an older release as an update when your build is newer than the one on crates.io.
 
 ## [1.62.0] - 2026-12-31
 
