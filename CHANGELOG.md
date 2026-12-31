@@ -12,6 +12,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Default models (`src/provider/spec.rs`):** several defaults had been shut down by their providers, so `llmrace anthropic groq` could fail with a valid key. New defaults: `openai`, `openai-responses` and `openrouter` use GPT-6 Luna (`gpt-4o-mini` stops on 2027-01-14), `anthropic` uses `claude-haiku-5-5`, `groq`, `cerebras` and `sambanova` use gpt-oss-120b, `together` uses `MiniMaxAI/MiniMax-M3.1-Flash`, `deepseek` uses `deepseek-flash`, `xai` uses `grok-4.20-0309-non-reasoning`, and `deepinfra` uses `Meta-Llama-3.1-8B-Instruct-Turbo`. **If a CI baseline relied on a default, pin the model (`provider=model`) or record a new baseline.**
 - **Token-cap note:** the "reasoning models think first" note now also covers gpt-oss and Claude 5 and later.
 - `--list` columns line up for long model names.
+- **P-values below 0.001** print as `p < 0.001` instead of `p = 0.000` in the terminal, Markdown, SVG, and regression output.
+- **README comparison table** rewritten against each project's current docs, with advice on when another tool fits better.
 
 ### Added
 
@@ -19,6 +21,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Unknown provider names suggest the nearest match (`opnai` → `openai`).
 - Built-in prices for the new default models. The `mistral-small-latest` input price is now $0.15.
 - `llms.txt` and per-page docs entries in the sitemap.
+- When every lane fails, the error names each API key that is not set.
+- The weekly pricing audit also checks default models, and reports any that a provider no longer lists or that expire within 60 days.
 - **Additive public library API (semver minor notice):** `demo::{lanes, PRESET, RUNS, TAG}`, `provider::thinks_by_default`.
 
 ### Fixed

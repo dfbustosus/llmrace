@@ -245,7 +245,7 @@ impl RegressionReport {
             for m in &c.metrics {
                 let mark = if m.regressed { " ✗" } else { "" };
                 let p_note = match m.p_value {
-                    Some(p) if p < 0.05 => format!(" p={p:.3}"),
+                    Some(p) if p < 0.05 => format!(" {}", crate::stats::significant_p(p)),
                     Some(p) => format!(" p={p:.2} n.s."),
                     None => String::new(),
                 };

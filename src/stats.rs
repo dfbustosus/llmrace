@@ -284,6 +284,16 @@ pub fn t_two_sided_p(t: f64, df: f64) -> f64 {
     p.clamp(0.0, 1.0)
 }
 
+/// Formats a significant p-value: `p = 0.012`, or `p < 0.001` when rounding
+/// would print an impossible `0.000`.
+pub(crate) fn significant_p(p: f64) -> String {
+    if p < 0.001 {
+        "p < 0.001".to_string()
+    } else {
+        format!("p = {p:.3}")
+    }
+}
+
 /// Regularized incomplete beta function `I_x(a, b)` via the continued
 /// fraction expansion (Lentz's method) — the standard Numerical Recipes
 /// formulation, accurate to roughly 1e-10 for the ranges used here.
@@ -492,6 +502,14 @@ fn ln_gamma(x: f64) -> f64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn significant_p_never_prints_zero() {
+        assert_eq!(significant_p(0.0), "p < 0.001");
+        assert_eq!(significant_p(0.000_9), "p < 0.001");
+        assert_eq!(significant_p(0.001), "p = 0.001");
+        assert_eq!(significant_p(0.042), "p = 0.042");
+    }
 
     #[test]
     fn sample_sorting_with_nan_does_not_panic() {

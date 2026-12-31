@@ -136,16 +136,21 @@ llmrace ollama=llama3.2:3b ollama=qwen2.5:3b --preset coding -n 5 --repeat 5
 
 ## How it compares
 
-| Capability | **llmrace** | Promptfoo / DeepEval | vLLM bench | Artificial Analysis |
-| :--- | :---: | :---: | :---: | :---: |
-| Single static safe-Rust binary (zero runtime deps) | ✅ | ❌ | ❌ | ❌ |
-| Embedded local Web Studio (`--ui`) + live terminal TUI | ✅ | partial | ❌ | ❌ |
-| Zero-config local engine discovery (`--local`) | ✅ | ❌ | ❌ | ❌ |
-| Welch t-test significance & `--require-significance` | ✅ | ❌ | ❌ | ❌ |
-| Reasoning token split & prefix-cache cold/warm TTFT | ✅ | ❌ | partial | partial |
-| Open-loop Poisson load curves (`--rps`, `--ramp-rps`) | ✅ | ❌ | ✅ | ❌ |
-| Prompt grading, multimodal vision, multi-tool evals & `$/pass` ROI | ✅ | ✅ | ❌ | ❌ |
-| Per-prompt CI gate + declarative `--slo` + JUnit/SARIF + MCP | ✅ | partial | ❌ | ❌ |
+Checked against each project's public docs in December 2026. "Not documented" means we did not find it there. [Open an issue](https://github.com/dfbustosus/llmrace/issues) if a row is wrong or out of date.
+
+| | **llmrace** | Promptfoo | vLLM `bench serve` |
+| :--- | :--- | :--- | :--- |
+| Main job | Compare speed, cost, and correctness across providers | Evaluate prompts and model outputs | Load-test an inference server |
+| Runtime | One static binary | Node.js | Python (vLLM) |
+| Finds running local servers | Yes (`--local`) | Not documented | No, you give it a host and port |
+| Significance test between lanes | Welch's t-test | Not documented | Not documented |
+| Open-loop Poisson load | Yes (`--rps`) | Not documented | Yes |
+| Output grading | Yes | Yes, with a wider set of assertions | No |
+| Web UI | Yes (`--ui`) | Yes | HTML timeline plot |
+| CI | Baselines, SLOs, GitHub Action, JUnit, SARIF | Assertions, GitHub Action, JUnit | Not documented |
+| MCP server | Yes | Yes | Not documented |
+
+**When to use something else:** Promptfoo if you mostly care about output quality and red teaming. DeepEval if you want LLM metrics inside pytest. vLLM's own benchmark if you are tuning one vLLM server. [Artificial Analysis](https://artificialanalysis.ai/) if you want published numbers without running anything.
 
 ## Shareable benchmark cards (`--card`)
 

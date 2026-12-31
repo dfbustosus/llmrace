@@ -336,7 +336,8 @@ fn compute_verdict(summaries: &[LaneSummary]) -> Option<String> {
         if delta.is_finite() && p.is_finite() {
             if significant {
                 line.push_str(&format!(
-                    " · Welch vs {runner_name}: \u{0394} {delta:+.0} ms, significant (p={p:.3})"
+                    " · Welch vs {runner_name}: \u{0394} {delta:+.0} ms, significant ({})",
+                    crate::stats::significant_p(p)
                 ));
             } else {
                 line.push_str(&format!(
