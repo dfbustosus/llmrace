@@ -7,11 +7,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-### Fixed
-
-- **Studio timing bars:** time to first token was capped at 60% of the bar and finished lanes all had the same length. Bars now show the real split, and their length compares latency across lanes.
-- **Shared Studio links** no longer cut the verdict off at 220 characters.
-
 ## [1.62.0] - 2026-12-31
 
 Measurement accuracy release: tokens/s no longer counts hidden reasoning that happened before the first visible word, and correct answers written with Unicode spaces pass.
@@ -24,12 +19,15 @@ Measurement accuracy release: tokens/s no longer counts hidden reasoning that ha
 
 ### Added
 
-- **Additive public library API (semver minor notice):** `RunMetrics::window_tokens`.
+- **Rate limit note:** when a lane loses rounds to HTTP 429, the terminal says how many and that the limit is on the account or key, not a model error.
+- **Additive public library API (semver minor notice):** `RunMetrics::window_tokens` and `RunMetrics::reasoning_uncounted`.
 
 ### Fixed
 
-- **Inflated tokens/s for reasoning models:** when a provider reports hidden reasoning tokens but no server time (OpenRouter, for example), those tokens were divided by only the time after the first visible word. One-word answers showed over 200,000 tok/s and could win the race. Hidden tokens are now left out of tokens/s, goodput and TPOT in that case. Cost and token counts are unchanged. **If a CI baseline includes a reasoning model, record a new one:** its old tokens/s is too high, so `--baseline` can report a regression that did not happen.
+- **Inflated tokens/s for reasoning models:** when a provider reports hidden reasoning tokens but no server time (OpenRouter, for example), those tokens were divided by only the time after the first visible word. Models that stream thinking without a count, such as Claude thinking and local models through Ollama, had the same problem. One-word answers showed over 200,000 tok/s and could win the race. Hidden tokens are now left out of tokens/s, goodput and TPOT in that case. Cost and token counts are unchanged. **If a CI baseline includes a reasoning model, record a new one:** its old tokens/s is too high, so `--baseline` can report a regression that did not happen.
 - **Correct answers marked wrong:** `exact`, `contains` and `regex` checks now accept Unicode spaces such as U+202F where a plain space is expected. gpt-oss-120b writes `O(log n)` that way and failed the `coding` preset's Big-O prompt every time.
+- **Studio timing bars:** time to first token was capped at 60% of the bar and finished lanes all had the same length. Bars now show the real split, and their length compares latency across lanes.
+- **Shared Studio links** no longer cut the verdict off at 220 characters.
 
 ## [1.61.0] - 2026-12-31
 
