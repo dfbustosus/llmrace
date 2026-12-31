@@ -71,6 +71,9 @@ pub(super) fn write_reports_full(
     if let Some(note) = report::sampling_note(&cfg.bench.sampling) {
         report::insert_note(&mut md, &note);
     }
+    if let Some(note) = report::short_answer_note(summaries) {
+        report::insert_note(&mut md, &note);
+    }
     if let Some(note) = report::cache_note(summaries) {
         report::insert_note(&mut md, &note);
     }
