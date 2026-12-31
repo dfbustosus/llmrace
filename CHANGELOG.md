@@ -7,9 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.62.0] - 2026-12-31
+
+Measurement accuracy release: tokens/s no longer counts hidden reasoning that happened before the first visible word, and correct answers written with Unicode spaces pass.
+
 ### Changed
 
 - **`llmrace -h`** lists the common options with examples, about 60 lines instead of 155. `--help` still lists every option.
+- **README, social preview and launch posts** show a real six-model race instead of simulated provider numbers.
 - **Missing API keys:** when no lane has its key, the race stops at once and names each variable, instead of printing an empty table and writing a report. Runs that write JSON, JUnit, SARIF or other report files still write them. When only some keys are missing, a note says which lanes will fail before the race starts.
 
 ### Added
@@ -1422,7 +1427,8 @@ First stable release. The surface is frozen: CLI flags are a contract, library c
 
 - Initial release: race OpenAI, Anthropic, Groq, OpenRouter and local Ollama with a live TUI and markdown/JSON reports.
 
-[Unreleased]: https://github.com/dfbustosus/llmrace/compare/v1.61.0...HEAD
+[Unreleased]: https://github.com/dfbustosus/llmrace/compare/v1.62.0...HEAD
+[1.62.0]: https://github.com/dfbustosus/llmrace/compare/v1.61.0...v1.62.0
 [1.61.0]: https://github.com/dfbustosus/llmrace/compare/v1.60.0...v1.61.0
 [1.60.0]: https://github.com/dfbustosus/llmrace/compare/v1.59.0...v1.60.0
 [1.59.0]: https://github.com/dfbustosus/llmrace/compare/v1.58.0...v1.59.0
