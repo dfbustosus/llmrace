@@ -117,7 +117,7 @@ pub(super) fn build_body(spec: &ProviderSpec, req: &CompletionRequest<'_>) -> se
     let mut body = match spec.wire {
         Wire::Mock => json!(null),
         Wire::OpenAiCompat => {
-            // gpt-5 / o-series reject `max_tokens` (HTTP 400) and require
+            // gpt-5+ / o-series reject `max_tokens` (HTTP 400) and require
             // `max_completion_tokens` instead.
             let cap_key = if requires_completion_tokens(req.model) {
                 "max_completion_tokens"
@@ -370,13 +370,13 @@ fn apply_anthropic_reasoning(target: &mut serde_json::Value, sampling: &Sampling
 
 /// Writes sampling and reasoning controls in each wire's native shape.
 ///
-/// OpenAI reasoning models (gpt-5, o-series) reject `temperature`,
+/// OpenAI reasoning models (gpt-5+, o-series) reject `temperature`,
 /// `top_p` and `seed`; those fields are omitted so a mixed race can still
 /// pin sampling for the classic models beside them. The system prompt is
 /// still sent — those models accept it. Anthropic (and Claude on Bedrock)
 /// reject sending both `temperature` and `top_p` together, so `top_p` is
 /// omitted when `temperature` is set; both are omitted when thinking is
-/// enabled.
+/// enabled and on Claude models that no longer take them.
 fn apply_sampling(body: &mut serde_json::Value, wire: Wire, model: &str, sampling: &Sampling) {
     if sampling.is_unset() {
         return;
@@ -422,7 +422,7 @@ fn apply_sampling(body: &mut serde_json::Value, wire: Wire, model: &str, samplin
         }
         Wire::Anthropic => {
             let thinking_enabled = apply_anthropic_reasoning(body, sampling);
-            if !thinking_enabled {
+            if !thinking_enabled && !claude_omits_sampling(model) {
                 if let Some(t) = sampling.temperature {
                     body["temperature"] = json!(t);
                 }
@@ -475,7 +475,7 @@ fn apply_sampling(body: &mut serde_json::Value, wire: Wire, model: &str, samplin
             } else {
                 false
             };
-            if !claude_thinking {
+            if !claude_thinking && !claude_omits_sampling(model) {
                 if let Some(t) = sampling.temperature {
                     body["inferenceConfig"]["temperature"] = json!(t);
                 }
@@ -693,10 +693,51 @@ fn openai_prompt_cache_key(body: &Value, req: &CompletionRequest<'_>) -> String 
 }
 
 /// OpenAI models that reject `max_tokens` and require
-/// `max_completion_tokens` (gpt-5 family and the o-series reasoning models).
+/// `max_completion_tokens` (gpt-5 and later, and the o-series).
 pub(super) fn requires_completion_tokens(model: &str) -> bool {
     let m = model.rsplit('/').next().unwrap_or(model);
-    m.starts_with("gpt-5") || m.starts_with("o1") || m.starts_with("o3") || m.starts_with("o4")
+    let gpt_major = m
+        .strip_prefix("gpt-")
+        .and_then(|rest| rest.split(['.', '-']).next())
+        .and_then(|major| major.parse::<u32>().ok());
+    gpt_major.is_some_and(|major| major >= 5)
+        || m.starts_with("o1")
+        || m.starts_with("o3")
+        || m.starts_with("o4")
+}
+
+/// `(major, minor)` of a Claude model named `claude-<family>-<major>[-<minor>]`,
+/// with or without a gateway or Bedrock prefix. `None` for older
+/// `claude-3-5-<family>` names and for non-Claude models.
+fn claude_generation(model: &str) -> Option<(u32, u32)> {
+    let lower = model.to_ascii_lowercase();
+    let (_, name) = lower.split_once("claude-")?;
+    let mut parts = name.split(['-', '.', ':', '@']);
+    let family = parts.next()?;
+    if family.is_empty() || !family.bytes().all(|b| b.is_ascii_lowercase()) {
+        return None;
+    }
+    let major = parts.next()?.parse().ok()?;
+    // A long number in the minor position is a snapshot date, not a version.
+    let minor = parts
+        .next()
+        .and_then(|p| p.parse::<u32>().ok())
+        .filter(|minor| *minor < 100)
+        .unwrap_or(0);
+    Some((major, minor))
+}
+
+/// Claude 5 and later think by default.
+pub(super) fn is_adaptive_claude(model: &str) -> bool {
+    claude_generation(model).is_some_and(|(major, _)| major >= 5)
+}
+
+/// Claude models whose documentation says to leave out `temperature` and
+/// `top_p`: Claude 5 and later, and Opus from 4.7.
+fn claude_omits_sampling(model: &str) -> bool {
+    is_adaptive_claude(model)
+        || (model.to_ascii_lowercase().contains("claude-opus-")
+            && claude_generation(model).is_some_and(|generation| generation >= (4, 7)))
 }
 
 fn default_tool_task() -> crate::tools::ToolTask {
@@ -804,6 +845,60 @@ mod tests {
         let body = build_body(&spec, &req("claude-3-5-haiku-latest", top_p_only));
         assert!(body.get("temperature").is_none());
         assert_eq!(body["top_p"].as_f64(), Some(0.9));
+    }
+
+    #[test]
+    fn current_claude_models_drop_sampling_on_anthropic_and_bedrock() {
+        let anthropic = ProviderSpec::anthropic();
+        for model in ["claude-haiku-5-5", "claude-sonnet-5-6", "claude-opus-4-7"] {
+            let body = build_body(&anthropic, &req(model, pinned()));
+            assert!(body.get("temperature").is_none(), "{model}: {body}");
+            assert!(body.get("top_p").is_none(), "{model}: {body}");
+            assert_eq!(body["system"], "Be brief.");
+        }
+        let kept = build_body(&anthropic, &req("claude-opus-4-20250514", pinned()));
+        assert_eq!(kept["temperature"].as_f64(), Some(0.0), "{kept}");
+
+        let bedrock = build_body(
+            &ProviderSpec::bedrock(),
+            &req("global.anthropic.claude-haiku-5-5", pinned()),
+        );
+        assert!(
+            bedrock["inferenceConfig"].get("temperature").is_none(),
+            "{bedrock}"
+        );
+        assert!(
+            bedrock["inferenceConfig"].get("topP").is_none(),
+            "{bedrock}"
+        );
+    }
+
+    #[test]
+    fn model_generation_detection_covers_versions_prefixes_and_dates() {
+        for model in [
+            "gpt-5",
+            "gpt-5.4-nano",
+            "gpt-6-luna",
+            "openai/gpt-6.3-astra",
+            "o3-mini",
+        ] {
+            assert!(requires_completion_tokens(model), "{model}");
+        }
+        for model in ["gpt-4o-mini", "gpt-4.1", "openai/gpt-oss-120b", "llama3.2"] {
+            assert!(!requires_completion_tokens(model), "{model}");
+        }
+        assert_eq!(claude_generation("claude-haiku-5-5"), Some((5, 5)));
+        assert_eq!(
+            claude_generation("anthropic/claude-haiku-4.5"),
+            Some((4, 5))
+        );
+        assert_eq!(claude_generation("claude-sonnet-4-20250514"), Some((4, 0)));
+        assert_eq!(
+            claude_generation("anthropic.claude-sonnet-4-5-20250929-v1:0"),
+            Some((4, 5))
+        );
+        assert_eq!(claude_generation("claude-3-5-haiku-latest"), None);
+        assert_eq!(claude_generation("gpt-6-luna"), None);
     }
 
     #[test]
