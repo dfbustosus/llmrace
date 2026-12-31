@@ -2050,7 +2050,7 @@ fn significance_verdict_distinguishes_signal_from_noise() {
         lane("fast", &[100.0, 102.0, 98.0, 101.0]),
         lane("slow", &[300.0, 302.0, 298.0, 301.0]),
     ]);
-    assert!(clear.contains("significant (p=0.000)"), "{clear}");
+    assert!(clear.contains("significant (p < 0.001)"), "{clear}");
 
     // heavy overlap: both ~200ms with spread
     let noise = llmrace::report::terminal_table(&[
