@@ -208,6 +208,9 @@ pub(crate) async fn run_race_with_stop(
     if !cfg.quiet {
         let table = report::terminal_table(&summaries);
         cfg.status(format!("\n{table}"));
+        if let Some(warning) = report::short_answer_warning(&summaries) {
+            eprintln!("note: {warning}");
+        }
         for note in rate_limit_notes(&summaries) {
             eprintln!("{note}");
         }
