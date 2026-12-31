@@ -180,6 +180,15 @@ pub(crate) async fn run_race_with_stop(
     if llmrace::gates::all_lanes_failed(&summaries) {
         eprintln!("\n✗ every provider failed — no metrics were measured");
         if !cfg.quiet {
+            let missing: std::collections::BTreeSet<&str> = cfg
+                .providers
+                .iter()
+                .filter(|p| !p.is_available())
+                .filter_map(|p| p.api_key_env.as_deref())
+                .collect();
+            for env in missing {
+                eprintln!("  {env} is not set: export {env}=... and run again");
+            }
             eprintln!(
                 "  hint: run `llmrace --doctor` to check keys & local servers, or `llmrace --demo` to try offline"
             );
