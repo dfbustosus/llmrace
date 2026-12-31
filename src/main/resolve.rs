@@ -338,8 +338,80 @@ pub(crate) fn resolve_provider_arg(
             return Ok(spec);
         }
     }
-    ProviderSpec::parse(arg).with_context(|| format!("unknown provider '{arg}' (try --list)"))
+    ProviderSpec::parse(arg).with_context(|| {
+        let id = arg.split_once('=').map_or(arg, |(id, _)| id);
+        let registry = ProviderSpec::registry();
+        let known = registry.iter().map(|p| p.id.as_ref()).chain(
+            config
+                .into_iter()
+                .flat_map(|cfg| cfg.providers.keys().map(String::as_str)),
+        );
+        match closest_name(id, known) {
+            Some(name) => {
+                format!("unknown provider '{arg}'. Did you mean '{name}'? (try --list)")
+            }
+            None => format!("unknown provider '{arg}' (try --list)"),
+        }
+    })
 }
+
+/// Nearest known name within two edits, for "did you mean" hints.
+fn closest_name<'a>(input: &str, known: impl Iterator<Item = &'a str>) -> Option<&'a str> {
+    // Every provider id is short, so a long argument is not a typo of one.
+    if input.len() > 32 {
+        return None;
+    }
+    let input = input.to_ascii_lowercase();
+    known
+        .map(|name| (edit_distance(&input, name), name))
+        .filter(|(distance, name)| *distance <= 2 && *distance < name.len().min(input.len()))
+        .min_by_key(|(distance, _)| *distance)
+        .map(|(_, name)| name)
+}
+
+/// Levenshtein distance over characters.
+fn edit_distance(a: &str, b: &str) -> usize {
+    let b: Vec<char> = b.chars().collect();
+    let mut row: Vec<usize> = (0..=b.len()).collect();
+    for (i, ca) in a.chars().enumerate() {
+        let mut next = Vec::with_capacity(row.len());
+        let mut left = i + 1;
+        next.push(left);
+        for ((cb, diagonal), above) in b.iter().zip(&row).zip(row.iter().skip(1)) {
+            left = (diagonal + usize::from(ca != *cb))
+                .min(above + 1)
+                .min(left + 1);
+            next.push(left);
+        }
+        row = next;
+    }
+    row.last().copied().unwrap_or(0)
+}
+
+/// Turns `--demo` into an ordinary race over the simulated lanes.
+pub(crate) fn apply_demo(cli: &mut Cli, runs_set: bool, warmup_set: bool) {
+    cli.providers = llmrace::demo::lanes()
+        .iter()
+        .map(|lane| format!("{}={}", lane.id, lane.default_model))
+        .collect();
+    cli.preset = Some(llmrace::demo::PRESET.to_string());
+    cli.tag = Some(llmrace::demo::TAG.to_string());
+    cli.winner = true;
+    if !runs_set {
+        cli.runs = llmrace::demo::RUNS;
+    }
+    if !warmup_set {
+        cli.warmup = 0;
+    }
+}
+
+pub(crate) const DEMO_NEXT_STEPS: &str = "\n\
+These lanes are simulated. demo-fast streams quickest but breaks the JSON Schema on\n\
+half the prompts, so with the default weights demo-balanced takes the podium.\n\n\
+Now race real models:\n  \
+  llmrace --local --preset coding --winner             # every local server that is running\n  \
+  llmrace openai anthropic --preset coding --max-tokens 1024 --winner\n  \
+  llmrace --ui                                         # race from your browser";
 
 pub(crate) fn resolve_judge_arg(
     raw: &str,
@@ -362,9 +434,9 @@ pub(crate) fn resolve_judge_arg(
 }
 
 pub(crate) const NO_PROVIDERS_HINT: &str = "no providers configured.\n\n\
-Try the interactive Web Studio or an instant zero-key CLI demo:\n  \
-  llmrace --ui\n  \
-  llmrace mock mock --preset coding --winner --card\n\n\
+See it work first, with no key and no network:\n  \
+  llmrace --demo                   # 5-second simulated race\n  \
+  llmrace --ui                     # interactive Web Studio\n\n\
 Or configure an API key / local model server:\n  \
   export OPENAI_API_KEY=...        # also ANTHROPIC_API_KEY, GEMINI_API_KEY, GROQ_API_KEY, OPENROUTER_API_KEY\n  \
   llmrace ollama                   # or: mlx, vllm, sglang, lmstudio, llamacpp\n  \
