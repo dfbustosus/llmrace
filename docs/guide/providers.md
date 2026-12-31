@@ -6,23 +6,23 @@ Every non-opt-in provider with a matching environment variable races automatical
 
 | Provider | Env var | Default model |
 |----------|---------|---------------|
-| `openai` | `OPENAI_API_KEY` | `gpt-4o-mini` |
-| `openai-responses` | `OPENAI_API_KEY` | `gpt-4o-mini` on `/v1/responses` (opt-in) |
-| `anthropic` | `ANTHROPIC_API_KEY` | `claude-3-5-haiku-latest` |
+| `openai` | `OPENAI_API_KEY` | `gpt-6-luna` |
+| `openai-responses` | `OPENAI_API_KEY` | `gpt-6-luna` on `/v1/responses` |
+| `anthropic` | `ANTHROPIC_API_KEY` | `claude-haiku-5-5` |
 | `gemini` | `GEMINI_API_KEY` | `gemini-3.5-flash-lite` |
-| `groq` | `GROQ_API_KEY` | `llama-3.3-70b-versatile` |
-| `deepseek` | `DEEPSEEK_API_KEY` | `deepseek-chat` |
+| `groq` | `GROQ_API_KEY` | `openai/gpt-oss-120b` |
+| `deepseek` | `DEEPSEEK_API_KEY` | `deepseek-flash` |
 | `mistral` | `MISTRAL_API_KEY` | `mistral-small-latest` |
-| `together` | `TOGETHER_API_KEY` | `Llama-3.3-70B-Instruct-Turbo` |
+| `together` | `TOGETHER_API_KEY` | `MiniMaxAI/MiniMax-M3.1-Flash` |
 | `fireworks` | `FIREWORKS_API_KEY` | `llama-v3p3-70b-instruct` |
-| `cerebras` | `CEREBRAS_API_KEY` | `llama-3.3-70b` |
-| `sambanova` | `SAMBANOVA_API_KEY` | `Meta-Llama-3.3-70B-Instruct` |
-| `deepinfra` | `DEEPINFRA_API_KEY` | `meta-llama/Meta-Llama-3.1-8B-Instruct` |
+| `cerebras` | `CEREBRAS_API_KEY` | `gpt-oss-120b` |
+| `sambanova` | `SAMBANOVA_API_KEY` | `gpt-oss-120b` |
+| `deepinfra` | `DEEPINFRA_API_KEY` | `meta-llama/Meta-Llama-3.1-8B-Instruct-Turbo` |
 | `hyperbolic` | `HYPERBOLIC_API_KEY` | `meta-llama/Meta-Llama-3.1-70B-Instruct` |
-| `xai` | `XAI_API_KEY` | `grok-3-mini` |
+| `xai` | `XAI_API_KEY` | `grok-4.20-0309-non-reasoning` |
 | `perplexity` | `PERPLEXITY_API_KEY` | `sonar` |
 | `cohere` | `CO_API_KEY` | `command-a-03-2025` |
-| `openrouter` | `OPENROUTER_API_KEY` | `openai/gpt-4o-mini` |
+| `openrouter` | `OPENROUTER_API_KEY` | `openai/gpt-6-luna` |
 | `ollama` | — (local) | `llama3.2` |
 | `ollama-native` | — (opt-in local, native `/api/chat` NDJSON) | `llama3.2` |
 | `lmstudio` | — (opt-in local, port 1234) | loaded model |
@@ -32,6 +32,8 @@ Every non-opt-in provider with a matching environment variable races automatical
 | `mlx` | — (opt-in local Apple Silicon `mlx_lm.server`, port 8080) | `default_model` |
 | `bedrock` | `AWS_ACCESS_KEY_ID` + `AWS_SECRET_ACCESS_KEY` + `AWS_REGION` | `anthropic.claude-3-5-haiku-20241022-v1:0` — **experimental**¹ |
 | `vertex` | `GOOGLE_APPLICATION_CREDENTIALS` + `GOOGLE_CLOUD_PROJECT` + `GOOGLE_CLOUD_REGION` | `gemini-3.5-flash-lite` — **experimental**¹ |
+
+`gpt-6-luna`, `claude-haiku-5-5`, and `gpt-oss-120b` think before they answer, and that thinking counts toward `--max-tokens` (default 256). Pass `--max-tokens 1024` when you race them, or `--reasoning-effort off` where the provider allows it. To keep racing the model you had before, name it: `llmrace openai=gpt-5.4-nano`.
 
 Opt-in local daemons (`ollama-native`, `lmstudio`, `llamacpp`, `vllm`, `sglang`, `mlx`) and `[providers.<name>]` gateways only race when named explicitly, so they never pollute auto-detected runs with error lanes.
 
