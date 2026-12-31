@@ -1778,7 +1778,7 @@ fn list_json_and_doctor_json_cover_ollama_native_sambanova_and_vllm() {
     let sambanova = find("sambanova");
     assert_eq!(sambanova["opt_in"], false);
     assert_eq!(sambanova["api_key_env"], "SAMBANOVA_API_KEY");
-    assert_eq!(sambanova["default_model"], "Meta-Llama-3.3-70B-Instruct");
+    assert_eq!(sambanova["default_model"], "gpt-oss-120b");
 
     let vllm = find("vllm");
     assert_eq!(vllm["opt_in"], true);
@@ -3897,12 +3897,44 @@ fn html_inspector_litellm_export_and_zero_key_onboarding_work_end_to_end() {
         zero_err.contains("no providers configured") || zero_err.contains("every provider failed"),
         "{zero_err}"
     );
-    assert!(
-        zero_err.contains("llmrace mock mock --preset coding --winner --card"),
-        "{zero_err}"
-    );
+    assert!(zero_err.contains("llmrace --demo"), "{zero_err}");
     assert!(zero_err.contains("llmrace --doctor"), "{zero_err}");
 
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn demo_runs_offline_and_ranks_the_correct_lane_above_the_fastest() {
+    let dir = std::env::temp_dir().join(format!("llmrace-demo-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("create temp dir");
+    let out = Command::new(env!("CARGO_BIN_EXE_llmrace"))
+        .current_dir(&dir)
+        .args(["--demo", "--no-tui", "--json"])
+        .output()
+        .expect("spawn llmrace --demo");
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.success(), "{stderr}");
+    let first_place = stdout
+        .lines()
+        .find(|line| line.contains('\u{1f947}'))
+        .expect("podium line");
+    assert!(first_place.contains("demo-balanced"), "{stdout}");
+    assert!(stderr.contains("These lanes are simulated"), "{stderr}");
+
+    let raw = std::fs::read_to_string(dir.join("llmrace-report.json")).expect("demo json");
+    let report: serde_json::Value = serde_json::from_str(&raw).expect("valid report");
+    assert_eq!(report["providers"].as_array().map(Vec::len), Some(3));
+    let markdown = std::fs::read_to_string(dir.join("llmrace-report.md")).expect("demo report");
+    assert!(markdown.contains(llmrace::demo::TAG), "{markdown}");
+
+    let conflict = Command::new(env!("CARGO_BIN_EXE_llmrace"))
+        .current_dir(&dir)
+        .args(["--demo", "openai"])
+        .output()
+        .expect("spawn conflicting demo");
+    assert!(!conflict.status.success());
     let _ = std::fs::remove_dir_all(&dir);
 }
 
