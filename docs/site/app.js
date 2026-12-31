@@ -1,11 +1,11 @@
 (() => {
   const COMMANDS = {
-    brew: 'brew install dfbustosus/tap/llmrace && llmrace --ui',
-    uvx: 'uvx llmrace --ui',
-    cargo: 'cargo binstall llmrace && llmrace --ui',
+    uvx: 'uvx llmrace --demo',
+    brew: 'brew install dfbustosus/tap/llmrace && llmrace --demo',
+    cargo: 'cargo binstall llmrace && llmrace --demo',
     docker: 'docker run --rm -e OPENAI_API_KEY ghcr.io/dfbustosus/llmrace openai -n 5 --card',
     action: 'uses: dfbustosus/llmrace-action@v1 # sticky PR comment + Welch CI gate',
-    mcp: 'claude mcp add llmrace -- llmrace --mcp',
+    mcp: 'claude mcp add llmrace -- uvx llmrace --mcp',
   };
 
   const cmdEl = document.getElementById('install-cmd');
