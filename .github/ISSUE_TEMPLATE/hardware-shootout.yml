@@ -6,7 +6,7 @@ body:
   - type: markdown
     attributes:
       value: |
-        Run `llmrace` on a built-in preset (`coding` or `reasoning`) with at least 3 measured rounds and paste your `llmrace-report.json` below.
+        Run `llmrace` on a built-in preset (`coding` or `reasoning`) with at least 5 measured rounds and paste your `llmrace-report.json` below.
         An automated verifier checks schema integrity, `request_sha256` preset consistency, Welch significance, and podium math before maintainers merge your run into the live leaderboard.
 
         ```bash
@@ -50,7 +50,7 @@ body:
     id: race_json
     attributes:
       label: llmrace-report.json Output
-      description: Paste the contents of your generated JSON report (max 1 MiB, >= 3 runs, >= 2 successful non-mock lanes).
+      description: Paste the contents of your generated JSON report (max 1 MiB, >= 5 runs, >= 2 successful non-mock lanes).
       render: json
     validations:
       required: true
