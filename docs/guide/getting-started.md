@@ -38,6 +38,9 @@ irm https://raw.githubusercontent.com/dfbustosus/llmrace/main/install.ps1 | iex
 # Windows Scoop
 scoop install https://raw.githubusercontent.com/dfbustosus/llmrace/main/packaging/scoop/llmrace.json
 
+# Windows winget (local manifest; microsoft/winget-pkgs submission is separate)
+winget install --manifest https://raw.githubusercontent.com/dfbustosus/llmrace/main/packaging/winget/dfbustosus.llmrace.installer.yaml
+
 # mise (macOS, Linux, Windows via ubi backend)
 mise use -g ubi:dfbustosus/llmrace
 
