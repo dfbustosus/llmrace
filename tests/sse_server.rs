@@ -1172,7 +1172,7 @@ async fn ollama_native_ndjson_streams_thinking_tokens_usage_and_server_total_ms(
                 concat!(
                     r#"{"message":{"role":"assistant","content":"answer"},"done":false}"#,
                     "\n",
-                    r#"{"message":{"role":"assistant","content":""},"done":true,"prompt_eval_count":10,"eval_count":2,"total_duration":1250000000}"#,
+                    r#"{"message":{"role":"assistant","content":""},"done":true,"prompt_eval_count":10,"eval_count":60,"total_duration":1250000000}"#,
                     "\n",
                 )
                 .as_bytes(),
@@ -1263,7 +1263,16 @@ async fn ollama_native_ndjson_streams_thinking_tokens_usage_and_server_total_ms(
         lane.mean_ttfb_ms()
     );
     assert_eq!(lane.runs[0].prompt_tokens, 10);
-    assert_eq!(lane.runs[0].tokens, 2);
+    assert_eq!(lane.runs[0].tokens, 60);
+    // Ollama counts thinking in eval_count without saying how much of it was
+    // thinking, so tokens/s uses the visible text only.
+    assert!(lane.runs[0].reasoning_uncounted);
+    assert_eq!(
+        lane.runs[0].window_tokens(),
+        lane.runs[0].visible_tokens,
+        "hidden thinking must not count toward tokens/s"
+    );
+    assert!(lane.runs[0].visible_tokens < 10);
     assert_eq!(lane.runs[0].server_total_ms, Some(1250.0));
 }
 
