@@ -77,12 +77,34 @@ pub fn compile_answer_regex(pattern: &str) -> Result<regex::Regex, regex::Error>
         .build()
 }
 
+/// Replaces typographic Unicode spaces (no-break, narrow no-break, thin…) with
+/// a plain space. Returns `None` when there are none.
+fn plain_spaces(text: &str) -> Option<String> {
+    let is_typographic = |c: char| {
+        matches!(
+            c,
+            '\u{a0}' | '\u{1680}' | '\u{2000}'..='\u{200a}' | '\u{202f}' | '\u{205f}' | '\u{3000}'
+        )
+    };
+    text.contains(is_typographic)
+        .then(|| text.replace(is_typographic, " "))
+}
+
 /// Compares a trimmed answer using the workload's `match` mode.
 ///
 /// [`crate::workload::ExpectMatch::Exact`] is [`answer_matches`]. `contains`
 /// is a case-sensitive substring. `regex` uses the pattern as written.
+///
+/// Some models write `O(log\u{202f}n)` with a typographic space. An answer that
+/// does not match as sent is compared again with those spaces made plain.
 #[must_use]
 pub fn answer_matches_mode(answer: &str, expect: &str, mode: crate::workload::ExpectMatch) -> bool {
+    matches_as_sent(answer, expect, mode)
+        || (mode != crate::workload::ExpectMatch::JsonSchema
+            && plain_spaces(answer).is_some_and(|plain| matches_as_sent(&plain, expect, mode)))
+}
+
+fn matches_as_sent(answer: &str, expect: &str, mode: crate::workload::ExpectMatch) -> bool {
     use crate::workload::ExpectMatch;
     match mode {
         ExpectMatch::Exact => answer_matches(answer, expect),
@@ -283,6 +305,36 @@ pub fn task_ok_with_tool(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn typographic_spaces_do_not_fail_a_correct_answer() {
+        use crate::workload::ExpectMatch;
+        for space in ['\u{a0}', '\u{2009}', '\u{202f}', '\u{3000}'] {
+            let answer = format!("O(log{space}n)");
+            for (expect, mode) in [
+                ("O(log n)", ExpectMatch::Exact),
+                ("O(log n)", ExpectMatch::Contains),
+                (r"^O\(log n\)$", ExpectMatch::Regex),
+            ] {
+                assert!(
+                    answer_matches_mode(&answer, expect, mode),
+                    "{answer:?} {mode:?}"
+                );
+            }
+            // An expectation that asks for the typographic space still matches it.
+            assert!(answer_matches_mode(&answer, &answer, ExpectMatch::Exact));
+        }
+        assert!(!answer_matches_mode(
+            "O(logn)",
+            "O(log n)",
+            ExpectMatch::Contains
+        ));
+        assert!(!answer_matches_mode(
+            "O(log\nn)",
+            "O(log n)",
+            ExpectMatch::Exact
+        ));
+    }
 
     #[test]
     fn regex_cache_evicts_fifo_and_stays_bounded() {
