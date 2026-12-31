@@ -7,7 +7,7 @@ use super::reports::{
     write_reports_full,
 };
 use anyhow::Result;
-use llmrace::bench::LaneSummary;
+use llmrace::bench::{FailureClass, LaneSummary};
 use llmrace::report;
 use std::collections::BTreeMap;
 use std::io::IsTerminal as _;
@@ -54,6 +54,29 @@ fn print_missing_keys(missing: &BTreeMap<&str, Vec<&str>>) {
     eprintln!(
         "  hint: run `llmrace --doctor` to check keys & local servers, or `llmrace --demo` to try offline"
     );
+}
+
+/// One note per lane that lost rounds to HTTP 429, so an account limit is not
+/// read as the model failing.
+fn rate_limit_notes(summaries: &[LaneSummary]) -> Vec<String> {
+    summaries
+        .iter()
+        .filter_map(|lane| {
+            let limited = lane
+                .failures
+                .iter()
+                .filter(|f| f.class == FailureClass::RateLimit)
+                .count();
+            (limited > 0).then(|| {
+                format!(
+                    "note: {} ({}) hit a rate limit in {limited} of {} rounds. That is a limit on your account or key, not a model error. Race fewer rounds, or pace requests with --rps",
+                    llmrace::util::sanitize_control_chars(&lane.name),
+                    llmrace::util::sanitize_control_chars(&lane.model),
+                    lane.measured_rounds(),
+                )
+            })
+        })
+        .collect()
 }
 
 /// Runs one full race (or sweep) and returns the process exit code and summaries.
@@ -185,6 +208,9 @@ pub(crate) async fn run_race_with_stop(
     if !cfg.quiet {
         let table = report::terminal_table(&summaries);
         cfg.status(format!("\n{table}"));
+        for note in rate_limit_notes(&summaries) {
+            eprintln!("{note}");
+        }
         if cfg.winner {
             let weights = llmrace::score::applied_weights(&summaries, &cfg.weights);
             let groups = llmrace::score::score_groups(&summaries, &weights);
@@ -257,4 +283,40 @@ pub(crate) async fn run_race_with_stop(
         gate_failed = true;
     }
     Ok((i32::from(gate_failed), summaries))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use llmrace::bench::{RoundFailure, RunMetrics};
+
+    #[test]
+    fn rate_limited_rounds_are_explained_and_other_failures_are_not() {
+        let failure = |class| RoundFailure {
+            task_checked: false,
+            requests: Vec::new(),
+            elapsed_ms: 100.0,
+            class,
+            attempts: 1,
+            message: "failed".into(),
+            prompt_id: String::new(),
+        };
+        let lane = |failures| LaneSummary {
+            name: "openrouter".into(),
+            model: "openai/gpt-6-luna".into(),
+            runs: vec![RunMetrics::default()],
+            failures,
+            ..LaneSummary::default()
+        };
+        let limited = lane(vec![
+            failure(FailureClass::RateLimit),
+            failure(FailureClass::RateLimit),
+            failure(FailureClass::Server),
+        ]);
+        let broken = lane(vec![failure(FailureClass::Server)]);
+        let notes = rate_limit_notes(&[limited, broken]);
+        assert_eq!(notes.len(), 1, "{notes:?}");
+        assert!(notes[0].contains("2 of 4 rounds"), "{}", notes[0]);
+        assert!(notes[0].contains("openai/gpt-6-luna"), "{}", notes[0]);
+    }
 }
