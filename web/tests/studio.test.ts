@@ -194,7 +194,8 @@ test('all curated Playground scenarios sanitize, plot Pareto points, and render 
     assert.ok(pts.length >= 4, `${sc.id} must have >= 4 speed Pareto points`);
     assert.ok(pts.some((p) => p.frontier), `${sc.id} must mark at least one Pareto frontier point`);
     const svg = buildStudioRaceCardSvg(clean, DEFAULT_WEIGHTS, sc.hardwareTag, 1_000_000);
-    assert.ok(svg.includes(sc.hardwareTag.slice(0, 12)));
+    assert.ok(sc.hardwareTag.startsWith('Simulated example'));
+    assert.ok(svg.includes('Simulated example'), `${sc.id} card must say it is simulated`);
   }
 });
 
@@ -411,34 +412,22 @@ test('buildCompletedLiveLanes materializes timing telemetry and aggregator SVG l
   assert.ok(svg.includes('p = 0.003'), 'shortened verdict must preserve p-value');
 });
 
-test('docs/site/data/leaderboard.json matches Studio podium math and valid share links', () => {
+test('docs/site/data/leaderboard.json lists only measured runs with valid share links', () => {
   const lbPath = path.resolve(process.cwd(), '../docs/site/data/leaderboard.json');
   const lb = JSON.parse(fs.readFileSync(lbPath, 'utf8')) as {
     benchmarks: Array<{
       id: string;
+      provenance: string;
       studio_href: string;
-      lanes: Array<{ provider: string; model: string; podium: number }>;
+      lanes: unknown[];
     }>;
   };
-  const scenarioByBenchId: Record<string, keyof typeof SHOWCASE_SCENARIOS> = {
-    'reference-cloud-coding': 'coding',
-    'reference-reasoning-split': 'reasoning',
-    'reference-local-apple-silicon': 'local-apple-silicon',
-  };
   for (const bench of lb.benchmarks) {
+    assert.equal(bench.provenance, 'measured', `${bench.id} is not a real run`);
     if (bench.studio_href.includes('#share=v1.')) {
       const hash = bench.studio_href.slice(bench.studio_href.indexOf('#'));
       const decoded = decodeShareHash(hash);
       assert.ok(decoded !== null && decoded.report.providers.length === bench.lanes.length);
-    }
-    const scId = scenarioByBenchId[bench.id];
-    if (scId) {
-      const scored = scoreLanes(SHOWCASE_SCENARIOS[scId].report.providers, DEFAULT_WEIGHTS);
-      for (const lane of bench.lanes) {
-        const match = scored.find((s) => s.provider === lane.provider && s.model === lane.model);
-        assert.ok(match, `missing ${lane.provider}/${lane.model} in ${scId}`);
-        assert.equal(lane.podium.toFixed(1), match.score.toFixed(1), `podium drift on ${bench.id}/${lane.provider}`);
-      }
     }
   }
 });
