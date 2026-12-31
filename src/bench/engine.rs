@@ -971,6 +971,7 @@ async fn run_round(
                 }
             },
             reasoning_billed_separately: all.iter().any(|m| m.reasoning_billed_separately),
+            reasoning_uncounted: all.iter().any(|m| m.reasoning_uncounted),
             tool_args: chosen_tool.map(|m| m.tool_args.clone()).unwrap_or_default(),
             tool_name: chosen_tool.and_then(|m| m.tool_name.clone()),
             tool_selected_ok: {
@@ -1380,6 +1381,7 @@ where
         cache_write_1h_tokens,
         reasoning_tokens,
         reasoning_billed_separately,
+        reasoning_uncounted: saw_reasoning && reasoning_tokens.is_none(),
         tool_args,
         tool_name,
         tool_selected_ok: eval.tool_selected_ok,

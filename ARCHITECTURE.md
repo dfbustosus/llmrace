@@ -112,7 +112,8 @@ lines); adding a new protocol is a `Wire` variant plus request/stream arms.
   streamed output event — includes connect, TLS, upload, queueing, and
   reasoning pre-fill. Usage-only events do not start the TTFT clock.
 - **Effective generation window**: `max(total − TTFB, server_ms)` so
-  post-thinking token bursts cannot inflate throughput.
+  post-thinking token bursts cannot inflate throughput. Without `server_ms`,
+  reported reasoning tokens are left out of tokens/s.
 - **Goodput ranking**: tables rank lanes by `tokens/s × success_rate` so a
   provider dropping rounds cannot win on survivors alone.
 - **Saturation & open-loop load**: under `--concurrency N`, a round retains all

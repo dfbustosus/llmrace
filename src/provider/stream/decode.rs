@@ -267,11 +267,15 @@ pub(in crate::provider) fn decode_value(v: &serde_json::Value, wire: Wire) -> Op
                         .and_then(|c| c.as_str())
                         .filter(|s| !s.is_empty())
                         .map(str::to_string);
-                    let reasoning_seen = v.pointer("/delta/type").and_then(|c| c.as_str())
-                        == Some("thinking_delta")
-                        || v.pointer("/delta/thinking")
-                            .and_then(|c| c.as_str())
-                            .is_some_and(|s| !s.is_empty());
+                    // A signature closes every thinking block, including ones
+                    // whose text the API leaves out.
+                    let reasoning_seen = matches!(
+                        v.pointer("/delta/type").and_then(|c| c.as_str()),
+                        Some("thinking_delta" | "signature_delta")
+                    ) || v
+                        .pointer("/delta/thinking")
+                        .and_then(|c| c.as_str())
+                        .is_some_and(|s| !s.is_empty());
                     let mut event = InputUsage::empty().into_event(token, tool_args, None);
                     event.reasoning_seen = reasoning_seen;
                     Some(event)
@@ -604,6 +608,7 @@ mod tests {
         for payload in [
             r#"{"type":"content_block_delta","delta":{"type":"thinking_delta","thinking":"hmm"}}"#,
             r#"{"type":"content_block_delta","delta":{"thinking":"hmm"}}"#,
+            r#"{"type":"content_block_delta","delta":{"type":"signature_delta","signature":"EqQB"}}"#,
         ] {
             let ev = decode_payload(payload, Wire::Anthropic).expect("anthropic thinking");
             assert!(ev.token.is_none());

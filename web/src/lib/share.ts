@@ -249,7 +249,7 @@ export function encodeShareHash(
     vol: cleanVol,
     w: sanitizeWeights(weights),
     verd:
-      typeof report.verdict === 'string' ? stripControl(report.verdict).slice(0, 220) : undefined,
+      typeof report.verdict === 'string' ? stripControl(report.verdict).slice(0, 320) : undefined,
     sig: sanitizeSignificance(report.significance),
     lanes,
   };
@@ -351,7 +351,7 @@ export function decodeShareHash(hash: string): DecodedShareState | null {
     runs: cleanRuns !== null && cleanRuns >= 1 ? Math.round(cleanRuns) : undefined,
     max_tokens: cleanMaxTok !== null && cleanMaxTok >= 1 ? Math.round(cleanMaxTok) : undefined,
     request_sha256: typeof obj.sha === 'string' ? stripControl(obj.sha).slice(0, 16) : undefined,
-    verdict: typeof obj.verd === 'string' ? stripControl(obj.verd).slice(0, 220) : undefined,
+    verdict: typeof obj.verd === 'string' ? stripControl(obj.verd).slice(0, 320) : undefined,
     significance: sanitizeSignificance(obj.sig),
     providers: cleanLanes,
   };

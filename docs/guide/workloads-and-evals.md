@@ -79,7 +79,7 @@ Each JSONL line supports:
 | `prompt` or `messages` | Single user prompt string, or multi-turn conversation ending on a user turn |
 | `system` | Optional per-prompt system prompt override |
 | `expect` | Expected answer (trimmed text, JSON object, number, regex pattern, or JSON Schema) |
-| `match` | `exact` (default), `contains` (case-sensitive substring), `regex` (1 MiB DFA cap), or `json_schema` |
+| `match` | `exact` (default), `contains` (case-sensitive substring), `regex` (1 MiB DFA cap), or `json_schema`. Unicode spaces such as U+202F count as plain spaces, except in `json_schema` |
 | `tool` | Single function tool schema whose streamed arguments are validated |
 | `tools` + `expect_tool` | Multi-tool array (up to 64 schemas, mutually exclusive with `tool`) grading both tool selection (`tool_selection_rate`) and argument schema compliance |
 | `images` | Optional array of up to 8 multimodal images (relative PNG/JPEG/WebP/GIF paths inside the workload directory or inline `data:image/<png\|jpeg\|webp\|gif>;base64,...` URIs; max 5 MiB each, 20 MiB per prompt, 64 MiB unique per workload) |

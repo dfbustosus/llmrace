@@ -1486,6 +1486,70 @@ fn reasoning_burst_throughput_uses_server_window() {
 }
 
 #[test]
+fn hidden_reasoning_does_not_inflate_throughput_without_server_time() {
+    // OpenRouter-style run: 70 of 82 tokens are hidden thinking and the
+    // two-word answer lands 10ms after the first visible token.
+    let burst = RunMetrics {
+        total_ms: 627.0,
+        ttfb_ms: 617.0,
+        tokens: 82,
+        visible_tokens: 2,
+        reasoning_tokens: Some(70),
+        ..RunMetrics::default()
+    };
+    assert_eq!(burst.window_tokens(), 12);
+    assert!((burst.tokens_per_sec() - 1200.0).abs() < 1e-6);
+
+    // Server time covers the thinking, so every token stays in the window.
+    let timed = RunMetrics {
+        server_ms: Some(600.0),
+        ..burst.clone()
+    };
+    assert_eq!(timed.window_tokens(), 82);
+
+    // Gemini reports thinking on top of `tokens`: nothing to remove.
+    let separate = RunMetrics {
+        reasoning_billed_separately: true,
+        ..burst.clone()
+    };
+    assert_eq!(separate.window_tokens(), 82);
+
+    // A provider that counts everything as reasoning still streamed text.
+    let all_hidden = RunMetrics {
+        reasoning_tokens: Some(82),
+        ..burst.clone()
+    };
+    assert_eq!(all_hidden.window_tokens(), 2);
+
+    // Thinking was streamed but never counted (Claude, Ollama): only the
+    // visible text is known to belong to the window.
+    let uncounted = RunMetrics {
+        reasoning_tokens: None,
+        reasoning_uncounted: true,
+        ..burst.clone()
+    };
+    assert_eq!(uncounted.window_tokens(), 2);
+
+    // The lane average, goodput and time per token follow the same rule, and
+    // a lane without reasoning keeps its number.
+    let classic = RunMetrics {
+        reasoning_tokens: None,
+        tokens: 12,
+        ..burst.clone()
+    };
+    for run in [burst, classic] {
+        let lane = llmrace::bench::LaneSummary {
+            runs: vec![run],
+            ..llmrace::bench::LaneSummary::default()
+        };
+        assert!((lane.mean_tokens_per_sec() - 1200.0).abs() < 1e-6);
+        assert!((lane.goodput_tokens_per_sec() - 1200.0).abs() < 1e-6);
+        let (tpot, _) = lane.tpot_ms().expect("tokens were produced");
+        assert!((tpot - 10.0 / 12.0).abs() < 1e-6);
+    }
+}
+
+#[test]
 fn classic_streaming_throughput_unchanged_by_server_time() {
     // Observed generation window (1000ms) dominates the smaller server
     // processing time (395ms) — throughput stays 100 tok/s.

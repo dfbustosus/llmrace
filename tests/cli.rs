@@ -1210,6 +1210,102 @@ fn non_tty_stdout_falls_back_to_headless() {
 }
 
 #[test]
+fn short_help_lists_common_options_and_points_to_the_rest() {
+    let help = |flag: &str| {
+        let out = Command::new(env!("CARGO_BIN_EXE_llmrace"))
+            .arg(flag)
+            .output()
+            .expect("spawn llmrace help");
+        assert!(out.status.success());
+        String::from_utf8_lossy(&out.stdout).into_owned()
+    };
+    let short = help("-h");
+    for flag in [
+        "--prompt",
+        "--workload",
+        "--preset",
+        "--demo",
+        "--local",
+        "--runs",
+        "--concurrency",
+        "--model",
+        "--max-tokens",
+        "--ui",
+        "--winner",
+        "--judge",
+        "--rubric",
+        "--no-tui",
+        "--json",
+        "--html",
+        "--card",
+        "--out",
+        "--baseline",
+        "--slo",
+        "--init-ci",
+        "--record",
+        "--mcp",
+        "--list",
+        "--list-presets",
+        "--doctor",
+    ] {
+        assert!(
+            short.split_whitespace().any(|word| word == flag),
+            "-h must list {flag}:\n{short}"
+        );
+    }
+    assert!(!short.contains("--ramp-rps"), "{short}");
+    assert!(short.contains("llmrace --help"), "{short}");
+    assert!(short.contains("llmrace --demo"), "{short}");
+    let long = help("--help");
+    assert!(long.contains("--ramp-rps"), "{long}");
+    assert!(!long.contains("These are the common options"), "{long}");
+}
+
+#[test]
+fn missing_keys_stop_the_race_early_unless_a_report_is_expected() {
+    let dir = std::env::temp_dir().join(format!("llmrace-nokey-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("create temp dir");
+    let race = |args: &[&str]| {
+        let out = Command::new(env!("CARGO_BIN_EXE_llmrace"))
+            .current_dir(&dir)
+            .env_remove("GROQ_API_KEY")
+            .args(args)
+            .args(["--no-tui", "-n", "1", "--warmup", "0"])
+            .output()
+            .expect("spawn llmrace");
+        (
+            out.status.code(),
+            String::from_utf8_lossy(&out.stdout).into_owned(),
+            String::from_utf8_lossy(&out.stderr).into_owned(),
+        )
+    };
+
+    let (code, stdout, stderr) = race(&["groq"]);
+    assert_eq!(code, Some(1), "{stderr}");
+    assert!(stderr.contains("nothing to race"), "{stderr}");
+    assert!(stderr.contains("GROQ_API_KEY is not set"), "{stderr}");
+    assert!(stdout.is_empty(), "{stdout}");
+    assert!(!dir.join("llmrace-report.md").exists());
+
+    // CI reads the JUnit file even when nothing could run.
+    let (code, _, stderr) = race(&["groq", "--junit"]);
+    assert_eq!(code, Some(1), "{stderr}");
+    assert!(stderr.contains("GROQ_API_KEY is not set"), "{stderr}");
+    assert!(dir.join("llmrace-report.xml").exists());
+
+    // One lane without a key does not stop the others, but says so up front.
+    let (code, stdout, stderr) = race(&["groq", "mock"]);
+    assert_eq!(code, Some(0), "{stderr}");
+    assert!(
+        stderr.contains("GROQ_API_KEY is not set, so groq will fail"),
+        "{stderr}"
+    );
+    assert!(stdout.contains("2 providers \u{d7} 1 round "), "{stdout}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn cli_contract_every_documented_flag_exists() {
     // The README stability policy declares CLI flags a contract. This test
     // is that contract, mechanically: removing or renaming any flag below

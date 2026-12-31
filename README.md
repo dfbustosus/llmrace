@@ -39,10 +39,12 @@
 Send the exact same streaming request to **26+ cloud and local providers** simultaneously. Measure TTFT, p95, goodput, hidden reasoning tokens, KV prefix-cache savings, and `$/pass`, then gate every pull request with **Welch's t-test**.
 
 <p align="center">
-  <a href="https://dfbustosus.github.io/llmrace/studio/">
-    <img src="docs/studio-demo.gif" alt="llmrace Studio live streaming telemetry, Pareto frontier, and 2x PNG share card designer" width="100%" />
+  <a href="https://dfbustosus.github.io/llmrace/leaderboard/">
+    <img src="docs/demo.gif" alt="llmrace racing Claude Haiku 5.5, Grok 4.20, DeepSeek V4.1 Flash and MiniMax M3.1 Flash live in the terminal, then printing the Welch verdict and podium" width="100%" />
   </a>
 </p>
+
+<sub>A real race through OpenRouter, recorded with [`docs/demo.tape`](docs/demo.tape). See the [measured leaderboard](https://dfbustosus.github.io/llmrace/leaderboard/) or try the [browser Studio](https://dfbustosus.github.io/llmrace/studio/).</sub>
 
 ### Try it in 10 seconds: no API key, no network
 

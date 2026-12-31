@@ -112,7 +112,8 @@ probe hygiene (`--warmup-mode probe`), post-measurement nonce-isolated LLM-as-ju
 ## Launch checklist
 
 - [ ] Audit live public availability: crates.io, PyPI (`uvx llmrace`), `dfbustosus/homebrew-tap`, GHCR Docker, `dfbustosus/llmrace-action`
-- [ ] Re-record `docs/demo.gif` (<15s) showing v1.51+ features (`s` sort, `$/pass`, Welch verdict) and generate a shareable SVG race card (`--card`)
+- [x] Re-record `docs/demo.gif` with current models and the Welch verdict
+- [ ] Generate a shareable SVG race card (`--card`)
 - [ ] Pin a GitHub Discussion for feedback & community benchmark results
 - [ ] Verify raw GitHub URLs render cleanly on HN/Reddit (HN strips inline images — link raw `docs/demo.gif` and SVG/HTML report)
 - [ ] Post Show HN (Tue–Thu, 7–9am PT); reply to every comment in the first 2 hours

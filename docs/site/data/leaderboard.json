@@ -44,6 +44,91 @@
       "contributor": "dfbustosus"
     },
     {
+      "id": "community-6-cloud-models-via-openrouter-coding-2026-12-31",
+      "title": "Six fast cloud models via OpenRouter",
+      "category": "cloud",
+      "category_label": "Cloud Coding",
+      "provenance": "measured",
+      "date": "2026-12-31",
+      "hardware_tag": "6 cloud models via OpenRouter",
+      "preset": "coding",
+      "runs": 18,
+      "welch_p": 0.337,
+      "significant": false,
+      "verdict": "openrouter/openai/gpt-oss-120b leads on goodput — 697.7 tok/s, 939 ms mean, TTFT 913 ms, 18/18 prompts passed — 1.3× slower than openrouter/anthropic/claude-haiku-5.5 in mean latency; the mean-latency difference is not significant (p=0.34) — more rounds would tell.",
+      "cli_command": "llmrace openrouter=openai/gpt-oss-120b openrouter=anthropic/claude-haiku-5.5 openrouter=minimax/minimax-m3.1-flash openrouter=deepseek/deepseek-v4.1-flash-1214 openrouter=x-ai/grok-4.20 openrouter=openai/gpt-6-luna --preset coding -n 18 --warmup 1 --winner --card",
+      "studio_href": "/llmrace/studio/#share=v1.eyJ2IjoxLCJyIjoxOCwibXQiOjI1NiwidGFnIjoiNiBjbG91ZCBtb2RlbHMgdmlhIE9wZW5Sb3V0ZXIiLCJ3Ijp7InR0ZmIiOjMwLCJ0cHMiOjQwLCJwOTUiOjMwLCJ0YXNrIjo0MCwiY29zdCI6MCwiY29zdF9wZXJfcGFzcyI6MH0sInZlcmQiOiJvcGVucm91dGVyL29wZW5haS9ncHQtb3NzLTEyMGIgbGVhZHMgb24gZ29vZHB1dCBcdTIwMTQgNjk3LjcgdG9rL3MsIDkzOSBtcyBtZWFuLCBUVEZUIDkxMyBtcywgMTgvMTggcHJvbXB0cyBwYXNzZWQgXHUyMDE0IDEuM1x1MDBkNyBzbG93ZXIgdGhhbiBvcGVucm91dGVyL2FudGhyb3BpYy9jbGF1ZGUtaGFpa3UtNS41IGluIG1lYW4gbGF0ZW5jeTsgdGhlIG1lYW4tbGF0ZW5jeSBkaWZmZXJlbmNlIGlzIG5vdCBzaWduaWZpY2FudCAocD0wLjM0KSBcdTIwMTQgbW9yZSByb3VuZHMgd291bGQgdGVsbC4iLCJsYW5lcyI6W3sicHJvdmlkZXIiOiJvcGVucm91dGVyIiwibW9kZWwiOiJvcGVuYWkvZ3B0LW9zcy0xMjBiIiwic3VjY2Vzc2Z1bCI6dHJ1ZSwiY29uY3VycmVuY3kiOjEuMCwibWVhc3VyZWRfcm91bmRzIjoxOC4wLCJtZWFzdXJlZF9yZXF1ZXN0cyI6MTguMCwiZmFpbGVkX3JlcXVlc3RzIjowLjAsIm1lYW5fdG90YWxfbXMiOjkzOC45MDksInA5NV90b3RhbF9tcyI6MTk0Ny43NCwicmVxdWVzdF90b3RhbF9wOTlfbXMiOjMwNjQuOTIsIm1lYW5fdHRmYl9tcyI6OTEzLjEwOCwidHRmYl9wNTBfbXMiOjczMi4wMjMsInR0ZmJfcDk1X21zIjoxOTE2LjMzLCJjb2xkX3R0ZmJfbXMiOjI3Ny4yNDYsIndhcm1fdHRmYl9tcyI6NzQ4LjcyNCwiaXRsX3A5NV9tcyI6MTUuOTc4NCwibWVhbl90b2tlbnNfcGVyX3NlYyI6Njk3LjY1OCwiZ29vZHB1dF90b2tlbnNfcGVyX3NlYyI6Njk3LjY1OCwicmVhc29uaW5nX3Rva2VucyI6MTE4Mi4wLCJzdHV0dGVycyI6MC4wLCJjYWNoZV9oaXRfcmF0ZSI6MC41MjM2MDUsInRhc2tfcGFzc19yYXRlIjoxLjAsImZhaWx1cmVfcmF0ZSI6MC4wLCJjaTk1X3RvdGFsX21zIjpbNjA1LjYxMSwxMjcyLjIxXSwidGFza19wYXNzIjpbMTgsMThdfSx7InByb3ZpZGVyIjoib3BlbnJvdXRlciIsIm1vZGVsIjoiYW50aHJvcGljL2NsYXVkZS1oYWlrdS01LjUiLCJzdWNjZXNzZnVsIjp0cnVlLCJjb25jdXJyZW5jeSI6MS4wLCJtZWFzdXJlZF9yb3VuZHMiOjE4LjAsIm1lYXN1cmVkX3JlcXVlc3RzIjoxOC4wLCJmYWlsZWRfcmVxdWVzdHMiOjAuMCwibWVhbl90b3RhbF9tcyI6NzQ4LjA0MSwicDk1X3RvdGFsX21zIjoxODk4LjExLCJyZXF1ZXN0X3RvdGFsX3A5OV9tcyI6MjIyMi4zLCJtZWFuX3R0ZmJfbXMiOjcxMi4yMDQsInR0ZmJfcDUwX21zIjo1MzAuODk2LCJ0dGZiX3A5NV9tcyI6MTg3My44LCJpdGxfcDk1X21zIjo5MC4xMDY1LCJtZWFuX3Rva2Vuc19wZXJfc2VjIjo0MzcuMTYxLCJnb29kcHV0X3Rva2Vuc19wZXJfc2VjIjo0MzcuMTYxLCJjb3N0X3Blcl9ydW5fdXNkIjoxLjM0Mjc4ZS0wNSwiY29zdF9wZXJfcGFzc191c2QiOjEuMzQyNzhlLTA1LCJyZWFzb25pbmdfdG9rZW5zIjowLjAsInN0dXR0ZXJzIjowLjAsImNhY2hlX2hpdF9yYXRlIjowLjAsInRhc2tfcGFzc19yYXRlIjoxLjAsImZhaWx1cmVfcmF0ZSI6MC4wLCJjaTk1X3RvdGFsX21zIjpbNTA0LjI1Niw5OTEuODI2XSwidGFza19wYXNzIjpbMTgsMThdfSx7InByb3ZpZGVyIjoib3BlbnJvdXRlciIsIm1vZGVsIjoibWluaW1heC9taW5pbWF4LW0zLjEtZmxhc2giLCJzdWNjZXNzZnVsIjp0cnVlLCJjb25jdXJyZW5jeSI6MS4wLCJtZWFzdXJlZF9yb3VuZHMiOjE4LjAsIm1lYXN1cmVkX3JlcXVlc3RzIjoxOC4wLCJmYWlsZWRfcmVxdWVzdHMiOjAuMCwibWVhbl90b3RhbF9tcyI6NDEyLjE3NiwicDk1X3RvdGFsX21zIjo1NzYuMzA0LCJyZXF1ZXN0X3RvdGFsX3A5OV9tcyI6NjI1LjE1LCJtZWFuX3R0ZmJfbXMiOjM4Ni4zNDMsInR0ZmJfcDUwX21zIjozNzcuNDk4LCJ0dGZiX3A5NV9tcyI6NTY2Ljk0NSwiaXRsX3A5NV9tcyI6NzIuMDAwMywibWVhbl90b2tlbnNfcGVyX3NlYyI6NDIxLjUwMywiZ29vZHB1dF90b2tlbnNfcGVyX3NlYyI6NDIxLjUwMywicmVhc29uaW5nX3Rva2VucyI6NDE2LjAsInN0dXR0ZXJzIjowLjAsImNhY2hlX2hpdF9yYXRlIjowLjYxMDI4OSwidGFza19wYXNzX3JhdGUiOjEuMCwiZmFpbHVyZV9yYXRlIjowLjAsImNpOTVfdG90YWxfbXMiOlszNjkuNTA2LDQ1NC44NDddLCJ0YXNrX3Bhc3MiOlsxOCwxOF19LHsicHJvdmlkZXIiOiJvcGVucm91dGVyIiwibW9kZWwiOiJkZWVwc2Vlay9kZWVwc2Vlay12NC4xLWZsYXNoLTEyMTQiLCJzdWNjZXNzZnVsIjp0cnVlLCJjb25jdXJyZW5jeSI6MS4wLCJtZWFzdXJlZF9yb3VuZHMiOjE4LjAsIm1lYXN1cmVkX3JlcXVlc3RzIjoxOC4wLCJmYWlsZWRfcmVxdWVzdHMiOjAuMCwibWVhbl90b3RhbF9tcyI6NTMyLjI3OSwicDk1X3RvdGFsX21zIjo2NjkuNjI0LCJyZXF1ZXN0X3RvdGFsX3A5OV9tcyI6NzYxLjIxNywibWVhbl90dGZiX21zIjo1MDguMjMzLCJ0dGZiX3A1MF9tcyI6NDkwLjU5NCwidHRmYl9wOTVfbXMiOjY1My41NDEsIml0bF9wOTVfbXMiOjUzLjk1ODUsIm1lYW5fdG9rZW5zX3Blcl9zZWMiOjM2Mi43MjcsImdvb2RwdXRfdG9rZW5zX3Blcl9zZWMiOjM2Mi43MjcsInJlYXNvbmluZ190b2tlbnMiOjU4Mi4wLCJzdHV0dGVycyI6MC4wLCJjYWNoZV9oaXRfcmF0ZSI6MC4wLCJ0YXNrX3Bhc3NfcmF0ZSI6MS4wLCJmYWlsdXJlX3JhdGUiOjAuMCwiY2k5NV90b3RhbF9tcyI6WzQ4MS45MzYsNTgyLjYyM10sInRhc2tfcGFzcyI6WzE4LDE4XX0seyJwcm92aWRlciI6Im9wZW5yb3V0ZXIiLCJtb2RlbCI6IngtYWkvZ3Jvay00LjIwIiwic3VjY2Vzc2Z1bCI6dHJ1ZSwiY29uY3VycmVuY3kiOjEuMCwibWVhc3VyZWRfcm91bmRzIjoxOC4wLCJtZWFzdXJlZF9yZXF1ZXN0cyI6MTguMCwiZmFpbGVkX3JlcXVlc3RzIjowLjAsIm1lYW5fdG90YWxfbXMiOjc1MC4wNDIsInA5NV90b3RhbF9tcyI6MTc4Mi4wNiwicmVxdWVzdF90b3RhbF9wOTlfbXMiOjI2NTUuNDQsIm1lYW5fdHRmYl9tcyI6NzA5LjkzNCwidHRmYl9wNTBfbXMiOjQ2Ni4yNjUsInR0ZmJfcDk1X21zIjoxNzU4Ljg1LCJpdGxfcDk1X21zIjoyNC42OTAxLCJtZWFuX3Rva2Vuc19wZXJfc2VjIjoyMDIuMjM0LCJnb29kcHV0X3Rva2Vuc19wZXJfc2VjIjoyMDIuMjM0LCJyZWFzb25pbmdfdG9rZW5zIjowLjAsInN0dXR0ZXJzIjowLjAsImNhY2hlX2hpdF9yYXRlIjowLjU5MzA1LCJ0YXNrX3Bhc3NfcmF0ZSI6MS4wLCJmYWlsdXJlX3JhdGUiOjAuMCwiY2k5NV90b3RhbF9tcyI6WzQzNi4yMzEsMTA2My44NV0sInRhc2tfcGFzcyI6WzE4LDE4XX0seyJwcm92aWRlciI6Im9wZW5yb3V0ZXIiLCJtb2RlbCI6Im9wZW5haS9ncHQtNi1sdW5hIiwic3VjY2Vzc2Z1bCI6dHJ1ZSwiY29uY3VycmVuY3kiOjEuMCwibWVhc3VyZWRfcm91bmRzIjoxOC4wLCJtZWFzdXJlZF9yZXF1ZXN0cyI6MTguMCwiZmFpbGVkX3JlcXVlc3RzIjowLjAsIm1lYW5fdG90YWxfbXMiOjE2ODkuMjMsInA5NV90b3RhbF9tcyI6MjY5OS4wMywicmVxdWVzdF90b3RhbF9wOTlfbXMiOjQxMDcuNDYsIm1lYW5fdHRmYl9tcyI6MTU4OS40OSwidHRmYl9wNTBfbXMiOjEzNDEuMjYsInR0ZmJfcDk1X21zIjoyMjQwLjA3LCJpdGxfcDk1X21zIjo2NC4yNjg2LCJtZWFuX3Rva2Vuc19wZXJfc2VjIjoxNTIuMDU2LCJnb29kcHV0X3Rva2Vuc19wZXJfc2VjIjoxNTIuMDU2LCJjb3N0X3Blcl9ydW5fdXNkIjoyLjExODg5ZS0wNSwiY29zdF9wZXJfcGFzc191c2QiOjIuMTE4ODllLTA1LCJyZWFzb25pbmdfdG9rZW5zIjozNDkuMCwic3R1dHRlcnMiOjAuMCwiY2FjaGVfaGl0X3JhdGUiOjAuMCwidGFza19wYXNzX3JhdGUiOjEuMCwiZmFpbHVyZV9yYXRlIjowLjAsImNpOTVfdG90YWxfbXMiOlsxMzEzLjMxLDIwNjUuMTVdLCJ0YXNrX3Bhc3MiOlsxOCwxOF19XSwidmVyIjoiMS42MS4wIiwic2hhIjoiYTM1Y2Y3NDU4NjdiMTQzYSIsInNpZyI6eyJhIjoib3BlbnJvdXRlci9vcGVuYWkvZ3B0LW9zcy0xMjBiIiwiYiI6Im9wZW5yb3V0ZXIvYW50aHJvcGljL2NsYXVkZS1oYWlrdS01LjUiLCJkZWx0YV9tcyI6MTkwLjg2OCwicF92YWx1ZSI6MC4zMzY5NzksInNpZ25pZmljYW50IjpmYWxzZX19",
+      "lanes": [
+        {
+          "provider": "openrouter",
+          "model": "openai/gpt-oss-120b",
+          "goodput_tps": 697.7,
+          "ttfb_ms": 913,
+          "p95_ms": 1948,
+          "pass_text": "18/18",
+          "pass_rate": 1.0,
+          "cost_per_pass_usd": null,
+          "podium": 55.5
+        },
+        {
+          "provider": "openrouter",
+          "model": "anthropic/claude-haiku-5.5",
+          "goodput_tps": 437.2,
+          "ttfb_ms": 712,
+          "p95_ms": 1898,
+          "pass_text": "18/18",
+          "pass_rate": 1.0,
+          "cost_per_pass_usd": 1.34278e-05,
+          "podium": 54.3
+        },
+        {
+          "provider": "openrouter",
+          "model": "minimax/minimax-m3.1-flash",
+          "goodput_tps": 421.5,
+          "ttfb_ms": 386,
+          "p95_ms": 576,
+          "pass_text": "18/18",
+          "pass_rate": 1.0,
+          "cost_per_pass_usd": null,
+          "podium": 84.2
+        },
+        {
+          "provider": "openrouter",
+          "model": "deepseek/deepseek-v4.1-flash-1214",
+          "goodput_tps": 362.7,
+          "ttfb_ms": 508,
+          "p95_ms": 670,
+          "pass_text": "18/18",
+          "pass_rate": 1.0,
+          "cost_per_pass_usd": null,
+          "podium": 73.2
+        },
+        {
+          "provider": "openrouter",
+          "model": "x-ai/grok-4.20",
+          "goodput_tps": 202.2,
+          "ttfb_ms": 710,
+          "p95_ms": 1782,
+          "pass_text": "18/18",
+          "pass_rate": 1.0,
+          "cost_per_pass_usd": null,
+          "podium": 42.9
+        },
+        {
+          "provider": "openrouter",
+          "model": "openai/gpt-6-luna",
+          "goodput_tps": 152.1,
+          "ttfb_ms": 1589,
+          "p95_ms": 2699,
+          "pass_text": "18/18",
+          "pass_rate": 1.0,
+          "cost_per_pass_usd": 2.11889e-05,
+          "podium": 28.7
+        }
+      ],
+      "contributor": "dfbustosus"
+    },
+    {
       "id": "community-apple-m5-pro-48gb-unified-ollama-json-strict-2026-12-27",
       "title": "Apple M5 Pro · 48GB Unified · Ollama — ollama vs ollama",
       "category": "local",

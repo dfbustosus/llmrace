@@ -8,6 +8,7 @@ import {
   TriangleAlert,
 } from 'lucide-react';
 import { useEffect, useState } from 'react';
+import { trackShares } from '../lib/scenarios';
 import { fmtMs, LANE_COLORS } from '../lib/scoring';
 import type { LaneLiveState } from '../types';
 
@@ -67,6 +68,10 @@ export function LiveTrack({ lanes, phase, isShowcase, statusLabel }: LiveTrackPr
     : lanes;
 
   const maxTps = Math.max(1, ...lanes.map((l) => l.live_tps || 0));
+  const allDone = lanes.length > 0 && lanes.every((l) => l.finished || l.error);
+  const slowestMs = allDone
+    ? Math.max(0, ...lanes.filter((l) => !l.error).map((l) => l.elapsed_ms || 0))
+    : null;
   const doneCount = lanes.filter((l) => l.finished && !l.error).length;
   const leader = ordered.find((l) => !l.error);
 
@@ -143,23 +148,7 @@ export function LiveTrack({ lanes, phase, isShowcase, statusLabel }: LiveTrackPr
             : lane.finished
               ? '#10b981'
               : LANE_COLORS[idx % LANE_COLORS.length];
-          const progressPct = lane.finished
-            ? 100
-            : lane.error
-              ? 100
-              : Math.min(
-                  96,
-                  Math.max(
-                    6,
-                    ((lane.rounds_done || 0) / Math.max(1, lane.expected_rounds || 1)) * 78 +
-                      Math.min(20, (lane.tokens || 0) / 4),
-                  ),
-                );
-          const ttfbShare =
-            lane.ttfb_ms && lane.elapsed_ms > 0
-              ? Math.min(60, (lane.ttfb_ms / lane.elapsed_ms) * progressPct)
-              : 0;
-          const genShare = Math.max(0, progressPct - ttfbShare);
+          const { ttfb: ttfbShare, gen: genShare } = trackShares(lane, slowestMs);
 
           return (
             <div
