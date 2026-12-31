@@ -12,8 +12,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **`llmrace -h`** lists the common options with examples, about 60 lines instead of 155. `--help` still lists every option.
 - **Missing API keys:** when no lane has its key, the race stops at once and names each variable, instead of printing an empty table and writing a report. Runs that write JSON, JUnit, SARIF or other report files still write them. When only some keys are missing, a note says which lanes will fail before the race starts.
 
+### Added
+
+- **Additive public library API (semver minor notice):** `RunMetrics::window_tokens`.
+
 ### Fixed
 
+- **Inflated tokens/s for reasoning models:** when a provider reports hidden reasoning tokens but no server time (OpenRouter, for example), those tokens were divided by only the time after the first visible word. One-word answers showed over 200,000 tok/s and could win the race. Hidden tokens are now left out of tokens/s, goodput and TPOT in that case. Cost and token counts are unchanged. **If a CI baseline includes a reasoning model, record a new one:** its old tokens/s is too high, so `--baseline` can report a regression that did not happen.
 - **Correct answers marked wrong:** `exact`, `contains` and `regex` checks now accept Unicode spaces such as U+202F where a plain space is expected. gpt-oss-120b writes `O(log n)` that way and failed the `coding` preset's Big-O prompt every time.
 
 ## [1.61.0] - 2026-12-31
