@@ -382,17 +382,136 @@ Tip: when running both mlx and llama-server on different ports, register the sec
 Run `llmrace --doctor` to inspect local daemon reachability.";
 
 /// Concise cross-platform host hardware summary shared by `--local` auto-tags
-/// and Studio `/api/meta`.
+/// and Studio `/api/meta`. Prefers chip + RAM when the OS exposes them so
+/// leaderboard cards name the rig (`Apple M5 Pro · 48GB · 18 cores`) instead
+/// of a generic `macos aarch64 · 18 cores` string.
 pub(crate) fn host_hardware_label() -> String {
     let cpus = std::thread::available_parallelism()
         .map(|n| n.get())
         .unwrap_or(1);
-    format!(
-        "{} {} \u{00b7} {} cores",
-        std::env::consts::OS,
-        std::env::consts::ARCH,
-        cpus
-    )
+    let chip = host_chip_name();
+    let ram_gb = host_ram_gb();
+    let mut parts: Vec<String> = Vec::with_capacity(3);
+    match chip {
+        Some(name) => parts.push(name),
+        None => parts.push(format!(
+            "{} {}",
+            std::env::consts::OS,
+            std::env::consts::ARCH
+        )),
+    }
+    if let Some(gb) = ram_gb {
+        parts.push(format!("{gb}GB"));
+    }
+    parts.push(format!("{cpus} cores"));
+    let label = parts.join(" \u{00b7} ");
+    llmrace::report::normalize_tag(&label).unwrap_or_else(|_| {
+        format!(
+            "{} {} \u{00b7} {} cores",
+            std::env::consts::OS,
+            std::env::consts::ARCH,
+            cpus
+        )
+    })
+}
+
+/// Best-effort CPU/SoC marketing name. Failures fall back to OS/arch.
+fn host_chip_name() -> Option<String> {
+    #[cfg(target_os = "macos")]
+    {
+        bounded_cmd_stdout("sysctl", &["-n", "machdep.cpu.brand_string"])
+    }
+    #[cfg(target_os = "linux")]
+    {
+        let text = read_small_file("/proc/cpuinfo")?;
+        for line in text.lines().take(64) {
+            let Some(rest) = line
+                .strip_prefix("model name")
+                .or_else(|| line.strip_prefix("Model"))
+            else {
+                continue;
+            };
+            let name = rest.trim_start_matches([':', ' ', '\t']).trim();
+            if !name.is_empty() {
+                return sanitize_hw_fragment(name);
+            }
+        }
+        None
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+    {
+        None
+    }
+}
+
+/// Best-effort installed RAM in whole GiB, rounded to nearest.
+fn host_ram_gb() -> Option<u64> {
+    #[cfg(target_os = "macos")]
+    {
+        let raw = bounded_cmd_stdout("sysctl", &["-n", "hw.memsize"])?;
+        let bytes: u64 = raw.parse().ok()?;
+        bytes_to_gib(bytes)
+    }
+    #[cfg(target_os = "linux")]
+    {
+        let text = read_small_file("/proc/meminfo")?;
+        for line in text.lines().take(8) {
+            let Some(rest) = line.strip_prefix("MemTotal:") else {
+                continue;
+            };
+            let kb: u64 = rest.split_whitespace().next()?.parse().ok()?;
+            return bytes_to_gib(kb.saturating_mul(1024));
+        }
+        None
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+    {
+        None
+    }
+}
+
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+fn bytes_to_gib(bytes: u64) -> Option<u64> {
+    if bytes == 0 {
+        return None;
+    }
+    Some(bytes.saturating_add(1 << 29) / (1 << 30))
+}
+
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+fn sanitize_hw_fragment(raw: &str) -> Option<String> {
+    let cleaned = llmrace::util::sanitize_control_chars(raw);
+    let trimmed = cleaned.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let capped: String = trimmed.chars().take(48).collect();
+    Some(capped)
+}
+
+#[cfg(target_os = "macos")]
+fn bounded_cmd_stdout(program: &str, args: &[&str]) -> Option<String> {
+    let output = std::process::Command::new(program)
+        .args(args)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::null())
+        .output()
+        .ok()?;
+    if !output.status.success() || output.stdout.len() > 256 {
+        return None;
+    }
+    let text = String::from_utf8(output.stdout).ok()?;
+    sanitize_hw_fragment(text.trim())
+}
+
+#[cfg(target_os = "linux")]
+fn read_small_file(path: &str) -> Option<String> {
+    let bytes = std::fs::read(path).ok()?;
+    if bytes.len() > 64 * 1024 {
+        return None;
+    }
+    String::from_utf8(bytes).ok()
 }
 
 /// Returns `true` for built-in keyless non-mock local inference providers.
