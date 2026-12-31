@@ -291,7 +291,7 @@ impl LaneSummary {
         if self.runs.is_empty() {
             return 0.0;
         }
-        let total_tokens: f64 = self.runs.iter().map(|r| r.tokens as f64).sum();
+        let total_tokens: f64 = self.runs.iter().map(|r| r.window_tokens() as f64).sum();
         let total_gen: f64 = self
             .runs
             .iter()
@@ -761,7 +761,8 @@ impl LaneSummary {
     }
 
     /// Time per output token, in milliseconds: the effective generation
-    /// window divided by completion tokens. Median and p95 across rounds.
+    /// window divided by the tokens generated in it
+    /// ([`RunMetrics::window_tokens`]). Median and p95 across rounds.
     /// This is the inverse of the decode rate inside tokens/s. `None` when
     /// no round produced tokens.
     #[must_use]
@@ -769,8 +770,8 @@ impl LaneSummary {
         let values: Vec<f64> = self
             .runs
             .iter()
-            .filter(|r| r.tokens > 0)
-            .map(|r| r.effective_gen_ms() / r.tokens as f64)
+            .filter(|r| r.window_tokens() > 0)
+            .map(|r| r.effective_gen_ms() / r.window_tokens() as f64)
             .collect();
         if values.is_empty() {
             return None;
