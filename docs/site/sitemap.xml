@@ -4,4 +4,14 @@
   <url><loc>https://dfbustosus.github.io/llmrace/leaderboard/</loc><changefreq>weekly</changefreq><priority>0.9</priority></url>
   <url><loc>https://dfbustosus.github.io/llmrace/studio/</loc><changefreq>monthly</changefreq><priority>0.8</priority></url>
   <url><loc>https://dfbustosus.github.io/llmrace/docs/</loc><changefreq>weekly</changefreq><priority>0.8</priority></url>
+  <url><loc>https://dfbustosus.github.io/llmrace/docs/introduction.html</loc><changefreq>weekly</changefreq><priority>0.7</priority></url>
+  <url><loc>https://dfbustosus.github.io/llmrace/docs/getting-started.html</loc><changefreq>weekly</changefreq><priority>0.7</priority></url>
+  <url><loc>https://dfbustosus.github.io/llmrace/docs/local-apple-silicon.html</loc><changefreq>weekly</changefreq><priority>0.7</priority></url>
+  <url><loc>https://dfbustosus.github.io/llmrace/docs/providers.html</loc><changefreq>weekly</changefreq><priority>0.7</priority></url>
+  <url><loc>https://dfbustosus.github.io/llmrace/docs/workloads-and-evals.html</loc><changefreq>weekly</changefreq><priority>0.7</priority></url>
+  <url><loc>https://dfbustosus.github.io/llmrace/docs/ci-gates.html</loc><changefreq>weekly</changefreq><priority>0.7</priority></url>
+  <url><loc>https://dfbustosus.github.io/llmrace/docs/monitoring.html</loc><changefreq>weekly</changefreq><priority>0.7</priority></url>
+  <url><loc>https://dfbustosus.github.io/llmrace/docs/benchmarks.html</loc><changefreq>weekly</changefreq><priority>0.7</priority></url>
+  <url><loc>https://dfbustosus.github.io/llmrace/docs/methodology.html</loc><changefreq>weekly</changefreq><priority>0.7</priority></url>
+  <url><loc>https://dfbustosus.github.io/llmrace/docs/mcp-and-rust-api.html</loc><changefreq>weekly</changefreq><priority>0.7</priority></url>
 </urlset>
