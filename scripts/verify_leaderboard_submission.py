@@ -27,7 +27,7 @@ MAX_COMMENT_CHARS = 60_000  # safely under GitHub's 65,536-char comment limit
 MAX_LANES = 16
 MAX_SHARE_HASH_CHARS = 12_288
 MAX_TASK_PASS_TOTAL = 100_000
-MIN_RUNS = 3
+MIN_RUNS = 5
 
 STICKY_MARKER = "<!-- llmrace-leaderboard-verify -->"
 
@@ -514,7 +514,19 @@ def verify_submission(
         raise ValidationError("Multi-variant sweep reports cannot be merged into a single leaderboard table.")
 
     ok_lanes.sort(key=lambda l: _lane_goodput(l) or 0.0, reverse=True)
-    podium_scores = compute_default_podium(ok_lanes)
+    # Score the same rounded metrics the leaderboard card stores. Full-precision
+    # race.json values can round across a 0.1 podium boundary and fail CI.
+    podium_scores = compute_default_podium(
+        [
+            {
+                "mean_ttfb_ms": round(finite_nonneg(lane.get("mean_ttfb_ms")) or 0.0),
+                "p95_total_ms": round(finite_nonneg(lane.get("p95_total_ms")) or 0.0),
+                "goodput_tokens_per_sec": round(_lane_goodput(lane) or 0.0, 1),
+                "task_pass_rate": _lane_task_rate(lane),
+            }
+            for lane in ok_lanes
+        ]
+    )
 
     clean_tag = strip_control(hardware_tag, 80)
     if not clean_tag:
@@ -931,7 +943,7 @@ def main(argv: list[str] | None = None) -> int:
                 f"**Validation error:** {safe_msg}\n\n"
                 "Please paste a valid `llmrace-report.json` from "
                 "`llmrace --local --preset coding -n 5 --warmup 1 --winner --json` "
-                "(at least 3 measured rounds, at least 2 successful non-mock lanes, and zero API keys)."
+                "(at least 5 measured rounds, at least 2 successful non-mock lanes, and zero API keys)."
             )
             return 1
         print(f"error: {exc}", file=sys.stderr)
