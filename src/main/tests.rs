@@ -786,5 +786,25 @@ fn no_providers_hint_and_local_probe_behave_deterministically() {
     let none = discover_local_providers(&registry, |_| false);
     assert!(none.is_empty());
     let hw = host_hardware_label();
-    assert_eq!(llmrace::report::normalize_tag(&hw), Ok(hw));
+    assert_eq!(llmrace::report::normalize_tag(&hw), Ok(hw.clone()));
+    assert!(
+        hw.contains("cores"),
+        "hardware label names core count: {hw}"
+    );
+    assert!(
+        hw.chars().count() <= llmrace::report::MAX_TAG_CHARS,
+        "hardware label fits --tag: {hw}"
+    );
+}
+
+#[test]
+fn host_hardware_label_includes_ram_when_the_os_exposes_it() {
+    let hw = host_hardware_label();
+    // macOS and Linux CI expose RAM; Windows falls back to OS/arch/cores.
+    if cfg!(any(target_os = "macos", target_os = "linux")) {
+        assert!(
+            hw.contains("GB"),
+            "expected RAM in hardware label on this OS: {hw}"
+        );
+    }
 }
