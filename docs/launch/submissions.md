@@ -1,6 +1,6 @@
 # External Distribution & Directory Submissions Kit
 
-Ready-to-paste launch posts and submissions for Show HN, Reddit (`r/LocalLLaMA`, `r/rust`), X/Bluesky, newsletters, curated awesome-lists, MCP registries, GitHub Marketplace, and model-launch-day benchmarks. Every claim below is verified against `llmrace` `v1.61.0+`.
+Ready-to-paste launch posts and submissions for Show HN, Reddit (`r/LocalLLaMA`, `r/rust`), X/Bluesky, newsletters, curated awesome-lists, MCP registries, GitHub Marketplace, and model-launch-day benchmarks. Every claim below is verified against `llmrace` `v1.62.0+`.
 
 ---
 
@@ -11,6 +11,10 @@ Ready-to-paste launch posts and submissions for Show HN, Reddit (`r/LocalLLaMA`,
 - **URL:** `https://github.com/dfbustosus/llmrace`
 - **First comment:**
   > I built `llmrace` because most LLM benchmarks either measure one provider at a time, hide partial failures behind survivor-only throughput, or break in CI from latency noise.
+  >
+  > A real example, 18 rounds each through OpenRouter: MiniMax M3.1 Flash averaged 412 ms, DeepSeek V4.1 Flash 532 ms, Claude Haiku 5.5 748 ms, Grok 4.20 750 ms, gpt-oss-120b 939 ms and GPT-6 Luna 1,689 ms. All six passed 18/18 short coding prompts. The gap between gpt-oss and Haiku looks like 191 ms, but p = 0.34, so I would not pick between them on it.
+  >
+  > Running that race also found a bug in my own tool: hidden reasoning tokens were divided by only the milliseconds after the first visible word, so one-word answers scored over 200,000 tok/s. v1.62 fixes it.
   >
   > You can browse the Open LLM Leaderboard and zero-install Browser Playground first (no API keys, runs 100% client-side, supports dropping any `race.json` or sharing `#share=v1.` permalinks):
   > - Product & Docs: https://dfbustosus.github.io/llmrace/
@@ -34,7 +38,7 @@ Ready-to-paste launch posts and submissions for Show HN, Reddit (`r/LocalLLaMA`,
 ### `r/LocalLLaMA` (Attach native 1440×900 demo video)
 - **Title:** `I built a single-binary local Web Studio + CLI (`llmrace --local`) to race MLX, Ollama, llama.cpp, vLLM & cloud models side-by-side with Welch t-tests and 2x PNG shootout cards`
 - **Body:**
-  > Tired of squinting at hand-copied `tok/s` numbers across local engines? `llmrace v1.61.0` auto-detects running local servers (`mlx`, `ollama`, `llamacpp`, `vllm`, `sglang`, `lmstudio`) and races them head-to-head against each other or cloud APIs in a live local browser Studio (`llmrace --ui`) or terminal TUI — and auto-stamps your host hardware (`--tag`) onto a shareable card.
+  > Tired of squinting at hand-copied `tok/s` numbers across local engines? `llmrace v1.62.0` auto-detects running local servers (`mlx`, `ollama`, `llamacpp`, `vllm`, `sglang`, `lmstudio`) and races them head-to-head against each other or cloud APIs in a live local browser Studio (`llmrace --ui`) or terminal TUI — and auto-stamps your host hardware (`--tag`) onto a shareable card.
   >
   > - **See real Ollama vs llama.cpp numbers on an M5 Pro:** https://dfbustosus.github.io/llmrace/leaderboard/
   > - **Try the Studio in your browser with simulated data (zero install):** https://dfbustosus.github.io/llmrace/studio/
@@ -51,7 +55,7 @@ Ready-to-paste launch posts and submissions for Show HN, Reddit (`r/LocalLLaMA`,
 ### X / Twitter & Bluesky (Attach native 1440×900 demo video or 2× PNG card)
 > Stop picking LLMs off vibes.
 >
-> `llmrace v1.61` ships an embedded local Web Studio + statistical CI gate inside a single safe-Rust binary:
+> `llmrace v1.62` ships an embedded local Web Studio + statistical CI gate inside a single safe-Rust binary:
 > - `llmrace --local` auto-discovers Ollama, MLX, llama.cpp, vLLM & SGLang
 > - Welch t-test significance, Pareto frontier & `$/pass`
 > - Quality-honest `--monthly-requests 1m` migration ROI + `#share=v1.` permalinks
