@@ -65,11 +65,7 @@
 
     const q = searchQuery.trim().toLowerCase();
     const visible = allBenchmarks.filter((b) => {
-      if (activeCategory === 'measured') {
-        if (b.provenance !== 'measured') return false;
-      } else if (activeCategory !== 'all' && b.category !== activeCategory) {
-        return false;
-      }
+      if (activeCategory !== 'all' && b.category !== activeCategory) return false;
       if (!q) return true;
       const lanes = Array.isArray(b.lanes) ? b.lanes : [];
       const hay = [
@@ -101,7 +97,7 @@
       const provBadge = el(
         'span',
         bench.provenance === 'measured' ? 'badge badge-emerald' : 'badge badge-sky',
-        bench.provenance === 'measured' ? 'Measured Live' : 'Reference Preset',
+        bench.provenance === 'measured' ? 'Measured' : 'Simulated example',
       );
       meta.appendChild(provBadge);
       if (bench.hardware_tag) {
