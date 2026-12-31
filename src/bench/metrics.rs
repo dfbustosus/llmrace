@@ -37,6 +37,10 @@ pub struct RunMetrics {
     pub reasoning_tokens: Option<u64>,
     /// `true` when [`Self::reasoning_tokens`] is billed on top of [`Self::tokens`].
     pub reasoning_billed_separately: bool,
+    /// `true` when the model streamed hidden thinking but the provider sent no
+    /// count for it. Never serialized into JSON reports.
+    #[serde(skip)]
+    pub reasoning_uncounted: bool,
     /// Accumulated tool-call argument JSON (empty when the run had none).
     pub tool_args: String,
     /// First tool function name emitted on the stream, when a tool call occurred.
@@ -184,12 +188,17 @@ impl RunMetrics {
     /// token, after the model has finished thinking. Hidden reasoning tokens
     /// counted in [`Self::tokens`] fall outside that window, so they are left
     /// out: dividing them by the few milliseconds of a short answer reports
-    /// hundreds of thousands of tokens per second.
+    /// hundreds of thousands of tokens per second. When the model streamed
+    /// thinking without a count, the visible-text estimate is used instead.
     #[must_use]
     pub fn window_tokens(&self) -> u64 {
+        if self.server_ms.is_some() || self.reasoning_billed_separately {
+            return self.tokens;
+        }
         let hidden = match self.reasoning_tokens {
-            Some(n) if self.server_ms.is_none() && !self.reasoning_billed_separately => n,
-            _ => return self.tokens,
+            Some(n) => n,
+            None if self.reasoning_uncounted => return self.visible_tokens.min(self.tokens),
+            None => return self.tokens,
         };
         match self.tokens.saturating_sub(hidden) {
             // The provider counted every token as reasoning, yet text arrived.
