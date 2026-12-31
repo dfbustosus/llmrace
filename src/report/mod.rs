@@ -351,6 +351,40 @@ pub fn cache_note(summaries: &[LaneSummary]) -> Option<String> {
     }
 }
 
+/// Mean generation window under which tokens/s mostly measures how the
+/// network batched the last few chunks.
+const SHORT_WINDOW_MS: f64 = 150.0;
+
+/// Plain-text warning that answers were too short for tokens/s to mean much.
+/// `None` when every successful lane generated for long enough. Simulated
+/// `mock` lanes are skipped: their timing has no network in it.
+#[must_use]
+pub fn short_answer_warning(summaries: &[LaneSummary]) -> Option<String> {
+    let lanes: Vec<&LaneSummary> = summaries
+        .iter()
+        .filter(|s| s.successful() && s.name != "mock")
+        .collect();
+    let short = lanes
+        .iter()
+        .filter(|s| {
+            let window: f64 = s.runs.iter().map(|r| r.effective_gen_ms()).sum();
+            window / (s.runs.len() as f64) < SHORT_WINDOW_MS
+        })
+        .count();
+    (short > 0).then(|| {
+        format!(
+            "answers in {short} of {} lanes ended within {SHORT_WINDOW_MS:.0} ms of the first token, too short for a reliable tok/s. Compare latency instead, or use a prompt with a longer answer",
+            lanes.len()
+        )
+    })
+}
+
+/// Markdown metadata line for [`short_answer_warning`].
+#[must_use]
+pub fn short_answer_note(summaries: &[LaneSummary]) -> Option<String> {
+    short_answer_warning(summaries).map(|text| format!("- **Short answers**: {text}\n"))
+}
+
 /// Renders per-run rows as CSV.
 pub fn csv(summaries: &[LaneSummary]) -> String {
     let mut out = String::from("provider,model,run,total_ms,ttfb_ms,tokens,tokens_per_sec\n");
@@ -375,6 +409,37 @@ pub fn csv(summaries: &[LaneSummary]) -> String {
 mod tests {
     use super::*;
     use crate::provider::{PromptCache, ReasoningEffort, Sampling};
+
+    #[test]
+    fn short_answers_warn_that_tokens_per_sec_is_unreliable() {
+        let lane = |window_ms: f64, server_ms| LaneSummary {
+            runs: vec![crate::bench::RunMetrics {
+                total_ms: 500.0 + window_ms,
+                ttfb_ms: 500.0,
+                tokens: 15,
+                server_ms,
+                ..Default::default()
+            }],
+            ..LaneSummary::default()
+        };
+        let failed = LaneSummary {
+            error: Some("down".into()),
+            ..LaneSummary::default()
+        };
+        let note = short_answer_note(&[lane(30.0, None), lane(900.0, None), failed.clone()])
+            .expect("one lane is short");
+        assert!(note.contains("1 of 2 lanes"), "{note}");
+        assert!(note.starts_with("- **Short answers**"), "{note}");
+        // Long answers, server-timed bursts and failed lanes are fine.
+        assert_eq!(
+            short_answer_warning(&[lane(900.0, None), lane(30.0, Some(800.0)), failed]),
+            None
+        );
+        assert_eq!(short_answer_warning(&[]), None);
+        let mut simulated = lane(30.0, None);
+        simulated.name = "mock".into();
+        assert_eq!(short_answer_warning(&[simulated]), None);
+    }
 
     #[test]
     fn sampling_inline_formats_reasoning_effort_and_thinking_budget() {
