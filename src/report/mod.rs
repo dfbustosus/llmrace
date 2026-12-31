@@ -102,7 +102,8 @@ pub(crate) fn significance_line(summaries: &[LaneSummary]) -> Option<String> {
         let b = crate::util::md_escape_cell(&b);
         if significant {
             format!(
-                "*Significance*: {a} vs {b} — \u{394} {delta:+.0} ms, statistically significant (p = {p:.3}) (Welch's t-test)."
+                "*Significance*: {a} vs {b} — \u{394} {delta:+.0} ms, statistically significant ({}) (Welch's t-test).",
+                crate::stats::significant_p(p)
             )
         } else {
             format!(
@@ -164,7 +165,8 @@ pub fn verdict_line(summaries: &[LaneSummary]) -> Option<String> {
     if let Some((_, _, _, p, significant)) = top_two_significance(summaries) {
         if significant {
             line.push_str(&format!(
-                "; the mean-latency difference is significant (p={p:.3})"
+                "; the mean-latency difference is significant ({})",
+                crate::stats::significant_p(p)
             ));
         } else {
             line.push_str(&format!(
