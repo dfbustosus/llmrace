@@ -77,6 +77,21 @@ Measured summary (`8` rounds after `1` warmup across the 4-prompt `coding` check
 
 ---
 
+### Real engine-vs-engine run (`Apple M5 Pro · 48GB · Ollama vs llama.cpp`, `v1.59.0`)
+
+Same `llama3.2:3b` weights, two engines, canonical `coding` preset, 5 rounds after 1 warmup:
+
+```bash
+llmrace ollama=llama3.2:3b llamacpp=llama3.2:3b --preset coding -n 5 --warmup 1 --winner --json --out race.md
+```
+
+| Podium | Lane | Goodput | Mean Latency | TTFT | p95 | Pass | Podium Score |
+|---:|---|---:|---:|---:|---:|---:|---:|
+| 🥇 | `llamacpp` (`llama3.2:3b`) | **27.2 tok/s** | 555 ms | **77 ms** | **1145 ms** | 3/5 | **91.3** |
+| 🥈 | `ollama` (`llama3.2:3b`) | 25.2 tok/s | 725 ms | 187 ms | 1813 ms | **4/5** | 68.8 |
+
+`llama.cpp` started streaming 110 ms earlier and posted a tighter p95, so the default podium ranks it first even though Ollama passed one more coding check (`4/5` vs `3/5`). The mean-latency gap is **not** significant (`Welch p = 0.70`) — more rounds would tell. That is the point of racing engines on the same weights instead of comparing hand-copied tok/s numbers.
+
 ## 3. Fork & Submit Your Mac's Benchmark to the Open Leaderboard (2 min)
 
 Every Apple Silicon chip (`M1` through `M5`, Air / Pro / Max / Ultra) and quantization tier makes the [Open LLM Leaderboard](https://dfbustosus.github.io/llmrace/leaderboard/) more useful—and credits your GitHub `@handle` on the card:
