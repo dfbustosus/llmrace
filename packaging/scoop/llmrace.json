@@ -1,13 +1,13 @@
 {
-  "version": "1.59.0",
+  "version": "1.60.0",
   "description": "Benchmark LLM providers head-to-head on streaming TTFT, goodput, $/pass, Welch t-test CI gates, Web Studio (--ui), and MCP server.",
   "homepage": "https://dfbustosus.github.io/llmrace/",
   "license": "MIT|Apache-2.0",
   "architecture": {
     "64bit": {
-      "url": "https://github.com/dfbustosus/llmrace/releases/download/v1.59.0/llmrace-v1.59.0-x86_64-pc-windows-msvc.zip",
-      "hash": "0a1f673ccfb6aa2807c73c59fc31cd3569602a23e09ec3c48dfc1fe225942313",
-      "extract_dir": "llmrace-v1.59.0-x86_64-pc-windows-msvc"
+      "url": "https://github.com/dfbustosus/llmrace/releases/download/v1.60.0/llmrace-v1.60.0-x86_64-pc-windows-msvc.zip",
+      "hash": "4277cfda123635f1b1375a822bcc80614fe5d86c8a88678fe5a9e770461d0136",
+      "extract_dir": "llmrace-v1.60.0-x86_64-pc-windows-msvc"
     }
   },
   "bin": "bin\\llmrace.exe",
