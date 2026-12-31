@@ -116,6 +116,31 @@ class PricingAuditTests(unittest.TestCase):
         self.assertFalse(report["stale"])
         self.assertGreaterEqual(report["matched_rows"], 5)
 
+    def test_default_models_flags_missing_and_expiring_but_not_unknown(self) -> None:
+        spec = (REPO_ROOT / "src/provider/spec.rs").read_text(encoding="utf-8")
+        defaults = ap.parse_default_models(spec)
+        for provider in ("openai", "anthropic", "groq", "bedrock", "vertex"):
+            self.assertIn(provider, defaults)
+        self.assertNotIn("ollama", defaults)
+
+        openai = f"openai/{defaults['openai']}"
+        catalog = json.dumps({"data": [{"id": openai, "expiration_date": "2027-01-14"}]})
+        lists = {"cerebras": {"some-other-model"}, "sambanova": {defaults["sambanova"]}}
+
+        def problems(today: dt.date) -> dict[str, str]:
+            result = ap.audit_default_models(spec, catalog, lists, today)
+            self.assertIn(f"groq/{defaults['groq']}", result["unchecked"])
+            return {p["key"].split("/")[0]: p["reason"] for p in result["problems"]}
+
+        soon = problems(dt.date(2026, 12, 31))
+        self.assertEqual(soon["openai"], "expires 2027-01-14")
+        self.assertIn("not in the provider", soon["cerebras"])
+        self.assertNotIn("sambanova", soon)
+        self.assertNotIn("openai", problems(dt.date(2026, 10, 1)))
+
+        with self.assertRaises(ap.AuditError):
+            ap.parse_default_models("fn nothing() {}")
+
     def test_detects_rate_drift_staleness_and_cli_exit_codes(self) -> None:
         raw_cost = (REPO_ROOT / "src/cost.rs").read_text(encoding="utf-8")
         catalog = _make_catalog(
