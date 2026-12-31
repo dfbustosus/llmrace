@@ -23,7 +23,7 @@ export interface ShowcaseScenario {
 
 const REASONING_REPORT: RaceReport = {
   tool: 'llmrace',
-  version: '1.60.0',
+  version: '1.61.0',
   prompt: 'preset:reasoning',
   runs: 4,
   max_tokens: 1024,
@@ -305,7 +305,7 @@ const REASONING_PREVIEWS: LanePreviews[] = [
 
 const LOCAL_APPLE_SILICON_REPORT: RaceReport = {
   tool: 'llmrace',
-  version: '1.60.0',
+  version: '1.61.0',
   prompt: 'preset:coding',
   runs: 5,
   max_tokens: 256,
@@ -541,7 +541,7 @@ export const SHOWCASE_SCENARIOS: Record<ShowcaseScenarioId, ShowcaseScenario> = 
     shortLabel: 'Coding',
     title: 'Frontier Coding Shootout',
     tagline: 'Groq vs Anthropic vs OpenAI vs DeepSeek on $/pass & SQL/Rust grading',
-    hardwareTag: 'us-east-1 · 4-model cloud',
+    hardwareTag: 'Simulated example · 4-model cloud',
     presetId: 'coding',
     report: SHOWCASE_REPORT,
     previews: SHOWCASE_PREVIEWS,
@@ -551,7 +551,7 @@ export const SHOWCASE_SCENARIOS: Record<ShowcaseScenarioId, ShowcaseScenario> = 
     shortLabel: 'Reasoning',
     title: 'Reasoning & Thinking Split',
     tagline: 'Hidden thinking-token latency vs visible decode across o3-mini, Sonnet, Gemini & DeepSeek',
-    hardwareTag: 'reasoning-pack · thinking split',
+    hardwareTag: 'Simulated example · reasoning',
     presetId: 'reasoning',
     report: REASONING_REPORT,
     previews: REASONING_PREVIEWS,
@@ -561,7 +561,7 @@ export const SHOWCASE_SCENARIOS: Record<ShowcaseScenarioId, ShowcaseScenario> = 
     shortLabel: 'Apple Silicon',
     title: 'Local MLX vs Ollama vs llama.cpp',
     tagline: 'Zero-cost local Qwen2.5-Coder-32B shootout on Apple M4 Max · 64GB',
-    hardwareTag: 'Apple M4 Max · 64GB',
+    hardwareTag: 'Simulated example · Apple M4 Max',
     presetId: 'coding',
     report: LOCAL_APPLE_SILICON_REPORT,
     previews: LOCAL_APPLE_SILICON_PREVIEWS,
