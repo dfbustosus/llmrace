@@ -56,7 +56,7 @@ const INSTALL_CHANNELS: InstallChannel[] = [
     id: 'mcp',
     label: 'MCP (Claude / Cursor)',
     note: 'Give coding agents live LLM benchmarking & CI SLO gate tools',
-    command: 'claude mcp add llmrace -- llmrace --mcp',
+    command: 'claude mcp add llmrace -- uvx llmrace --mcp',
   },
 ];
 
