@@ -81,6 +81,21 @@ pub(crate) struct Cli {
     )]
     preset: Option<String>,
 
+    /// Run a 5-second offline demo race. No API key, no network: simulated
+    /// lanes answer the `json-strict` preset, and the fastest one breaks the
+    /// schema.
+    #[arg(
+        help_heading = "Race",
+        long,
+        conflicts_with_all = [
+            "providers", "prompt", "prompt_file", "workload", "preset", "local",
+            "model", "images", "tools", "sweep", "context_tokens", "suite",
+            "profile", "endpoint", "judge", "rubric", "repeat", "ramp",
+            "ramp_rps", "watch", "record", "baseline", "mcp", "ui"
+        ]
+    )]
+    demo: bool,
+
     /// Auto-discover all running local LLM servers (`ollama`, `mlx`, `llamacpp`,
     /// `vllm`, `sglang`, `lmstudio`) and auto-stamp host hardware into `--tag`
     /// when no explicit `--tag` is given. Combine with cloud providers (e.g.
@@ -725,6 +740,9 @@ fn main() -> Result<()> {
         cli.prompt = content;
     }
     let (mut cli, config) = apply_profile(cli, &explicit)?;
+    if cli.demo {
+        apply_demo(&mut cli, explicit("runs"), explicit("warmup"));
+    }
     if cli.reproducible {
         cli.temperature.get_or_insert(0.0);
         cli.top_p.get_or_insert(1.0);
@@ -1065,6 +1083,7 @@ async fn dispatch(
     }
 
     let repeat = cli.repeat;
+    let demo_next_steps = cli.demo && !cli.quiet;
     let cfg = build_run_config_with_prices(cli, config.as_ref(), Some(&cli_prices))?;
     if let Some(n) = repeat {
         run::repeat_race(cfg, usize::from(n)).await
@@ -1077,7 +1096,11 @@ async fn dispatch(
     } else if cfg.watch {
         run::watch_race(cfg).await
     } else {
-        run::run_race(cfg).await.map(|(code, _)| code)
+        let (code, _) = run::run_race(cfg).await?;
+        if demo_next_steps {
+            eprintln!("{DEMO_NEXT_STEPS}");
+        }
+        Ok(code)
     }
 }
 
