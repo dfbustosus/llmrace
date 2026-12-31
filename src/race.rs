@@ -716,6 +716,9 @@ impl RaceOutcome {
         if let Some(note) = crate::report::sampling_note(&self.bench.sampling) {
             crate::report::insert_note(&mut md, &note);
         }
+        if let Some(note) = crate::report::short_answer_note(&self.summaries) {
+            crate::report::insert_note(&mut md, &note);
+        }
         if let Some(note) = crate::report::cache_note(&self.summaries) {
             crate::report::insert_note(&mut md, &note);
         }
