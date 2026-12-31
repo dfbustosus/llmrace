@@ -956,7 +956,53 @@ fn lookup_builtin(key: &str) -> Option<TokenRates> {
     // input_cache_read field is the cache-read column. A cache_read equal
     // to the input price means the API publishes a cache rate with no
     // discount, not a missing one.
+    //
+    // The first block holds the current default models, read 2026-12-31 from
+    // each provider's own pricing or models page. Three of them are tiered
+    // and list the base rate only: claude-haiku-5-5 above 100k prompt tokens
+    // and gpt-6-luna above 272k cost more, and deepseek-flash doubles during
+    // DeepSeek's weekday peak hours. Use `--price` for those cases.
     let table: &[(&str, f64, f64, CacheSchedule)] = &[
+        ("openai/gpt-6-luna", 0.10, 0.50, CacheSchedule::Read(0.01)),
+        (
+            "anthropic/claude-haiku-5-5",
+            0.10,
+            0.50,
+            CacheSchedule::Anthropic,
+        ),
+        ("groq/openai/gpt-oss-120b", 0.33, 0.71, CacheSchedule::None),
+        ("cerebras/gpt-oss-120b", 0.35, 0.75, CacheSchedule::None),
+        ("sambanova/gpt-oss-120b", 0.22, 0.59, CacheSchedule::None),
+        (
+            "together/MiniMaxAI/MiniMax-M3.1-Flash",
+            0.15,
+            0.60,
+            CacheSchedule::Read(0.015),
+        ),
+        (
+            "deepseek/deepseek-flash",
+            0.15,
+            0.60,
+            CacheSchedule::Read(0.003),
+        ),
+        (
+            "xai/grok-4.20-0309-non-reasoning",
+            1.25,
+            2.50,
+            CacheSchedule::Read(0.20),
+        ),
+        (
+            "deepinfra/meta-llama/Meta-Llama-3.1-8B-Instruct-Turbo",
+            0.02,
+            0.04,
+            CacheSchedule::None,
+        ),
+        (
+            "openrouter/openai/gpt-6-luna",
+            0.10,
+            0.50,
+            CacheSchedule::Read(0.01),
+        ),
         ("openai/gpt-4o", 2.50, 10.00, CacheSchedule::Read(1.25)),
         ("openai/gpt-4o-mini", 0.15, 0.60, CacheSchedule::Read(0.075)),
         (
@@ -1106,7 +1152,7 @@ fn lookup_builtin(key: &str) -> Option<TokenRates> {
         ),
         (
             "mistral/mistral-small-latest",
-            0.20,
+            0.15,
             0.60,
             CacheSchedule::None,
         ),
@@ -1470,10 +1516,22 @@ mod tests {
 
     #[test]
     fn sambanova_default_model_pricing_is_registered() {
+        assert_eq!(pricing("sambanova", "gpt-oss-120b"), Some((0.22, 0.59)));
+        // Rows for retired models stay so old reports can still be priced.
         assert_eq!(
             pricing("sambanova", "Meta-Llama-3.3-70B-Instruct"),
             Some((0.60, 1.20))
         );
+    }
+
+    #[test]
+    fn haiku_5_5_uses_the_anthropic_cache_schedule() {
+        let rates = token_rates("anthropic", "claude-haiku-5-5").expect("haiku 5.5");
+        assert!((rates.input - 0.10).abs() < 1e-9);
+        assert!((rates.output - 0.50).abs() < 1e-9);
+        assert!((rates.cache_read.unwrap_or_default() - 0.01).abs() < 1e-9);
+        assert!((rates.cache_write.unwrap_or_default() - 0.125).abs() < 1e-9);
+        assert!((rates.cache_write_1h.unwrap_or_default() - 0.20).abs() < 1e-9);
     }
 
     #[test]

@@ -7,6 +7,27 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- **Default models (`src/provider/spec.rs`):** several defaults had been shut down by their providers, so `llmrace anthropic groq` could fail with a valid key. New defaults: `openai`, `openai-responses` and `openrouter` use GPT-6 Luna (`gpt-4o-mini` stops on 2027-01-14), `anthropic` uses `claude-haiku-5-5`, `groq`, `cerebras` and `sambanova` use gpt-oss-120b, `together` uses `MiniMaxAI/MiniMax-M3.1-Flash`, `deepseek` uses `deepseek-flash`, `xai` uses `grok-4.20-0309-non-reasoning`, and `deepinfra` uses `Meta-Llama-3.1-8B-Instruct-Turbo`. **If a CI baseline relied on a default, pin the model (`provider=model`) or record a new baseline.**
+- **Token-cap note:** the "reasoning models think first" note now also covers gpt-oss and Claude 5 and later.
+- `--list` columns line up for long model names.
+
+### Added
+
+- **`llmrace --demo`:** an offline race with no key and no network. Three simulated lanes answer the `json-strict` preset, and the fastest one breaks the schema. Reports are tagged as simulated.
+- Unknown provider names suggest the nearest match (`opnai` → `openai`).
+- Built-in prices for the new default models. The `mistral-small-latest` input price is now $0.15.
+- `llms.txt` and per-page docs entries in the sitemap.
+- **Additive public library API (semver minor notice):** `demo::{lanes, PRESET, RUNS, TAG}`, `provider::thinks_by_default`.
+
+### Fixed
+
+- **GPT-6 requests** send `max_completion_tokens` and leave out sampling fields, as gpt-5 requests already did.
+- **Claude 5 and later, and Opus from 4.7,** no longer receive `temperature` or `top_p`, on the Anthropic and Bedrock wires.
+- **`--doctor` version check** always reported `could not parse crates.io response`, because the response had outgrown the 64 KiB read cap.
+- **Install docs:** removed a winget command that could not work (`--manifest` needs a local path) and an npm package that is not published.
+
 ## [1.60.0] - 2026-12-31
 
 Leaderboard data-quality and install-channel release: `--local` now stamps chip + RAM onto hardware tags, community submissions require 5 measured rounds, podium scores are computed from the same rounded card metrics CI recomputes, a real Ollama vs llama.cpp M5 Pro seed landed, Scoop tracks 1.59.0, and a winget manifest is published in-repo. Binary- and community-facing only; no public library API, report schema, or `docs/schema.json` change.

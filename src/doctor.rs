@@ -137,7 +137,9 @@ pub async fn check_ollama(client: &reqwest::Client) -> Check {
 pub async fn check_version(client: &reqwest::Client) -> Check {
     const CURRENT: &str = env!("CARGO_PKG_VERSION");
     let resp = client
-        .get("https://crates.io/api/v1/crates/llmrace")
+        // The empty `include` drops the per-version list. With it the body is
+        // over 150 KB and still growing, which overflows the cap below.
+        .get("https://crates.io/api/v1/crates/llmrace?include=")
         // crates.io requires a user agent
         .header("user-agent", format!("llmrace/{CURRENT} (doctor check)"))
         .timeout(std::time::Duration::from_secs(3))

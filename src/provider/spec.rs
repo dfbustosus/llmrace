@@ -102,7 +102,7 @@ impl ProviderSpec {
             "openai",
             "https://api.openai.com/v1/chat/completions",
             Some("OPENAI_API_KEY"),
-            "gpt-4o-mini",
+            "gpt-6-luna",
             Wire::OpenAiCompat,
         )
     }
@@ -116,7 +116,7 @@ impl ProviderSpec {
             "openai-responses",
             "https://api.openai.com/v1/responses",
             Some("OPENAI_API_KEY"),
-            "gpt-4o-mini",
+            "gpt-6-luna",
             Wire::OpenAiResponses,
         );
         p.opt_in = true;
@@ -129,7 +129,7 @@ impl ProviderSpec {
             "anthropic",
             "https://api.anthropic.com/v1/messages",
             Some("ANTHROPIC_API_KEY"),
-            "claude-3-5-haiku-latest",
+            "claude-haiku-5-5",
             Wire::Anthropic,
         )
     }
@@ -140,7 +140,7 @@ impl ProviderSpec {
             "groq",
             "https://api.groq.com/openai/v1/chat/completions",
             Some("GROQ_API_KEY"),
-            "llama-3.3-70b-versatile",
+            "openai/gpt-oss-120b",
             Wire::OpenAiCompat,
         )
     }
@@ -151,7 +151,7 @@ impl ProviderSpec {
             "openrouter",
             "https://openrouter.ai/api/v1/chat/completions",
             Some("OPENROUTER_API_KEY"),
-            "openai/gpt-4o-mini",
+            "openai/gpt-6-luna",
             Wire::OpenAiCompat,
         )
     }
@@ -173,7 +173,7 @@ impl ProviderSpec {
             "xai",
             "https://api.x.ai/v1/chat/completions",
             Some("XAI_API_KEY"),
-            "grok-3-mini",
+            "grok-4.20-0309-non-reasoning",
             Wire::OpenAiCompat,
         )
     }
@@ -206,7 +206,7 @@ impl ProviderSpec {
             "deepseek",
             "https://api.deepseek.com/v1/chat/completions",
             Some("DEEPSEEK_API_KEY"),
-            "deepseek-chat",
+            "deepseek-flash",
             Wire::OpenAiCompat,
         )
     }
@@ -228,7 +228,7 @@ impl ProviderSpec {
             "together",
             "https://api.together.xyz/v1/chat/completions",
             Some("TOGETHER_API_KEY"),
-            "meta-llama/Llama-3.3-70B-Instruct-Turbo",
+            "MiniMaxAI/MiniMax-M3.1-Flash",
             Wire::OpenAiCompat,
         )
     }
@@ -250,7 +250,7 @@ impl ProviderSpec {
             "cerebras",
             "https://api.cerebras.ai/v1/chat/completions",
             Some("CEREBRAS_API_KEY"),
-            "llama-3.3-70b",
+            "gpt-oss-120b",
             Wire::OpenAiCompat,
         )
     }
@@ -261,7 +261,7 @@ impl ProviderSpec {
             "sambanova",
             "https://api.sambanova.ai/v1/chat/completions",
             Some("SAMBANOVA_API_KEY"),
-            "Meta-Llama-3.3-70B-Instruct",
+            "gpt-oss-120b",
             Wire::OpenAiCompat,
         )
     }
@@ -300,7 +300,7 @@ impl ProviderSpec {
             "deepinfra",
             "https://api.deepinfra.com/v1/openai/chat/completions",
             Some("DEEPINFRA_API_KEY"),
-            "meta-llama/Meta-Llama-3.1-8B-Instruct",
+            "meta-llama/Meta-Llama-3.1-8B-Instruct-Turbo",
             Wire::OpenAiCompat,
         )
     }
@@ -868,10 +868,7 @@ mod tests {
             "https://api.sambanova.ai/v1/chat/completions"
         );
         assert_eq!(sambanova.api_key_env.as_deref(), Some("SAMBANOVA_API_KEY"));
-        assert_eq!(
-            sambanova.default_model.as_ref(),
-            "Meta-Llama-3.3-70B-Instruct"
-        );
+        assert_eq!(sambanova.default_model.as_ref(), "gpt-oss-120b");
         assert_eq!(sambanova.wire, Wire::OpenAiCompat);
         assert!(!sambanova.opt_in);
         assert!(!sambanova.experimental);
@@ -1160,6 +1157,55 @@ mod tests {
             assert!(
                 validate_custom_headers(&[], &[("X-Ok".into(), bad_env.into())]).is_err(),
                 "should reject env var name {bad_env:?}"
+            );
+        }
+    }
+
+    /// Defaults that providers have shut down (or, for `gpt-4o-mini`, stop
+    /// serving on 2027-01-14). A bare `llmrace <provider>` with one of these
+    /// fails on every request, so none may come back as a default.
+    #[test]
+    fn no_default_model_is_retired() {
+        const RETIRED: &[&str] = &[
+            "claude-3-5-haiku-latest",
+            "gpt-4o-mini",
+            "llama-3.3-70b-versatile",
+            "meta-llama/Llama-3.3-70B-Instruct-Turbo",
+            "Meta-Llama-3.3-70B-Instruct",
+            "llama-3.3-70b",
+            "deepseek-chat",
+            "grok-3-mini",
+        ];
+        for spec in ProviderSpec::registry() {
+            assert!(
+                !RETIRED.contains(&spec.default_model.as_ref()),
+                "{} defaults to retired model {}",
+                spec.id,
+                spec.default_model
+            );
+        }
+    }
+
+    #[test]
+    fn current_cloud_defaults_have_builtin_pricing() {
+        for id in [
+            "openai",
+            "openai-responses",
+            "anthropic",
+            "groq",
+            "deepseek",
+            "together",
+            "cerebras",
+            "sambanova",
+            "deepinfra",
+            "xai",
+            "openrouter",
+        ] {
+            let spec = ProviderSpec::find(id).expect("registered provider");
+            assert!(
+                crate::cost::pricing(&spec.id, &spec.default_model).is_some(),
+                "{id}/{} has no built-in price",
+                spec.default_model
             );
         }
     }

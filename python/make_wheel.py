@@ -49,7 +49,7 @@ Rust toolchain needed.
 
 ```bash
 # Zero-install run with uv
-uvx llmrace mock mock --no-tui -n 3 --warmup 0 --winner
+uvx llmrace --demo
 
 # Or install and run from the shell
 pip install llmrace

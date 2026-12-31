@@ -175,7 +175,7 @@ fn verdict_line_names_the_leader_the_ratio_and_the_trust() {
 fn provider_spec_parse_handles_id_and_model_override() {
     let plain = ProviderSpec::parse("groq").unwrap();
     assert_eq!(*plain.id, *"groq");
-    assert_eq!(*plain.default_model, *"llama-3.3-70b-versatile");
+    assert_eq!(*plain.default_model, *"openai/gpt-oss-120b");
     let named = ProviderSpec::parse("openai=gpt-4.1").unwrap();
     assert_eq!(*named.id, *"openai");
     assert_eq!(*named.default_model, *"gpt-4.1");
@@ -1191,19 +1191,19 @@ fn gemini_registry_entry() {
 #[test]
 fn openai_compat_provider_batch_specs() {
     let cases = [
-        ("deepseek", "DEEPSEEK_API_KEY", "deepseek-chat"),
+        ("deepseek", "DEEPSEEK_API_KEY", "deepseek-flash"),
         ("mistral", "MISTRAL_API_KEY", "mistral-small-latest"),
         (
             "together",
             "TOGETHER_API_KEY",
-            "meta-llama/Llama-3.3-70B-Instruct-Turbo",
+            "MiniMaxAI/MiniMax-M3.1-Flash",
         ),
         (
             "fireworks",
             "FIREWORKS_API_KEY",
             "accounts/fireworks/models/llama-v3p3-70b-instruct",
         ),
-        ("cerebras", "CEREBRAS_API_KEY", "llama-3.3-70b"),
+        ("cerebras", "CEREBRAS_API_KEY", "gpt-oss-120b"),
     ];
     for (id, key_env, model) in cases {
         let spec = llmrace::provider::ProviderSpec::find(id)
@@ -1218,16 +1218,16 @@ fn openai_compat_provider_batch_specs() {
 #[test]
 fn openai_compat_provider_batch_pricing() {
     assert_eq!(
-        llmrace::cost::pricing("deepseek", "deepseek-chat"),
-        Some((0.27, 1.10))
+        llmrace::cost::pricing("deepseek", "deepseek-flash"),
+        Some((0.15, 0.60))
     );
     assert_eq!(
         llmrace::cost::pricing("mistral", "mistral-small-latest"),
-        Some((0.20, 0.60))
+        Some((0.15, 0.60))
     );
     assert_eq!(
-        llmrace::cost::pricing("cerebras", "llama-3.3-70b"),
-        Some((0.85, 1.20))
+        llmrace::cost::pricing("cerebras", "gpt-oss-120b"),
+        Some((0.35, 0.75))
     );
 }
 
@@ -1247,7 +1247,7 @@ fn sse_buffer_cap_rejects_separatorless_flood() {
 fn xai_and_perplexity_specs() {
     let xai = llmrace::provider::ProviderSpec::find("xai").unwrap();
     assert_eq!(xai.wire, Wire::OpenAiCompat);
-    assert_eq!(*xai.default_model, *"grok-3-mini");
+    assert_eq!(*xai.default_model, *"grok-4.20-0309-non-reasoning");
     assert_eq!(xai.api_key_env.as_deref(), Some("XAI_API_KEY"));
 
     let pplx = llmrace::provider::ProviderSpec::find("perplexity").unwrap();
@@ -1256,8 +1256,8 @@ fn xai_and_perplexity_specs() {
     assert_eq!(pplx.api_key_env.as_deref(), Some("PERPLEXITY_API_KEY"));
 
     assert_eq!(
-        llmrace::cost::pricing("xai", "grok-3-mini"),
-        Some((0.30, 0.50))
+        llmrace::cost::pricing("xai", "grok-4.20-0309-non-reasoning"),
+        Some((1.25, 2.50))
     );
     assert_eq!(
         llmrace::cost::pricing("perplexity", "sonar"),
@@ -2485,10 +2485,7 @@ fn ollama_native_sambanova_and_vllm_are_registered_and_parseable() {
     assert_eq!(sambanova.wire, Wire::OpenAiCompat);
     assert!(!sambanova.opt_in);
     assert_eq!(sambanova.api_key_env.as_deref(), Some("SAMBANOVA_API_KEY"));
-    assert_eq!(
-        sambanova.default_model.as_ref(),
-        "Meta-Llama-3.3-70B-Instruct"
-    );
+    assert_eq!(sambanova.default_model.as_ref(), "gpt-oss-120b");
     assert_eq!(
         ProviderSpec::find("sambanova").map(|p| p.wire),
         Some(Wire::OpenAiCompat)
