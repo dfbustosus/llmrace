@@ -215,8 +215,18 @@ pub(crate) fn list(json: bool) -> Result<()> {
         println!("{}", serde_json::to_string_pretty(&providers)?);
         return Ok(());
     }
-    println!("{:<14} {:<30} NEEDS", "PROVIDER", "DEFAULT MODEL");
-    for p in ProviderSpec::registry() {
+    let registry = ProviderSpec::registry();
+    let id_width = registry.iter().map(|p| p.id.len()).max().unwrap_or(0);
+    let model_width = registry
+        .iter()
+        .map(|p| p.default_model.len())
+        .max()
+        .unwrap_or(0);
+    println!(
+        "{:<id_width$}  {:<model_width$}  NEEDS",
+        "PROVIDER", "DEFAULT MODEL"
+    );
+    for p in &registry {
         let needs = match (p.api_key_env.as_deref(), p.opt_in) {
             (Some(env), _) => env.to_string(),
             (None, true) => "nothing (opt-in local)".to_string(),
@@ -227,7 +237,10 @@ pub(crate) fn list(json: bool) -> Result<()> {
         } else {
             ""
         };
-        println!("{:<14} {:<30} {}{}", p.id, p.default_model, needs, marker);
+        println!(
+            "{:<id_width$}  {:<model_width$}  {}{}",
+            p.id, p.default_model, needs, marker
+        );
     }
     Ok(())
 }
