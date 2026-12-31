@@ -49,6 +49,7 @@ jobs:
           set +e
           python3 scripts/audit_pricing.py \
             --threshold-pct "$THRESHOLD_PCT" \
+            --spec-rs src/provider/spec.rs \
             --md-out pricing-audit.md \
             --json-out pricing-audit.json
           rc=$?
