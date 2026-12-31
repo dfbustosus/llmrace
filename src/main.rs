@@ -510,7 +510,7 @@ pub(crate) struct Cli {
         help_heading = "Output",
         short,
         long,
-        default_value = "llmrace-report.md"
+        default_value = DEFAULT_REPORT_PATH
     )]
     out: String,
 
@@ -710,12 +710,67 @@ pub(crate) struct Cli {
     schema: bool,
 }
 
+/// Default `--out` path.
+pub(crate) const DEFAULT_REPORT_PATH: &str = "llmrace-report.md";
+
+/// Options `-h` lists. Every other option stays in `--help`.
+const COMMON_OPTIONS: &[&str] = &[
+    "providers",
+    "prompt",
+    "workload",
+    "preset",
+    "demo",
+    "local",
+    "runs",
+    "concurrency",
+    "model",
+    "max_tokens",
+    "ui",
+    "winner",
+    "judge",
+    "rubric",
+    "no_tui",
+    "json",
+    "html",
+    "card",
+    "out",
+    "baseline",
+    "slo",
+    "init_ci",
+    "record",
+    "mcp",
+    "list",
+    "list_presets",
+    "doctor",
+];
+
+const HELP_EXAMPLES: &str = "\
+Examples:
+  llmrace --demo                                  Simulated race, no API key needed
+  llmrace --local --preset coding --winner        Race every local server that is running
+  llmrace openai anthropic --preset coding --winner
+  llmrace openai=gpt-6-luna openai=gpt-5.6-luna   Race two models of one provider
+  llmrace --ui                                    Race from your browser";
+
+/// The CLI definition, with `-h` cut down to [`COMMON_OPTIONS`].
+fn command() -> clap::Command {
+    <Cli as clap::CommandFactory>::command()
+        .mut_args(|arg| {
+            let common = COMMON_OPTIONS.contains(&arg.get_id().as_str());
+            arg.hide_short_help(!common)
+        })
+        .after_help(format!(
+            "{HELP_EXAMPLES}\n\nThese are the common options. Run `llmrace --help` for all of them."
+        ))
+        .after_long_help(HELP_EXAMPLES)
+}
+
 fn main() -> Result<()> {
     // Parse synchronously on a clean stack before starting the Tokio runtime
     // (critical on Windows where the default main-thread stack is 1 MiB) and
     // retain `cmd` so `--completions`/`--man` never rebuild `Cli::command()`
     // inside the async dispatch state machine.
-    let cmd = <Cli as clap::CommandFactory>::command();
+    let cmd = command();
     let matches = cmd.clone().get_matches();
     let explicit =
         |id: &str| matches.value_source(id) == Some(clap::parser::ValueSource::CommandLine);
