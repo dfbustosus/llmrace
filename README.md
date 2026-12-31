@@ -62,10 +62,11 @@ brew install dfbustosus/tap/llmrace
 uvx llmrace --ui
 pip install llmrace
 
-# Prebuilt static binary via cargo-binstall, mise, or Windows Scoop
+# Prebuilt static binary via cargo-binstall, mise, Windows Scoop, or winget
 cargo binstall llmrace
 mise use -g ubi:dfbustosus/llmrace
 scoop install https://raw.githubusercontent.com/dfbustosus/llmrace/main/packaging/scoop/llmrace.json
+winget install --manifest https://raw.githubusercontent.com/dfbustosus/llmrace/main/packaging/winget/dfbustosus.llmrace.installer.yaml
 
 # Shell / Nix (SHA-256 verified)
 curl -fsSL https://raw.githubusercontent.com/dfbustosus/llmrace/main/install.sh | sh
