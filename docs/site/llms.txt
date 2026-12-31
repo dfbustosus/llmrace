@@ -1,0 +1,30 @@
+# llmrace
+
+> llmrace is an open-source command-line tool that sends the same streaming request to several LLM providers and compares time to first token, throughput, tail latency, cost, and answer correctness. It is one Rust binary for macOS, Linux, and Windows, with a local web UI, CI gates, a Python API, a Rust library, and an MCP server. License: MIT or Apache-2.0.
+
+Use llmrace to choose between models or providers, to compare local inference servers (Ollama, MLX, llama.cpp, vLLM, SGLang, LM Studio) on one machine, or to fail a pull request when latency, cost, or accuracy gets worse.
+
+Commands:
+
+- `uvx llmrace --demo`: offline simulated race, no API key
+- `brew install dfbustosus/tap/llmrace`: install on macOS or Linux
+- `llmrace --local --winner`: race every local server that is running
+- `llmrace openai anthropic --preset coding --max-tokens 1024 --winner`: race cloud models (reads `OPENAI_API_KEY`, `ANTHROPIC_API_KEY`)
+- `llmrace --init-ci`: write a GitHub Actions gate
+- `claude mcp add llmrace -- uvx llmrace --mcp`: add the MCP server to Claude Code
+
+## Docs
+
+- [Getting started](https://dfbustosus.github.io/llmrace/docs/getting-started.html): install options and first races
+- [Providers and pricing](https://dfbustosus.github.io/llmrace/docs/providers.html): built-in providers, default models, custom endpoints
+- [Workloads and evals](https://dfbustosus.github.io/llmrace/docs/workloads-and-evals.html): JSONL workloads, graders, tool calls, vision, LLM judge
+- [CI gates](https://dfbustosus.github.io/llmrace/docs/ci-gates.html): baselines, SLOs, JUnit, SARIF, GitHub Action
+- [Methodology](https://dfbustosus.github.io/llmrace/docs/methodology.html): how each metric is measured and tested for significance
+- [MCP server and Rust API](https://dfbustosus.github.io/llmrace/docs/mcp-and-rust-api.html): agent tools and library use
+- [Local engines on Apple Silicon](https://dfbustosus.github.io/llmrace/docs/local-apple-silicon.html): MLX, llama.cpp, and Ollama setup
+
+## Optional
+
+- [Leaderboard](https://dfbustosus.github.io/llmrace/leaderboard/): community hardware results
+- [Browser playground](https://dfbustosus.github.io/llmrace/studio/): inspect a report without installing
+- [Source code](https://github.com/dfbustosus/llmrace)
