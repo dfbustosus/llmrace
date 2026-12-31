@@ -1,0 +1,85 @@
+{
+  "id": "community-6-cloud-models-via-openrouter-coding-2026-12-31",
+  "title": "Six fast cloud models via OpenRouter",
+  "category": "cloud",
+  "category_label": "Cloud Coding",
+  "provenance": "measured",
+  "date": "2026-12-31",
+  "hardware_tag": "6 cloud models via OpenRouter",
+  "preset": "coding",
+  "runs": 18,
+  "welch_p": 0.337,
+  "significant": false,
+  "verdict": "openrouter/openai/gpt-oss-120b leads on goodput — 697.7 tok/s, 939 ms mean, TTFT 913 ms, 18/18 prompts passed — 1.3× slower than openrouter/anthropic/claude-haiku-5.5 in mean latency; the mean-latency difference is not significant (p=0.34) — more rounds would tell.",
+  "cli_command": "llmrace openrouter=openai/gpt-oss-120b openrouter=anthropic/claude-haiku-5.5 openrouter=minimax/minimax-m3.1-flash openrouter=deepseek/deepseek-v4.1-flash-1214 openrouter=x-ai/grok-4.20 openrouter=openai/gpt-6-luna --preset coding -n 18 --warmup 1 --winner --card",
+  "studio_href": "/llmrace/studio/#share=v1.eyJ2IjoxLCJyIjoxOCwibXQiOjI1NiwidGFnIjoiNiBjbG91ZCBtb2RlbHMgdmlhIE9wZW5Sb3V0ZXIiLCJ3Ijp7InR0ZmIiOjMwLCJ0cHMiOjQwLCJwOTUiOjMwLCJ0YXNrIjo0MCwiY29zdCI6MCwiY29zdF9wZXJfcGFzcyI6MH0sInZlcmQiOiJvcGVucm91dGVyL29wZW5haS9ncHQtb3NzLTEyMGIgbGVhZHMgb24gZ29vZHB1dCBcdTIwMTQgNjk3LjcgdG9rL3MsIDkzOSBtcyBtZWFuLCBUVEZUIDkxMyBtcywgMTgvMTggcHJvbXB0cyBwYXNzZWQgXHUyMDE0IDEuM1x1MDBkNyBzbG93ZXIgdGhhbiBvcGVucm91dGVyL2FudGhyb3BpYy9jbGF1ZGUtaGFpa3UtNS41IGluIG1lYW4gbGF0ZW5jeTsgdGhlIG1lYW4tbGF0ZW5jeSBkaWZmZXJlbmNlIGlzIG5vdCBzIiwibGFuZXMiOlt7InByb3ZpZGVyIjoib3BlbnJvdXRlciIsIm1vZGVsIjoib3BlbmFpL2dwdC1vc3MtMTIwYiIsInN1Y2Nlc3NmdWwiOnRydWUsImNvbmN1cnJlbmN5IjoxLjAsIm1lYXN1cmVkX3JvdW5kcyI6MTguMCwibWVhc3VyZWRfcmVxdWVzdHMiOjE4LjAsImZhaWxlZF9yZXF1ZXN0cyI6MC4wLCJtZWFuX3RvdGFsX21zIjo5MzguOTA5LCJwOTVfdG90YWxfbXMiOjE5NDcuNzQsInJlcXVlc3RfdG90YWxfcDk5X21zIjozMDY0LjkyLCJtZWFuX3R0ZmJfbXMiOjkxMy4xMDgsInR0ZmJfcDUwX21zIjo3MzIuMDIzLCJ0dGZiX3A5NV9tcyI6MTkxNi4zMywiY29sZF90dGZiX21zIjoyNzcuMjQ2LCJ3YXJtX3R0ZmJfbXMiOjc0OC43MjQsIml0bF9wOTVfbXMiOjE1Ljk3ODQsIm1lYW5fdG9rZW5zX3Blcl9zZWMiOjY5Ny42NTgsImdvb2RwdXRfdG9rZW5zX3Blcl9zZWMiOjY5Ny42NTgsInJlYXNvbmluZ190b2tlbnMiOjExODIuMCwic3R1dHRlcnMiOjAuMCwiY2FjaGVfaGl0X3JhdGUiOjAuNTIzNjA1LCJ0YXNrX3Bhc3NfcmF0ZSI6MS4wLCJmYWlsdXJlX3JhdGUiOjAuMCwiY2k5NV90b3RhbF9tcyI6WzYwNS42MTEsMTI3Mi4yMV0sInRhc2tfcGFzcyI6WzE4LDE4XX0seyJwcm92aWRlciI6Im9wZW5yb3V0ZXIiLCJtb2RlbCI6ImFudGhyb3BpYy9jbGF1ZGUtaGFpa3UtNS41Iiwic3VjY2Vzc2Z1bCI6dHJ1ZSwiY29uY3VycmVuY3kiOjEuMCwibWVhc3VyZWRfcm91bmRzIjoxOC4wLCJtZWFzdXJlZF9yZXF1ZXN0cyI6MTguMCwiZmFpbGVkX3JlcXVlc3RzIjowLjAsIm1lYW5fdG90YWxfbXMiOjc0OC4wNDEsInA5NV90b3RhbF9tcyI6MTg5OC4xMSwicmVxdWVzdF90b3RhbF9wOTlfbXMiOjIyMjIuMywibWVhbl90dGZiX21zIjo3MTIuMjA0LCJ0dGZiX3A1MF9tcyI6NTMwLjg5NiwidHRmYl9wOTVfbXMiOjE4NzMuOCwiaXRsX3A5NV9tcyI6OTAuMTA2NSwibWVhbl90b2tlbnNfcGVyX3NlYyI6NDM3LjE2MSwiZ29vZHB1dF90b2tlbnNfcGVyX3NlYyI6NDM3LjE2MSwiY29zdF9wZXJfcnVuX3VzZCI6MS4zNDI3OGUtMDUsImNvc3RfcGVyX3Bhc3NfdXNkIjoxLjM0Mjc4ZS0wNSwicmVhc29uaW5nX3Rva2VucyI6MC4wLCJzdHV0dGVycyI6MC4wLCJjYWNoZV9oaXRfcmF0ZSI6MC4wLCJ0YXNrX3Bhc3NfcmF0ZSI6MS4wLCJmYWlsdXJlX3JhdGUiOjAuMCwiY2k5NV90b3RhbF9tcyI6WzUwNC4yNTYsOTkxLjgyNl0sInRhc2tfcGFzcyI6WzE4LDE4XX0seyJwcm92aWRlciI6Im9wZW5yb3V0ZXIiLCJtb2RlbCI6Im1pbmltYXgvbWluaW1heC1tMy4xLWZsYXNoIiwic3VjY2Vzc2Z1bCI6dHJ1ZSwiY29uY3VycmVuY3kiOjEuMCwibWVhc3VyZWRfcm91bmRzIjoxOC4wLCJtZWFzdXJlZF9yZXF1ZXN0cyI6MTguMCwiZmFpbGVkX3JlcXVlc3RzIjowLjAsIm1lYW5fdG90YWxfbXMiOjQxMi4xNzYsInA5NV90b3RhbF9tcyI6NTc2LjMwNCwicmVxdWVzdF90b3RhbF9wOTlfbXMiOjYyNS4xNSwibWVhbl90dGZiX21zIjozODYuMzQzLCJ0dGZiX3A1MF9tcyI6Mzc3LjQ5OCwidHRmYl9wOTVfbXMiOjU2Ni45NDUsIml0bF9wOTVfbXMiOjcyLjAwMDMsIm1lYW5fdG9rZW5zX3Blcl9zZWMiOjQyMS41MDMsImdvb2RwdXRfdG9rZW5zX3Blcl9zZWMiOjQyMS41MDMsInJlYXNvbmluZ190b2tlbnMiOjQxNi4wLCJzdHV0dGVycyI6MC4wLCJjYWNoZV9oaXRfcmF0ZSI6MC42MTAyODksInRhc2tfcGFzc19yYXRlIjoxLjAsImZhaWx1cmVfcmF0ZSI6MC4wLCJjaTk1X3RvdGFsX21zIjpbMzY5LjUwNiw0NTQuODQ3XSwidGFza19wYXNzIjpbMTgsMThdfSx7InByb3ZpZGVyIjoib3BlbnJvdXRlciIsIm1vZGVsIjoiZGVlcHNlZWsvZGVlcHNlZWstdjQuMS1mbGFzaC0xMjE0Iiwic3VjY2Vzc2Z1bCI6dHJ1ZSwiY29uY3VycmVuY3kiOjEuMCwibWVhc3VyZWRfcm91bmRzIjoxOC4wLCJtZWFzdXJlZF9yZXF1ZXN0cyI6MTguMCwiZmFpbGVkX3JlcXVlc3RzIjowLjAsIm1lYW5fdG90YWxfbXMiOjUzMi4yNzksInA5NV90b3RhbF9tcyI6NjY5LjYyNCwicmVxdWVzdF90b3RhbF9wOTlfbXMiOjc2MS4yMTcsIm1lYW5fdHRmYl9tcyI6NTA4LjIzMywidHRmYl9wNTBfbXMiOjQ5MC41OTQsInR0ZmJfcDk1X21zIjo2NTMuNTQxLCJpdGxfcDk1X21zIjo1My45NTg1LCJtZWFuX3Rva2Vuc19wZXJfc2VjIjozNjIuNzI3LCJnb29kcHV0X3Rva2Vuc19wZXJfc2VjIjozNjIuNzI3LCJyZWFzb25pbmdfdG9rZW5zIjo1ODIuMCwic3R1dHRlcnMiOjAuMCwiY2FjaGVfaGl0X3JhdGUiOjAuMCwidGFza19wYXNzX3JhdGUiOjEuMCwiZmFpbHVyZV9yYXRlIjowLjAsImNpOTVfdG90YWxfbXMiOls0ODEuOTM2LDU4Mi42MjNdLCJ0YXNrX3Bhc3MiOlsxOCwxOF19LHsicHJvdmlkZXIiOiJvcGVucm91dGVyIiwibW9kZWwiOiJ4LWFpL2dyb2stNC4yMCIsInN1Y2Nlc3NmdWwiOnRydWUsImNvbmN1cnJlbmN5IjoxLjAsIm1lYXN1cmVkX3JvdW5kcyI6MTguMCwibWVhc3VyZWRfcmVxdWVzdHMiOjE4LjAsImZhaWxlZF9yZXF1ZXN0cyI6MC4wLCJtZWFuX3RvdGFsX21zIjo3NTAuMDQyLCJwOTVfdG90YWxfbXMiOjE3ODIuMDYsInJlcXVlc3RfdG90YWxfcDk5X21zIjoyNjU1LjQ0LCJtZWFuX3R0ZmJfbXMiOjcwOS45MzQsInR0ZmJfcDUwX21zIjo0NjYuMjY1LCJ0dGZiX3A5NV9tcyI6MTc1OC44NSwiaXRsX3A5NV9tcyI6MjQuNjkwMSwibWVhbl90b2tlbnNfcGVyX3NlYyI6MjAyLjIzNCwiZ29vZHB1dF90b2tlbnNfcGVyX3NlYyI6MjAyLjIzNCwicmVhc29uaW5nX3Rva2VucyI6MC4wLCJzdHV0dGVycyI6MC4wLCJjYWNoZV9oaXRfcmF0ZSI6MC41OTMwNSwidGFza19wYXNzX3JhdGUiOjEuMCwiZmFpbHVyZV9yYXRlIjowLjAsImNpOTVfdG90YWxfbXMiOls0MzYuMjMxLDEwNjMuODVdLCJ0YXNrX3Bhc3MiOlsxOCwxOF19LHsicHJvdmlkZXIiOiJvcGVucm91dGVyIiwibW9kZWwiOiJvcGVuYWkvZ3B0LTYtbHVuYSIsInN1Y2Nlc3NmdWwiOnRydWUsImNvbmN1cnJlbmN5IjoxLjAsIm1lYXN1cmVkX3JvdW5kcyI6MTguMCwibWVhc3VyZWRfcmVxdWVzdHMiOjE4LjAsImZhaWxlZF9yZXF1ZXN0cyI6MC4wLCJtZWFuX3RvdGFsX21zIjoxNjg5LjIzLCJwOTVfdG90YWxfbXMiOjI2OTkuMDMsInJlcXVlc3RfdG90YWxfcDk5X21zIjo0MTA3LjQ2LCJtZWFuX3R0ZmJfbXMiOjE1ODkuNDksInR0ZmJfcDUwX21zIjoxMzQxLjI2LCJ0dGZiX3A5NV9tcyI6MjI0MC4wNywiaXRsX3A5NV9tcyI6NjQuMjY4NiwibWVhbl90b2tlbnNfcGVyX3NlYyI6MTUyLjA1NiwiZ29vZHB1dF90b2tlbnNfcGVyX3NlYyI6MTUyLjA1NiwiY29zdF9wZXJfcnVuX3VzZCI6Mi4xMTg4OWUtMDUsImNvc3RfcGVyX3Bhc3NfdXNkIjoyLjExODg5ZS0wNSwicmVhc29uaW5nX3Rva2VucyI6MzQ5LjAsInN0dXR0ZXJzIjowLjAsImNhY2hlX2hpdF9yYXRlIjowLjAsInRhc2tfcGFzc19yYXRlIjoxLjAsImZhaWx1cmVfcmF0ZSI6MC4wLCJjaTk1X3RvdGFsX21zIjpbMTMxMy4zMSwyMDY1LjE1XSwidGFza19wYXNzIjpbMTgsMThdfV0sInZlciI6IjEuNjEuMCIsInNoYSI6ImEzNWNmNzQ1ODY3YjE0M2EiLCJzaWciOnsiYSI6Im9wZW5yb3V0ZXIvb3BlbmFpL2dwdC1vc3MtMTIwYiIsImIiOiJvcGVucm91dGVyL2FudGhyb3BpYy9jbGF1ZGUtaGFpa3UtNS41IiwiZGVsdGFfbXMiOjE5MC44NjgsInBfdmFsdWUiOjAuMzM2OTc5LCJzaWduaWZpY2FudCI6ZmFsc2V9fQ",
+  "lanes": [
+    {
+      "provider": "openrouter",
+      "model": "openai/gpt-oss-120b",
+      "goodput_tps": 697.7,
+      "ttfb_ms": 913,
+      "p95_ms": 1948,
+      "pass_text": "18/18",
+      "pass_rate": 1.0,
+      "cost_per_pass_usd": null,
+      "podium": 55.5
+    },
+    {
+      "provider": "openrouter",
+      "model": "anthropic/claude-haiku-5.5",
+      "goodput_tps": 437.2,
+      "ttfb_ms": 712,
+      "p95_ms": 1898,
+      "pass_text": "18/18",
+      "pass_rate": 1.0,
+      "cost_per_pass_usd": 1.34278e-05,
+      "podium": 54.3
+    },
+    {
+      "provider": "openrouter",
+      "model": "minimax/minimax-m3.1-flash",
+      "goodput_tps": 421.5,
+      "ttfb_ms": 386,
+      "p95_ms": 576,
+      "pass_text": "18/18",
+      "pass_rate": 1.0,
+      "cost_per_pass_usd": null,
+      "podium": 84.2
+    },
+    {
+      "provider": "openrouter",
+      "model": "deepseek/deepseek-v4.1-flash-1214",
+      "goodput_tps": 362.7,
+      "ttfb_ms": 508,
+      "p95_ms": 670,
+      "pass_text": "18/18",
+      "pass_rate": 1.0,
+      "cost_per_pass_usd": null,
+      "podium": 73.2
+    },
+    {
+      "provider": "openrouter",
+      "model": "x-ai/grok-4.20",
+      "goodput_tps": 202.2,
+      "ttfb_ms": 710,
+      "p95_ms": 1782,
+      "pass_text": "18/18",
+      "pass_rate": 1.0,
+      "cost_per_pass_usd": null,
+      "podium": 42.9
+    },
+    {
+      "provider": "openrouter",
+      "model": "openai/gpt-6-luna",
+      "goodput_tps": 152.1,
+      "ttfb_ms": 1589,
+      "p95_ms": 2699,
+      "pass_text": "18/18",
+      "pass_rate": 1.0,
+      "cost_per_pass_usd": 2.11889e-05,
+      "podium": 28.7
+    }
+  ],
+  "contributor": "dfbustosus"
+}
