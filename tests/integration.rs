@@ -1521,6 +1521,15 @@ fn hidden_reasoning_does_not_inflate_throughput_without_server_time() {
     };
     assert_eq!(all_hidden.window_tokens(), 2);
 
+    // Thinking was streamed but never counted (Claude, Ollama): only the
+    // visible text is known to belong to the window.
+    let uncounted = RunMetrics {
+        reasoning_tokens: None,
+        reasoning_uncounted: true,
+        ..burst.clone()
+    };
+    assert_eq!(uncounted.window_tokens(), 2);
+
     // The lane average, goodput and time per token follow the same rule, and
     // a lane without reasoning keeps its number.
     let classic = RunMetrics {
