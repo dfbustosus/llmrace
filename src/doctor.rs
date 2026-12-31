@@ -12,7 +12,9 @@ use crate::provider::ProviderSpec;
 pub enum Status {
     /// Everything expected is in place.
     Pass,
-    /// Usable, but something is off (e.g. no key for an optional provider).
+    /// Optional and not set up here (e.g. no key for a provider). Nothing to fix.
+    Info,
+    /// Usable, but something is off (e.g. unreadable history records).
     Warn,
     /// Expected but broken (e.g. unreachable endpoint, unreadable history).
     Fail,
@@ -47,9 +49,9 @@ pub async fn check_providers(client: &reqwest::Client, specs: &[ProviderSpec]) -
             if !spec.is_available() {
                 return Check {
                     name: spec.id.to_string(),
-                    status: Status::Warn,
+                    status: Status::Info,
                     detail: format!(
-                        "no {} — provider skipped in auto-detect",
+                        "set {} to race it",
                         spec.api_key_env.as_deref().unwrap_or("key")
                     ),
                 };
@@ -121,12 +123,31 @@ pub async fn check_ollama(client: &reqwest::Client) -> Check {
         },
         Err(e) => Check {
             name: "ollama".into(),
-            status: Status::Warn,
+            status: Status::Info,
             detail: format!(
                 "not running ({})",
                 crate::util::truncate(&e.without_url().to_string(), 60)
             ),
         },
+    }
+}
+
+/// Compares this build with the latest release. A build ahead of the release
+/// (from source, or just before publishing) has nothing to update.
+fn version_check(current: &str, latest: &str) -> Check {
+    let parts = |v: &str| -> Vec<u64> { v.split('.').map_while(|n| n.parse().ok()).collect() };
+    let (status, detail) = if parts(latest) > parts(current) {
+        (
+            Status::Warn,
+            format!("llmrace {latest} is available (you are on {current})"),
+        )
+    } else {
+        (Status::Pass, format!("up to date ({current})"))
+    };
+    Check {
+        name: "version".into(),
+        status,
+        detail,
     }
 }
 
@@ -167,19 +188,7 @@ pub async fn check_version(client: &reqwest::Client) -> Check {
                     detail: "could not parse crates.io response".into(),
                 };
             }
-            if latest == CURRENT {
-                Check {
-                    name: "version".into(),
-                    status: Status::Pass,
-                    detail: format!("up to date ({CURRENT})"),
-                }
-            } else {
-                Check {
-                    name: "version".into(),
-                    status: Status::Warn,
-                    detail: format!("llmrace {latest} is available (you are on {CURRENT})"),
-                }
-            }
+            version_check(CURRENT, &latest)
         }
         _ => Check {
             name: "version".into(),
@@ -190,7 +199,7 @@ pub async fn check_version(client: &reqwest::Client) -> Check {
 }
 
 /// Checks an opt-in local OpenAI-compatible daemon (LM Studio, llama.cpp
-/// llama-server): a `Warn` when it is not running is expected — these
+/// llama-server): `Info` when it is not running, because these
 /// providers only race when named explicitly. The endpoint comes from the
 /// provider spec, so ports live in exactly one place.
 pub async fn check_local_daemon(client: &reqwest::Client, name: &str, endpoint: &str) -> Check {
@@ -215,8 +224,8 @@ pub async fn check_local_daemon(client: &reqwest::Client, name: &str, endpoint: 
         },
         Err(_) => Check {
             name: name.into(),
-            status: Status::Warn,
-            detail: format!("not running at {host_label} (fine — opt-in provider)"),
+            status: Status::Info,
+            detail: format!("not running at {host_label}"),
         },
     }
 }
@@ -252,8 +261,8 @@ pub fn check_config() -> Check {
     match Config::discover() {
         Ok(config) if config.is_empty() => Check {
             name: "config".into(),
-            status: Status::Warn,
-            detail: "no llmrace.toml found (optional)".into(),
+            status: Status::Info,
+            detail: "no llmrace.toml found".into(),
         },
         Ok(config) => Check {
             name: "config".into(),
@@ -272,6 +281,7 @@ fn worse_status(a: Status, b: Status) -> Status {
     match (a, b) {
         (Status::Fail, _) | (_, Status::Fail) => Status::Fail,
         (Status::Warn, _) | (_, Status::Warn) => Status::Warn,
+        (Status::Info, _) | (_, Status::Info) => Status::Info,
         (Status::Pass, Status::Pass) => Status::Pass,
     }
 }
@@ -324,7 +334,7 @@ fn check_history_at(jsonl: &std::path::Path, sqlite: &std::path::Path) -> Check 
     if !has_jsonl && !has_sqlite {
         return Check {
             name: "history".into(),
-            status: Status::Warn,
+            status: Status::Info,
             detail: format!("no history yet at {}", jsonl.display()),
         };
     }
@@ -356,27 +366,35 @@ pub fn check_history() -> Check {
     )
 }
 
-/// Renders checks as a terminal table with a summary line.
+/// Renders checks as a terminal table with a summary line. Optional parts
+/// that are not set up are listed apart, so a warning always needs a look.
 pub fn render(checks: &[Check]) -> String {
-    let mut out = String::from("🩺 llmrace doctor\n");
-    out.push_str(&"-".repeat(64));
-    out.push('\n');
+    let rule = format!("{}\n", "-".repeat(64));
+    let count = |status: Status| checks.iter().filter(|c| c.status == status).count();
+    let row = |mark: &str, c: &Check| format!(" {mark} {:<12} {}\n", c.name, c.detail);
+
+    let mut out = format!("🩺 llmrace doctor\n{rule}");
     for c in checks {
-        let mark = match c.status {
-            Status::Pass => "✓",
-            Status::Warn => "!",
-            Status::Fail => "✗",
-        };
-        out.push_str(&format!(" {mark} {:<12} {}\n", c.name, c.detail));
+        match c.status {
+            Status::Pass => out.push_str(&row("✓", c)),
+            Status::Warn => out.push_str(&row("!", c)),
+            Status::Fail => out.push_str(&row("✗", c)),
+            Status::Info => {}
+        }
     }
-    let fails = checks.iter().filter(|c| c.status == Status::Fail).count();
-    let warns = checks.iter().filter(|c| c.status == Status::Warn).count();
-    out.push_str(&"-".repeat(64));
-    out.push('\n');
+    let optional = count(Status::Info);
+    if optional > 0 {
+        out.push_str("\nNot set up (optional):\n");
+        for c in checks.iter().filter(|c| c.status == Status::Info) {
+            out.push_str(&row("·", c));
+        }
+    }
+    out.push_str(&rule);
     out.push_str(&format!(
-        "summary: {} fail, {warns} warn, {} pass\n",
-        fails,
-        checks.len() - fails - warns
+        "summary: {} fail, {} warn, {} pass, {optional} not set up\n",
+        count(Status::Fail),
+        count(Status::Warn),
+        count(Status::Pass),
     ));
     out.push_str("attach this output when filing bugs\n");
     out
@@ -427,7 +445,7 @@ mod tests {
     }
 
     #[test]
-    fn check_history_at_warns_when_neither_exists_without_creating_files() {
+    fn check_history_at_is_optional_when_neither_exists_without_creating_files() {
         let dir = unique_temp_dir("neither");
         let nested = dir.join("missing");
         let jsonl = nested.join("history.jsonl");
@@ -435,7 +453,7 @@ mod tests {
 
         let check = check_history_at(&jsonl, &sqlite);
         assert_eq!(check.name, "history");
-        assert_eq!(check.status, Status::Warn);
+        assert_eq!(check.status, Status::Info);
         assert_eq!(
             check.detail,
             format!("no history yet at {}", jsonl.display())
@@ -598,7 +616,42 @@ mod tests {
         let checks = check_providers(&client, &specs).await;
         let names: Vec<&str> = checks.iter().map(|c| c.name.as_str()).collect();
         assert_eq!(names, vec!["sambanova"]);
-        assert_eq!(checks[0].status, Status::Warn);
+        assert_eq!(checks[0].status, Status::Info);
+    }
+
+    #[test]
+    fn version_check_only_warns_when_the_release_is_newer() {
+        assert_eq!(version_check("1.9.0", "1.10.0").status, Status::Warn);
+        assert_eq!(version_check("1.62.0", "1.62.0").status, Status::Pass);
+        assert_eq!(version_check("1.62.0", "1.61.0").status, Status::Pass);
+    }
+
+    #[test]
+    fn render_lists_optional_parts_apart_from_warnings() {
+        let check = |name: &str, status: Status| Check {
+            name: name.into(),
+            status,
+            detail: "detail".into(),
+        };
+        let text = render(&[
+            check("groq", Status::Info),
+            check("history", Status::Warn),
+            check("openai", Status::Pass),
+        ]);
+        let (main, optional) = text.split_once("Not set up (optional):").unwrap();
+        assert!(
+            main.contains("! history") && main.contains("✓ openai"),
+            "{text}"
+        );
+        assert!(
+            !main.contains("groq") && optional.contains("· groq"),
+            "{text}"
+        );
+        assert!(
+            text.contains("0 fail, 1 warn, 1 pass, 1 not set up"),
+            "{text}"
+        );
+        assert!(!render(&[check("openai", Status::Pass)]).contains("Not set up"));
     }
 
     #[test]
