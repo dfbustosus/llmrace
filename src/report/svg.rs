@@ -283,7 +283,8 @@ pub fn svg_card_with_options(
         let b_clean = truncate_chars(short_verdict_name(&b), 26);
         if significant {
             format!(
-                "Welch t-test: {a_clean} vs {b_clean} \u{2014} \u{0394} {delta:+.0} ms, statistically significant (p = {p:.3})"
+                "Welch t-test: {a_clean} vs {b_clean} \u{2014} \u{0394} {delta:+.0} ms, statistically significant ({})",
+                crate::stats::significant_p(p)
             )
         } else {
             format!(
