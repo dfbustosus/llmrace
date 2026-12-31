@@ -79,7 +79,7 @@ pub(crate) async fn run_race_with_stop(
     // visible token with --max-tokens 256).
     let reasoning_capped = cfg.providers.iter().any(|p| {
         let model = resolve_model(&cfg.model_overrides, &p.id, &p.default_model);
-        llmrace::provider::is_reasoning_model(&model)
+        llmrace::provider::thinks_by_default(&model)
     }) && cfg.bench.max_tokens < 512;
     if reasoning_capped && !cfg.quiet {
         cfg.status(
@@ -181,7 +181,7 @@ pub(crate) async fn run_race_with_stop(
         eprintln!("\n✗ every provider failed — no metrics were measured");
         if !cfg.quiet {
             eprintln!(
-                "  hint: run `llmrace --doctor` to check keys & local servers, or `llmrace mock mock --preset coding --winner --card` to try offline"
+                "  hint: run `llmrace --doctor` to check keys & local servers, or `llmrace --demo` to try offline"
             );
         }
         gate_failed = true;
