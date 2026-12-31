@@ -77,19 +77,16 @@
           <div class="section-kicker">Open Reproducible Index</div>
           <h1>Open LLM Benchmark Leaderboard</h1>
           <p class="section-sub">
-            Every shootout lists provenance (<strong>Measured</strong> vs
-            <strong>Reference Preset</strong>), TTFT, p95, goodput, <code>$/pass</code>, and
-            Welch's t-test significance — plus a 1-click CLI command to reproduce on your own keys
-            or local GPU.
+            Every entry is a real measured run with TTFT, p95, goodput, <code>$/pass</code>, and
+            Welch's t-test significance, plus the CLI command to reproduce it on your own keys or
+            local GPU.
           </p>
         </div>
 
         <div class="toolbar">
           <div class="pill-group" id="category-filters" role="group" aria-label="Filter by category">
             <button type="button" class="filter-pill active" data-cat="all">All Benchmarks</button>
-            <button type="button" class="filter-pill" data-cat="measured">Measured Live</button>
-            <button type="button" class="filter-pill" data-cat="cloud">Cloud Coding</button>
-            <button type="button" class="filter-pill" data-cat="reasoning">Reasoning Split</button>
+            <button type="button" class="filter-pill" data-cat="cloud">Cloud</button>
             <button type="button" class="filter-pill" data-cat="local">Local Hardware</button>
           </div>
 
