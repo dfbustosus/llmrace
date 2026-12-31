@@ -14,16 +14,10 @@ The wheel ships the compiled static binary for your platform plus a typed Python
 
 ```bash
 # Zero-install run with uv
-uvx llmrace mock mock --no-tui -n 3 --warmup 0 --winner
+uvx llmrace --demo
 
 # Or install globally / into a virtualenv
 pip install llmrace
-```
-
-### Node.js (`npx`)
-
-```bash
-npx @dfbustosus/llmrace mock mock --no-tui -n 3 --warmup 0 --winner
 ```
 
 ### Prebuilt Binary (`curl | sh`, PowerShell, `cargo-binstall`, Nix)
@@ -38,20 +32,27 @@ irm https://raw.githubusercontent.com/dfbustosus/llmrace/main/install.ps1 | iex
 # Windows Scoop
 scoop install https://raw.githubusercontent.com/dfbustosus/llmrace/main/packaging/scoop/llmrace.json
 
-# Windows winget (local manifest; microsoft/winget-pkgs submission is separate)
-winget install --manifest https://raw.githubusercontent.com/dfbustosus/llmrace/main/packaging/winget/dfbustosus.llmrace.installer.yaml
-
 # mise (macOS, Linux, Windows via ubi backend)
 mise use -g ubi:dfbustosus/llmrace
 
 # Nix
-nix run github:dfbustosus/llmrace -- mock mock --no-tui -n 3 --warmup 0 --winner
+nix run github:dfbustosus/llmrace -- --demo
 
 # cargo-binstall
 cargo binstall llmrace
 ```
 
 Or download a checksum-verified archive directly from [GitHub Releases](https://github.com/dfbustosus/llmrace/releases) for Linux (x86_64 / aarch64, GNU & musl), macOS (Apple Silicon & Intel), and Windows (x86_64).
+
+#### Windows winget (from a local manifest)
+
+llmrace is not in the winget community repository yet, and `winget --manifest` only accepts a local path. Until it is listed, enable local manifests once from an **administrator** shell, then install from a clone:
+
+```powershell
+winget settings --enable LocalManifestFiles
+git clone --depth 1 https://github.com/dfbustosus/llmrace
+winget install --manifest llmrace\packaging\winget
+```
 
 ### Docker
 
@@ -120,14 +121,14 @@ Inside the Studio you can:
 ### 1. First Race (No API Key Required)
 
 ```bash
-# Two offline mock lanes, podium, and Welch significance check
-llmrace mock mock --no-tui -n 3 --warmup 0 --winner
+# Offline demo: three simulated lanes, where the fastest one fails its checks
+llmrace --demo
 
 # Auto-detect every provider configured via environment variables
 llmrace
 
 # Race specific providers head-to-head
-llmrace openai anthropic groq gemini --winner
+llmrace openai anthropic groq gemini --max-tokens 1024 --winner
 ```
 
 In the interactive TUI, press `s` to toggle between registration order and leader-first order (healthy completed lanes and highest live tok/s first), or `q` to quit once complete.
@@ -136,10 +137,10 @@ In the interactive TUI, press `s` to toggle between registration order and leade
 
 ```bash
 # Same provider, several models head-to-head
-llmrace openai=gpt-4o-mini openai=gpt-4.1 ollama=llama3.2:1b --winner
+llmrace openai=gpt-6-luna openai=gpt-5.4-nano ollama=llama3.2:1b --winner
 
 # Include local Ollama models with per-provider model overrides
-llmrace openai ollama -m gpt-4o-mini -m ollama=llama3.2:1b
+llmrace openai ollama -m openai=gpt-5.4-nano -m ollama=llama3.2:1b
 
 # Custom prompt (inline or from file / stdin)
 llmrace openai groq -p "Explain transformer attention in 3 sentences." -n 5 --json --csv
