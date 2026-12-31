@@ -666,6 +666,29 @@ export const SHOWCASE_HISTORY: HistoryResponse = {
  * RaceReport so Playground and `#share=v1.` views display the telemetry timing
  * tower on load without fabricating NaNs on untrusted inputs.
  */
+/**
+ * Track widths in percent for time to first token and generation.
+ *
+ * While lanes stream, the bar shows round progress. Once every lane is done,
+ * pass the slowest lane's time so bar lengths compare latency across lanes.
+ */
+export function trackShares(
+  lane: LaneLiveState,
+  slowestMs: number | null,
+): { ttfb: number; gen: number } {
+  const elapsed = Math.max(0, finiteNum(lane.elapsed_ms) ?? 0);
+  let width = 100;
+  if (!lane.finished && !lane.error) {
+    const rounds = ((lane.rounds_done || 0) / Math.max(1, lane.expected_rounds || 1)) * 78;
+    width = Math.min(96, Math.max(6, rounds + Math.min(20, (lane.tokens || 0) / 4)));
+  } else if (lane.finished && slowestMs !== null && slowestMs > 0 && elapsed > 0) {
+    width = Math.min(100, Math.max(1, (elapsed / slowestMs) * 100));
+  }
+  const ttfbMs = Math.max(0, finiteNum(lane.ttfb_ms) ?? 0);
+  const ttfb = elapsed > 0 ? Math.min(1, ttfbMs / elapsed) * width : 0;
+  return { ttfb, gen: width - ttfb };
+}
+
 export function buildCompletedLiveLanes(
   report: RaceReport,
   options: { includeSparklines?: boolean } = {},
