@@ -14,7 +14,7 @@ Reasoning models think first. The provider counts those hidden tokens as output,
 
 When a provider reports how long its server worked, llmrace already used that instead. OpenRouter doesn't report it, so the bug stayed hidden until I raced through it.
 
-The fix: if there is no server time, leave hidden tokens out of the speed figure. They still count toward cost.
+The fix: if there is no server time, leave hidden tokens out of the speed figure. If a model streams its thinking without a count, estimate from the visible text instead. Hidden tokens still count toward cost.
 
 | Model | Before | After |
 |---|---|---|
