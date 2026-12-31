@@ -53,7 +53,7 @@ uvx llmrace --demo
 
 # Or install and run from the shell
 pip install llmrace
-llmrace openai anthropic gemini --preset coding --winner --card
+llmrace openai anthropic gemini --preset coding --max-tokens 1024 --winner --card
 ```
 
 ## Python API & pytest gate
@@ -163,8 +163,10 @@ def build(version: str, archive: str, outdir: str) -> str:
         "License-Expression: MIT OR Apache-2.0\n"
         "License-File: LICENSE-MIT\n"
         "License-File: LICENSE-APACHE\n"
-        "Keywords: llm, benchmark, openai, anthropic, latency, ci, mcp\n"
+        "Keywords: llm, benchmark, llm-benchmark, ttft, latency, tokens-per-second, eval, ollama, openai, anthropic, ci, mcp\n"
         "Requires-Python: >=3.9\n"
+        "Project-URL: Homepage, https://dfbustosus.github.io/llmrace/\n"
+        "Project-URL: Documentation, https://dfbustosus.github.io/llmrace/docs/\n"
         "Project-URL: Repository, https://github.com/dfbustosus/llmrace\n"
         "Project-URL: Changelog, https://github.com/dfbustosus/llmrace/blob/main/CHANGELOG.md\n"
         "Project-URL: Issues, https://github.com/dfbustosus/llmrace/issues\n"
@@ -175,6 +177,8 @@ def build(version: str, archive: str, outdir: str) -> str:
         "Classifier: Operating System :: POSIX :: Linux\n"
         "Classifier: Operating System :: Microsoft :: Windows\n"
         "Classifier: Programming Language :: Rust\n"
+        "Classifier: Topic :: Scientific/Engineering :: Artificial Intelligence\n"
+        "Classifier: Topic :: System :: Benchmark\n"
         "Classifier: Topic :: Software Development :: Testing\n"
         "Classifier: Topic :: Software Development :: Quality Assurance\n"
         "Description-Content-Type: text/markdown\n"
