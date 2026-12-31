@@ -789,12 +789,18 @@ fn no_providers_hint_and_local_probe_behave_deterministically() {
     ));
 
     // When loopback bind is permitted, a listening socket is detected and a closed one is not.
-    if let Ok(listener) = std::net::TcpListener::bind("127.0.0.1:0") {
-        let port = listener.local_addr().expect("local addr").port();
-        let url = format!("http://127.0.0.1:{port}/v1/chat/completions");
-        assert!(local_endpoint_listening(&url));
-        drop(listener);
-        assert!(!local_endpoint_listening(&url));
+    // Another process can take the freed port before the second probe, so one
+    // closed port out of several attempts is enough.
+    if std::net::TcpListener::bind("127.0.0.1:0").is_ok() {
+        let saw_closed_port = (0..5).any(|_| {
+            let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("loopback bind");
+            let port = listener.local_addr().expect("local addr").port();
+            let url = format!("http://127.0.0.1:{port}/v1/chat/completions");
+            assert!(local_endpoint_listening(&url));
+            drop(listener);
+            !local_endpoint_listening(&url)
+        });
+        assert!(saw_closed_port, "a closed loopback port reads as listening");
     }
 
     // Local discovery only returns keyless non-mock engines matching the probe,
