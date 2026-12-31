@@ -735,9 +735,41 @@ async fn cli_slo_parsing_merging_profile_overlay_and_compare_gate_validation() {
 }
 
 #[test]
+fn unknown_provider_suggests_the_nearest_name() {
+    let message = |arg: &str| {
+        resolve_provider_arg(arg, None)
+            .expect_err("unknown provider")
+            .to_string()
+    };
+    assert!(message("opnai").contains("Did you mean 'openai'?"));
+    assert!(message("antropic=some-model").contains("Did you mean 'anthropic'?"));
+    assert!(message("GROQ").contains("Did you mean 'groq'?"));
+    for unrelated in ["zzz", "", "a", "completely-different-name"] {
+        let text = message(unrelated);
+        assert!(!text.contains("Did you mean"), "{text}");
+        assert!(text.contains("--list"), "{text}");
+    }
+}
+
+#[test]
+fn demo_flag_expands_to_simulated_lanes_and_keeps_explicit_rounds() {
+    let mut cli =
+        <Cli as Parser>::try_parse_from(["llmrace", "--demo", "-n", "4"]).expect("demo args");
+    apply_demo(&mut cli, true, false);
+    assert_eq!(
+        cli.providers,
+        ["mock=demo-fast", "mock=demo-balanced", "mock=demo-slow"]
+    );
+    assert_eq!(cli.preset.as_deref(), Some(llmrace::demo::PRESET));
+    assert_eq!(cli.tag.as_deref(), Some(llmrace::demo::TAG));
+    assert_eq!((cli.runs, cli.warmup), (4, 0));
+    assert!(cli.winner);
+}
+
+#[test]
 fn no_providers_hint_and_local_probe_behave_deterministically() {
     assert!(NO_PROVIDERS_HINT.contains("no providers configured"));
-    assert!(NO_PROVIDERS_HINT.contains("llmrace mock mock --preset coding --winner --card"));
+    assert!(NO_PROVIDERS_HINT.contains("llmrace --demo"));
     assert!(NO_PROVIDERS_HINT.contains("llmrace --doctor"));
 
     // Non-loopback, link-local metadata, private RFC1918, or malformed URLs
