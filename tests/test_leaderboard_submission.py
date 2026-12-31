@@ -19,8 +19,8 @@ import verify_leaderboard_submission as vls  # noqa: E402
 def _make_sample_report(**overrides: object) -> dict[str, object]:
     base: dict[str, object] = {
         "tool": "llmrace",
-        "version": "1.59.0",
-        "runs": 4,
+        "version": "1.60.0",
+        "runs": 5,
         "max_tokens": 256,
         "request_sha256": "a35cf745867b143abb786e6ca08653e4804dd261fb038ac47b0bb391d470af10",
         "verdict": "groq leads on goodput",
@@ -120,7 +120,7 @@ class LeaderboardSubmissionTests(unittest.TestCase):
                         "--max-tokens",
                         str(max_tok),
                         "-n",
-                        "3",
+                        "5",
                         "--warmup",
                         "0",
                         "--winner",
@@ -165,7 +165,7 @@ class LeaderboardSubmissionTests(unittest.TestCase):
         b64 = entry["studio_href"].split("#share=v1.", 1)[1]
         padded = b64 + "=" * (-len(b64) % 4)
         decoded = json.loads(base64.urlsafe_b64decode(padded).decode("utf-8"))
-        self.assertEqual(decoded["ver"], "1.59.0")
+        self.assertEqual(decoded["ver"], "1.60.0")
         self.assertEqual(len(decoded["sha"]), 16)
         self.assertEqual(decoded["lanes"][1]["reasoning_tokens"], 120)
         self.assertEqual(decoded["lanes"][1]["thinking_ms_estimate"], 210.0)
@@ -181,6 +181,36 @@ class LeaderboardSubmissionTests(unittest.TestCase):
         )
         self.assertIsNone(res_tampered["verified_preset"])
         self.assertEqual(res_tampered["entry"]["preset"], "custom")
+
+    def test_podium_uses_rounded_card_metrics_so_ci_recompute_matches(self) -> None:
+        # Full-precision inputs whose rounded card metrics land on the other
+        # side of a 0.1 podium boundary (observed on a real Ollama vs llama.cpp
+        # M5 Pro coding race: stored 69.0 vs recomputed 68.8).
+        report = _make_sample_report()
+        report["providers"][0]["mean_ttfb_ms"] = 186.63045020000007
+        report["providers"][0]["p95_total_ms"] = 1812.8263663999999
+        report["providers"][0]["goodput_tokens_per_sec"] = 25.248769629312495
+        report["providers"][0]["mean_tokens_per_sec"] = 25.248769629312495
+        report["providers"][0]["task_pass"] = [4, 5]
+        report["providers"][0]["task_pass_rate"] = 0.8
+        report["providers"][1]["mean_ttfb_ms"] = 77.27816660000002
+        report["providers"][1]["p95_total_ms"] = 1145.3795002
+        report["providers"][1]["goodput_tokens_per_sec"] = 27.20760785727704
+        report["providers"][1]["mean_tokens_per_sec"] = 27.20760785727704
+        report["providers"][1]["task_pass"] = [3, 5]
+        report["providers"][1]["task_pass_rate"] = 0.6
+        result = vls.verify_submission(
+            json.dumps(report),
+            hardware_tag="Apple M5 Pro · 48GB",
+            category="local",
+        )
+        vls.validate_leaderboard_entry(result["entry"], source="rounded-podium")
+
+    def test_rejects_community_submissions_with_fewer_than_five_runs(self) -> None:
+        raw = json.dumps(_make_sample_report(runs=4))
+        with self.assertRaises(vls.ValidationError) as ctx:
+            vls.verify_submission(raw, hardware_tag="us-east-1", category="cloud")
+        self.assertIn("runs", str(ctx.exception).lower())
 
     def test_submission_id_includes_preset_so_same_day_hardware_entries_do_not_collide(self) -> None:
         raw = json.dumps(_make_sample_report())
