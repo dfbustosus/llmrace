@@ -3929,6 +3929,19 @@ fn demo_runs_offline_and_ranks_the_correct_lane_above_the_fastest() {
     let markdown = std::fs::read_to_string(dir.join("llmrace-report.md")).expect("demo report");
     assert!(markdown.contains(llmrace::demo::TAG), "{markdown}");
 
+    let keyless = Command::new(env!("CARGO_BIN_EXE_llmrace"))
+        .current_dir(&dir)
+        .env_remove("GROQ_API_KEY")
+        .args(["groq", "--no-tui", "-n", "1", "--warmup", "0"])
+        .output()
+        .expect("spawn keyless race");
+    assert!(!keyless.status.success());
+    let keyless_err = String::from_utf8_lossy(&keyless.stderr);
+    assert!(
+        keyless_err.contains("GROQ_API_KEY is not set"),
+        "{keyless_err}"
+    );
+
     let conflict = Command::new(env!("CARGO_BIN_EXE_llmrace"))
         .current_dir(&dir)
         .args(["--demo", "openai"])
