@@ -11,7 +11,10 @@ use std::time::Duration;
 pub struct MockStream {
     n_tokens: usize,
     emitted: usize,
+    first_token: Duration,
     delay: Duration,
+    /// Scripted fragments. Empty means the fixed `"token "` filler.
+    script: Vec<String>,
     start: Option<tokio::time::Instant>,
     sleep: Option<std::panic::AssertUnwindSafe<Pin<Box<tokio::time::Sleep>>>>,
     usage_sent: bool,
@@ -22,10 +25,22 @@ impl MockStream {
         MockStream {
             n_tokens,
             emitted: 0,
+            first_token: delay,
             delay,
+            script: Vec::new(),
             start: None,
             sleep: None,
             usage_sent: false,
+        }
+    }
+
+    /// Streams a scripted `--demo` answer at its scripted pace.
+    pub(in crate::provider) fn scripted(reply: crate::demo::Reply) -> Self {
+        let n_tokens = reply.tokens.len();
+        MockStream {
+            first_token: reply.first_token,
+            script: reply.tokens,
+            ..MockStream::new(reply.token_gap, n_tokens)
         }
     }
 }
@@ -52,7 +67,7 @@ impl futures_util::Stream for MockStream {
         let step = self
             .delay
             .saturating_mul(u32::try_from(self.emitted).unwrap_or(u32::MAX))
-            .saturating_add(self.delay);
+            .saturating_add(self.first_token);
         let target = start + step;
         if let Some(sleep) = self.sleep.as_mut() {
             if sleep.0.deadline() != target {
@@ -68,9 +83,14 @@ impl futures_util::Stream for MockStream {
                 return Poll::Pending;
             }
         }
+        let token = self
+            .script
+            .get(self.emitted)
+            .cloned()
+            .unwrap_or_else(|| "token ".to_string());
         self.emitted += 1;
         Poll::Ready(Some(Ok(InputUsage::empty().into_event(
-            Some("token ".to_string()),
+            Some(token),
             None,
             None,
         ))))
