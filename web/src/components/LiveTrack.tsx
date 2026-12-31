@@ -90,7 +90,7 @@ export function LiveTrack({ lanes, phase, isShowcase, statusLabel }: LiveTrackPr
             {phase === 'judging'
               ? 'Judge grading responses'
               : phase === 'complete'
-                ? statusLabel ?? (isShowcase ? 'Reference Telemetry' : 'Complete')
+                ? statusLabel ?? (isShowcase ? 'Simulated example' : 'Complete')
                 : phase === 'cancelled'
                   ? 'Stopped'
                   : 'Streaming'}

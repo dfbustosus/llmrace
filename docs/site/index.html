@@ -104,21 +104,21 @@
 
             <div class="cta-row">
               <a class="btn btn-primary" href="./studio/">Open Interactive Studio →</a>
-              <a class="btn btn-secondary" href="./leaderboard/">Live Leaderboard</a>
+              <a class="btn btn-secondary" href="./leaderboard/">Leaderboard</a>
               <a class="btn btn-ghost" href="./docs/">Read Docs</a>
             </div>
 
             <div class="install-box" aria-label="Install commands">
               <div class="install-tabs" role="tablist">
-                <button type="button" class="install-tab active" data-channel="brew" role="tab" aria-selected="true">Homebrew</button>
-                <button type="button" class="install-tab" data-channel="uvx" role="tab" aria-selected="false">uvx / Python</button>
+                <button type="button" class="install-tab active" data-channel="uvx" role="tab" aria-selected="true">uvx / Python</button>
+                <button type="button" class="install-tab" data-channel="brew" role="tab" aria-selected="false">Homebrew</button>
                 <button type="button" class="install-tab" data-channel="cargo" role="tab" aria-selected="false">Cargo</button>
                 <button type="button" class="install-tab" data-channel="docker" role="tab" aria-selected="false">Docker</button>
                 <button type="button" class="install-tab" data-channel="action" role="tab" aria-selected="false">CI Action</button>
                 <button type="button" class="install-tab" data-channel="mcp" role="tab" aria-selected="false">MCP</button>
               </div>
               <div class="install-cmd-row">
-                <pre class="install-cmd" id="install-cmd">brew install dfbustosus/tap/llmrace &amp;&amp; llmrace --ui</pre>
+                <pre class="install-cmd" id="install-cmd">uvx llmrace --demo</pre>
                 <button type="button" class="btn btn-sm btn-secondary" id="copy-install-btn">Copy</button>
               </div>
             </div>
@@ -128,88 +128,54 @@
             <div class="telemetry-head">
               <span class="telemetry-title">
                 <span class="dot-live" aria-hidden="true"></span>
-                <span>Reference Preset · preset:coding</span>
+                <span>Measured · M5 Pro · 5 rounds</span>
               </span>
-              <span class="badge badge-emerald">Welch p = 0.002</span>
+              <span class="badge badge-muted">Welch p = 0.70</span>
             </div>
 
             <div class="lane-list" id="hero-lanes">
-              <div class="lane-row leader" data-ttft="16" data-gen="84">
+              <div class="lane-row leader" data-ttft="10.7" data-gen="65.9">
                 <div class="lane-top">
                   <div>
-                    <span class="lane-name">#1 groq</span>
-                    <span class="lane-model">llama-3.3-70b-versatile</span>
+                    <span class="lane-name">#1 llamacpp</span>
+                    <span class="lane-model">llama3.2:3b</span>
                   </div>
                   <div class="lane-metrics">
-                    <span class="metric-ttft">138 ms</span>
-                    <span class="metric-tps">274.6 t/s</span>
+                    <span class="metric-ttft">77 ms</span>
+                    <span class="metric-tps">27.2 t/s</span>
                   </div>
                 </div>
                 <div class="track">
-                  <div class="track-ttft" style="width: 16%"></div>
-                  <div class="track-gen" style="width: 84%"></div>
+                  <div class="track-ttft" style="width: 10.7%"></div>
+                  <div class="track-gen" style="width: 65.9%"></div>
                 </div>
               </div>
 
-              <div class="lane-row" data-ttft="24" data-gen="48">
+              <div class="lane-row" data-ttft="25.7" data-gen="74.3">
                 <div class="lane-top">
                   <div>
-                    <span class="lane-name">#2 anthropic</span>
-                    <span class="lane-model">claude-haiku-4-5</span>
+                    <span class="lane-name">#2 ollama</span>
+                    <span class="lane-model">llama3.2:3b</span>
                   </div>
                   <div class="lane-metrics">
-                    <span class="metric-ttft">342 ms</span>
-                    <span class="metric-tps">148.2 t/s</span>
+                    <span class="metric-ttft">187 ms</span>
+                    <span class="metric-tps">25.2 t/s</span>
                   </div>
                 </div>
                 <div class="track">
-                  <div class="track-ttft" style="width: 24%"></div>
-                  <div class="track-gen" style="width: 48%"></div>
-                </div>
-              </div>
-
-              <div class="lane-row" data-ttft="22" data-gen="36">
-                <div class="lane-top">
-                  <div>
-                    <span class="lane-name">#3 openai</span>
-                    <span class="lane-model">gpt-4.1-mini</span>
-                  </div>
-                  <div class="lane-metrics">
-                    <span class="metric-ttft">288 ms</span>
-                    <span class="metric-tps">109.4 t/s</span>
-                  </div>
-                </div>
-                <div class="track">
-                  <div class="track-ttft" style="width: 22%"></div>
-                  <div class="track-gen" style="width: 36%"></div>
-                </div>
-              </div>
-
-              <div class="lane-row" data-ttft="32" data-gen="24">
-                <div class="lane-top">
-                  <div>
-                    <span class="lane-name">#4 deepseek</span>
-                    <span class="lane-model">deepseek-reasoner</span>
-                  </div>
-                  <div class="lane-metrics">
-                    <span class="metric-ttft">486 ms</span>
-                    <span class="metric-tps">76.4 t/s</span>
-                  </div>
-                </div>
-                <div class="track">
-                  <div class="track-ttft" style="width: 32%"></div>
-                  <div class="track-gen" style="width: 24%"></div>
+                  <div class="track-ttft" style="width: 25.7%"></div>
+                  <div class="track-gen" style="width: 74.3%"></div>
                 </div>
               </div>
             </div>
 
             <div class="roi-banner">
-              ROI at 1M req/mo: groq saves $161/mo vs anthropic ($84 vs $245/mo) · 4/4 passed
+              llama.cpp looks 1.3× faster, but p = 0.70: five rounds can't separate them. Passed: 3/5 vs 4/5.
             </div>
 
             <div class="telemetry-foot">
               <button type="button" class="btn btn-sm btn-ghost" id="replay-hero-btn">Replay Race</button>
-              <a class="btn btn-sm btn-secondary" href="./studio/#scenario=coding">Inspect Pareto &amp; 2x PNG Card →</a>
+              <a class="btn btn-sm btn-secondary" href="./leaderboard/">See all measured runs →</a>
             </div>
           </div>
         </div>

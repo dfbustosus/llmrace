@@ -47,7 +47,7 @@ const MAX_DROP_BYTES = 10 * 1024 * 1024;
 const MAX_DROP_LANES = 256;
 
 const FALLBACK_META: StudioMeta = {
-  version: '1.60.0',
+  version: '1.61.0',
   hardware: 'Browser Sandbox',
   storage: 'jsonl',
   default_prompt: 'Write one vivid paragraph about a lighthouse at dawn.',
@@ -204,7 +204,7 @@ export function App() {
     initialShared
       ? 'Shared Snapshot'
       : isStandalone
-        ? `Reference Preset · ${initialScenario.title}`
+        ? `Simulated example · ${initialScenario.title}`
         : null,
   );
   const [sharedHardwareTag, setSharedHardwareTag] = useState<string>(
@@ -376,7 +376,7 @@ export function App() {
           setLiveRaceId(null);
           setReport(env.report);
           setPreviews(env.previews);
-          setSourceLabel(`Reference Preset · ${scenario.title}`);
+          setSourceLabel(`Simulated example · ${scenario.title}`);
           showToast('Telemetry complete — drag weight sliders or open Share Card');
         },
       );
@@ -405,7 +405,7 @@ export function App() {
         setLiveRaceId(null);
         setReport(sc.report);
         setPreviews(sc.previews);
-        setSourceLabel(`Reference Preset · ${sc.title}`);
+        setSourceLabel(`Simulated example · ${sc.title}`);
         setActiveTab('workbench');
       }
     },
@@ -608,7 +608,7 @@ export function App() {
   return (
     <div className="min-h-screen flex flex-col">
       <Topbar
-        version={meta?.version ?? '1.60.0'}
+        version={meta?.version ?? '1.61.0'}
         hardware={defaultHardwareTag || 'local'}
         activeTab={activeTab}
         onSelectTab={(tab) => {

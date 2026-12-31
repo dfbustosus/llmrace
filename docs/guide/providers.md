@@ -96,6 +96,6 @@ Cost columns use a built-in table (`pricing_as_of` stamped in `race.json`). Open
 Override per model on the CLI (repeatable, USD per 1M tokens). A two-part override replaces the whole row without keeping built-in cache discounts; append `:cached`, `:write`, and `:write_1h` when needed:
 
 ```bash
-llmrace openai --price openai/gpt-4o-mini=1.25:5
-llmrace openai --price openai/gpt-4o-mini=0.15:0.60:0.075
+llmrace openai --price openai/gpt-6-luna=1.25:5
+llmrace openai --price openai/gpt-6-luna=0.10:0.50:0.01
 ```

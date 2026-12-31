@@ -148,11 +148,11 @@ Grade open-ended answers strictly **after** all candidate lanes finish, so judge
 
 ```bash
 # Judge answers against a rubric
-llmrace openai anthropic gemini --judge openai=gpt-4o-mini \
+llmrace openai anthropic gemini --judge openai=gpt-6-luna \
   --rubric "Answer accurately in under 3 sentences with no unsupported claims." --winner
 
 # Rank by cost-per-correct-answer ($/pass) + quality + speed
-llmrace openai anthropic gemini --judge openai=gpt-4o-mini \
+llmrace openai anthropic gemini --judge openai=gpt-6-luna \
   --rubric "Must return a valid SQL query using a CTE." \
   --winner --weights ttfb=20,tps=20,task=30,cost_per_pass=30
 ```

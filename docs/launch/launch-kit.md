@@ -52,7 +52,7 @@ stays in CI:
 
 ```bash
 brew install dfbustosus/tap/llmrace   # or: uvx llmrace / pip install llmrace
-llmrace mock mock --no-tui -n 3 --warmup 0 --winner   # no key needed
+llmrace --demo                         # simulated race, no key needed
 llmrace openai anthropic groq gemini --winner
 ```
 

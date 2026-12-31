@@ -78,7 +78,7 @@ def _make_sample_report(**overrides: object) -> dict[str, object]:
 
 
 class LeaderboardSubmissionTests(unittest.TestCase):
-    def test_podium_matches_rust_and_studio_leaderboard_json_exactly(self) -> None:
+    def test_leaderboard_is_measured_only_and_matches_podium_math(self) -> None:
         lb = json.loads((REPO_ROOT / "docs/site/data/leaderboard.json").read_text(encoding="utf-8"))
         for bench in lb["benchmarks"]:
             lanes = [
@@ -94,11 +94,9 @@ class LeaderboardSubmissionTests(unittest.TestCase):
             ]
             computed = vls.compute_default_podium(lanes)
             expected = [l["podium"] for l in bench["lanes"]]
-            if bench["provenance"] == "reference":
-                self.assertEqual(computed, expected, f"podium drift on {bench['id']}")
-            else:
-                for c, e in zip(computed, expected):
-                    self.assertAlmostEqual(c, e, delta=0.11, msg=f"podium drift on {bench['id']}")
+            self.assertEqual(bench["provenance"], "measured", f"{bench['id']} is not a real run")
+            for c, e in zip(computed, expected):
+                self.assertAlmostEqual(c, e, delta=0.11, msg=f"podium drift on {bench['id']}")
 
     def test_all_six_canonical_preset_hashes_match_llmrace_binary(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

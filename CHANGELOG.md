@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.61.0] - 2026-12-31
+
+First-run and trust release: `llmrace --demo` runs a race with no key, retired default models are replaced, and simulated numbers are no longer presented as reference results.
+
 ### Changed
 
 - **Default models (`src/provider/spec.rs`):** several defaults had been shut down by their providers, so `llmrace anthropic groq` could fail with a valid key. New defaults: `openai`, `openai-responses` and `openrouter` use GPT-6 Luna (`gpt-4o-mini` stops on 2027-01-14), `anthropic` uses `claude-haiku-5-5`, `groq`, `cerebras` and `sambanova` use gpt-oss-120b, `together` uses `MiniMaxAI/MiniMax-M3.1-Flash`, `deepseek` uses `deepseek-flash`, `xai` uses `grok-4.20-0309-non-reasoning`, and `deepinfra` uses `Meta-Llama-3.1-8B-Instruct-Turbo`. **If a CI baseline relied on a default, pin the model (`provider=model`) or record a new baseline.**
@@ -31,6 +35,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Claude 5 and later, and Opus from 4.7,** no longer receive `temperature` or `top_p`, on the Anthropic and Bedrock wires.
 - **`--doctor` version check** always reported `could not parse crates.io response`, because the response had outgrown the 64 KiB read cap.
 - **Install docs:** removed a winget command that could not work (`--manifest` needs a local path) and an npm package that is not published.
+- **Simulated results shown as reference results:** the leaderboard now lists only measured runs (three simulated entries removed), the landing page shows a real Ollama vs llama.cpp race instead of made-up provider numbers, and the Studio's built-in scenarios, share cards, and links say "Simulated example".
 
 ## [1.60.0] - 2026-12-31
 
@@ -1403,7 +1408,10 @@ First stable release. The surface is frozen: CLI flags are a contract, library c
 
 - Initial release: race OpenAI, Anthropic, Groq, OpenRouter and local Ollama with a live TUI and markdown/JSON reports.
 
-[Unreleased]: https://github.com/dfbustosus/llmrace/compare/v1.58.0...HEAD
+[Unreleased]: https://github.com/dfbustosus/llmrace/compare/v1.61.0...HEAD
+[1.61.0]: https://github.com/dfbustosus/llmrace/compare/v1.60.0...v1.61.0
+[1.60.0]: https://github.com/dfbustosus/llmrace/compare/v1.59.0...v1.60.0
+[1.59.0]: https://github.com/dfbustosus/llmrace/compare/v1.58.0...v1.59.0
 [1.58.0]: https://github.com/dfbustosus/llmrace/compare/v1.57.0...v1.58.0
 [1.57.0]: https://github.com/dfbustosus/llmrace/compare/v1.56.0...v1.57.0
 [1.56.0]: https://github.com/dfbustosus/llmrace/compare/v1.55.0...v1.56.0
