@@ -1,6 +1,6 @@
 # External Distribution & Directory Submissions Kit
 
-Ready-to-paste launch posts and submissions for Show HN, Reddit (`r/LocalLLaMA`, `r/rust`), X/Bluesky, newsletters, curated awesome-lists, MCP registries, GitHub Marketplace, and model-launch-day benchmarks. Every claim below is verified against `llmrace` `v1.60.0+`.
+Ready-to-paste launch posts and submissions for Show HN, Reddit (`r/LocalLLaMA`, `r/rust`), X/Bluesky, newsletters, curated awesome-lists, MCP registries, GitHub Marketplace, and model-launch-day benchmarks. Every claim below is verified against `llmrace` `v1.61.0+`.
 
 ---
 
@@ -20,6 +20,7 @@ Ready-to-paste launch posts and submissions for Show HN, Reddit (`r/LocalLLaMA`,
   > Or launch it locally from one static safe-Rust binary (`brew install dfbustosus/tap/llmrace` or `uvx llmrace`):
   >
   > ```bash
+  > llmrace --demo      # simulated race in ten seconds, no API key
   > llmrace --ui        # embedded Local Web Studio on 127.0.0.1
   > llmrace --local     # auto-discover Ollama, MLX, llama.cpp, vLLM, SGLang & race them
   > llmrace --init-ci   # generate hardened .github/workflows/llmrace-gate.yml in 1 command
@@ -33,9 +34,10 @@ Ready-to-paste launch posts and submissions for Show HN, Reddit (`r/LocalLLaMA`,
 ### `r/LocalLLaMA` (Attach native 1440×900 demo video)
 - **Title:** `I built a single-binary local Web Studio + CLI (`llmrace --local`) to race MLX, Ollama, llama.cpp, vLLM & cloud models side-by-side with Welch t-tests and 2x PNG shootout cards`
 - **Body:**
-  > Tired of squinting at hand-copied `tok/s` numbers across local engines? `llmrace v1.60.0` auto-detects running local servers (`mlx`, `ollama`, `llamacpp`, `vllm`, `sglang`, `lmstudio`) and races them head-to-head against each other or cloud APIs in a live local browser Studio (`llmrace --ui`) or terminal TUI — and auto-stamps your host hardware (`--tag`) onto a shareable card.
+  > Tired of squinting at hand-copied `tok/s` numbers across local engines? `llmrace v1.61.0` auto-detects running local servers (`mlx`, `ollama`, `llamacpp`, `vllm`, `sglang`, `lmstudio`) and races them head-to-head against each other or cloud APIs in a live local browser Studio (`llmrace --ui`) or terminal TUI — and auto-stamps your host hardware (`--tag`) onto a shareable card.
   >
-  > - **Try the Apple Silicon shootout right in your browser (zero install):** https://dfbustosus.github.io/llmrace/studio/#scenario=local-apple-silicon
+  > - **See real Ollama vs llama.cpp numbers on an M5 Pro:** https://dfbustosus.github.io/llmrace/leaderboard/
+  > - **Try the Studio in your browser with simulated data (zero install):** https://dfbustosus.github.io/llmrace/studio/
   > - **Open Hardware Leaderboard (submit your own verified `race.json`):** https://dfbustosus.github.io/llmrace/leaderboard/
   > - **Run locally on your rig:**
   >   ```bash
@@ -49,7 +51,7 @@ Ready-to-paste launch posts and submissions for Show HN, Reddit (`r/LocalLLaMA`,
 ### X / Twitter & Bluesky (Attach native 1440×900 demo video or 2× PNG card)
 > Stop picking LLMs off vibes.
 >
-> `llmrace v1.59` ships an embedded local Web Studio + statistical CI gate inside a single safe-Rust binary:
+> `llmrace v1.61` ships an embedded local Web Studio + statistical CI gate inside a single safe-Rust binary:
 > - `llmrace --local` auto-discovers Ollama, MLX, llama.cpp, vLLM & SGLang
 > - Welch t-test significance, Pareto frontier & `$/pass`
 > - Quality-honest `--monthly-requests 1m` migration ROI + `#share=v1.` permalinks
@@ -74,7 +76,7 @@ Post on the active [This Week in Rust — Crate of the Week thread](https://user
 > - Live `ratatui` TUI with leader-first sort (`s`), plus pure-HTML/CSS `race.html` reports (Pareto frontier SVGs + side-by-side output & judge diff explorer, zero JS) and shareable `--card` SVG cards
 > - Zero-dependency Welch's t-test / Student-t 95% CI statistics, deterministic SplitMix64 open-loop Poisson load scheduling (`--rps`), native streaming decoders for 7 wire protocols (OpenAI Chat/Responses, Anthropic, Gemini, Cohere, Bedrock EventStream, Vertex, Ollama), and cancel-safe MCP stdio server (`llmrace --mcp`)
 >
-> Try offline with zero keys: `cargo binstall llmrace && llmrace mock mock --preset coding --winner --card`
+> Try offline with zero keys: `cargo binstall llmrace && llmrace --demo`
 >
 > Repo: https://github.com/dfbustosus/llmrace · Docs: https://dfbustosus.github.io/llmrace/
 
