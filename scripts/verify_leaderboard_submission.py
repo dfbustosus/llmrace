@@ -383,7 +383,7 @@ def encode_share_href(
         "mt": int(finite_nonneg(report.get("max_tokens"), 1_000_000) or 256),
         "tag": hardware_tag,
         "w": DEFAULT_WEIGHTS,
-        "verd": verdict[:220],
+        "verd": verdict[:320],
         "lanes": clean_lanes,
     }
     ver = strip_control(report.get("version"), 32)
