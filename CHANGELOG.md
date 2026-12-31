@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- **Studio timing bars:** time to first token was capped at 60% of the bar and finished lanes all had the same length. Bars now show the real split, and their length compares latency across lanes.
+- **Shared Studio links** no longer cut the verdict off at 220 characters.
+
 ## [1.62.0] - 2026-12-31
 
 Measurement accuracy release: tokens/s no longer counts hidden reasoning that happened before the first visible word, and correct answers written with Unicode spaces pass.
