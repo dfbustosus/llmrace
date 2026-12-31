@@ -177,13 +177,35 @@ impl RunMetrics {
         self.gen_ms().max(self.server_ms.unwrap_or(0.0))
     }
 
+    /// Tokens generated inside [`Self::effective_gen_ms`], the numerator of
+    /// tokens/s.
+    ///
+    /// Without a server-reported time the window opens at the first visible
+    /// token, after the model has finished thinking. Hidden reasoning tokens
+    /// counted in [`Self::tokens`] fall outside that window, so they are left
+    /// out: dividing them by the few milliseconds of a short answer reports
+    /// hundreds of thousands of tokens per second.
+    #[must_use]
+    pub fn window_tokens(&self) -> u64 {
+        let hidden = match self.reasoning_tokens {
+            Some(n) if self.server_ms.is_none() && !self.reasoning_billed_separately => n,
+            _ => return self.tokens,
+        };
+        match self.tokens.saturating_sub(hidden) {
+            // The provider counted every token as reasoning, yet text arrived.
+            0 => self.visible_tokens.min(self.tokens),
+            visible => visible,
+        }
+    }
+
     /// Single-run throughput over the effective generation window.
     #[must_use]
     pub fn tokens_per_sec(&self) -> f64 {
-        if self.tokens == 0 || self.effective_gen_ms() <= 0.0 {
+        let tokens = self.window_tokens();
+        if tokens == 0 || self.effective_gen_ms() <= 0.0 {
             0.0
         } else {
-            self.tokens as f64 / (self.effective_gen_ms() / 1000.0)
+            tokens as f64 / (self.effective_gen_ms() / 1000.0)
         }
     }
 }
