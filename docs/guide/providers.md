@@ -91,6 +91,7 @@ Cost columns use a built-in table (`pricing_as_of` stamped in `race.json`). Open
 
 - Input tokens use provider-reported usage (system prompt and tool schemas included), normalized to full input (uncached + cache reads + cache writes).
 - Cache reads and cache writes apply the published discount when present in the built-in table; otherwise they bill at the uncached input rate and the report notes it.
+- Tokens/s divides tokens by time, so both must cover the same span. A new wire must report hidden reasoning separately (`reasoning_tokens`) or flag that thinking was streamed, and set `server_ms` when the provider reports it. Otherwise thinking done before the first visible token inflates the speed.
 - When a provider omits usage, prompt tokens are estimated and the Markdown table marks cost with `~`.
 
 Override per model on the CLI (repeatable, USD per 1M tokens). A two-part override replaces the whole row without keeping built-in cache discounts; append `:cached`, `:write`, and `:write_1h` when needed:
