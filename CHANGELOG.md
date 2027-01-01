@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.63.0] - 2027-01-01
+
+Clarity release: reports say when tok/s is not reliable, and `--doctor` separates optional parts from real warnings.
+
 ### Added
 
 - **Short answer warning:** when answers end within 150 ms of the first token, the terminal and Markdown report say tok/s is not reliable and to compare latency. Ranking is unchanged.
@@ -1444,7 +1448,8 @@ First stable release. The surface is frozen: CLI flags are a contract, library c
 
 - Initial release: race OpenAI, Anthropic, Groq, OpenRouter and local Ollama with a live TUI and markdown/JSON reports.
 
-[Unreleased]: https://github.com/dfbustosus/llmrace/compare/v1.62.0...HEAD
+[Unreleased]: https://github.com/dfbustosus/llmrace/compare/v1.63.0...HEAD
+[1.63.0]: https://github.com/dfbustosus/llmrace/compare/v1.62.0...v1.63.0
 [1.62.0]: https://github.com/dfbustosus/llmrace/compare/v1.61.0...v1.62.0
 [1.61.0]: https://github.com/dfbustosus/llmrace/compare/v1.60.0...v1.61.0
 [1.60.0]: https://github.com/dfbustosus/llmrace/compare/v1.59.0...v1.60.0
