@@ -160,8 +160,9 @@ pub(crate) async fn doctor(json: bool) -> Result<()> {
                     "name": c.name,
                     "status": match c.status {
                         llmrace::doctor::Status::Pass => "pass",
-                        llmrace::doctor::Status::Warn => "warn",
                         llmrace::doctor::Status::Fail => "fail",
+                        // Scripts already read "warn" for parts that are not set up.
+                        _ => "warn",
                     },
                     "detail": c.detail,
                 })

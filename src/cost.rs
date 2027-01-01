@@ -1199,6 +1199,18 @@ fn lookup_builtin(key: &str) -> Option<TokenRates> {
             CacheSchedule::Read(0.075),
         ),
         (
+            "openrouter/openai/gpt-oss-120b",
+            0.09,
+            0.36,
+            CacheSchedule::None,
+        ),
+        (
+            "openrouter/x-ai/grok-4.20",
+            1.25,
+            2.50,
+            CacheSchedule::Read(0.20),
+        ),
+        (
             "openrouter/anthropic/claude-haiku-4.5",
             1.00,
             5.00,
