@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- **Privacy page** in the docs: what llmrace sends, where it goes, and what stays on your computer.
+
 ## [1.63.0] - 2027-01-01
 
 Clarity release: reports say when tok/s is not reliable, and `--doctor` separates optional parts from real warnings.
